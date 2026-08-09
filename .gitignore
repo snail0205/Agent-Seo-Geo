@@ -1,0 +1,7 @@
+# Environment secrets
+.env
+.env.*
+
+# Infra config & docs kept out of VCS
+docker-compose.yml
+PRD.md
