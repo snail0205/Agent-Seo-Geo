@@ -58,17 +58,17 @@ CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_reports(project_id);
 
 -- RAG 文档分块（pgvector 就绪；未生效时 AI 服务用 numpy 兜底检索）
 CREATE TABLE IF NOT EXISTS documents (
-    id            BIGSERIAL PRIMARY KEY,
-    project_id    BIGINT REFERENCES projects(id) ON DELETE CASCADE,
-    source_url    VARCHAR(2048),
-    content_chunk TEXT,
-    embedding     JSONB,                        -- 兜底：存 [0.1, -0.2, ...] JSON 数组
-    -- 迁移 pgvector 时启用以下列：
-    -- embedding_vec vector(768),
-    metadata_json JSONB,
-    created_at    TIMESTAMPTZ DEFAULT now()
+      id            BIGSERIAL PRIMARY KEY,
+      project_id    BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+      source_url    VARCHAR(2048),
+      content_chunk TEXT,
+      embedding     JSONB,
+      embedding_vec vector(768),
+      metadata_json JSONB,
+      created_at    TIMESTAMPTZ DEFAULT now()
 );
-CREATE INDEX IF NOT EXISTS idx_documents_project ON documents(project_id);
+
+CREATE INDEX IF NOT EXISTS idx_documents_project ON documents USING hnsw (embedding_vec vector_cosine_ops);
 
 -- AI 任务（可观测性：阶段状态 + 失败原因）
 CREATE TABLE IF NOT EXISTS ai_tasks (
@@ -108,6 +108,6 @@ CREATE TABLE IF NOT EXISTS model_configs (
 -- 种子：Ollama 生成 + 向量模型（模型可稍后再 pull）
 INSERT INTO model_configs (provider, model_name, base_url, capability, temperature, max_tokens, is_default, is_active)
 VALUES
-    ('ollama', 'qwen2.5:3b',      'http://localhost:11434', 'chat',  0.7, 2048, true,  true),
+    ('ollama', 'qwen3.5:0.8b',      'http://localhost:11434', 'chat',  0.7, 2048, true,  true),
     ('ollama', 'nomic-embed-text','http://localhost:11434', 'embed', 0.0, 512,  false, true)
 ON CONFLICT (provider, model_name) DO NOTHING;

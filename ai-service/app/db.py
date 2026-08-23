@@ -1,4 +1,5 @@
 import logging
+import psycopg
 from psycopg_pool import ConnectionPool
 from .config import settings
 from .errors import ApiError
@@ -11,25 +12,33 @@ class DbUnavailableError(ApiError):
         super().__init__(message, status_code=503, code="database_unavailable")
 
 
-_pool: ConnectionPool | None = None
+_pool: ConnectionPool | None =None
 
 def init_pool() -> None:
-    global _pool
-    if _pool is not None:
-        return
-    try:
-        _pool = ConnectionPool(
-            conninfo=settings.database_url,
-            min_size=1,
-            max_size=5,
-            open=False,
-            timeout=5,
-        )
-        _pool.open(wait=False)
-        logger.info("database pool init scheduled (async open)")
-    except Exception as e:
-        logger.warning("database pool init failed: %s (AI 服务降级为环境变量模型配置)", e)
-         _pool = None
+      global _pool
+      if _pool is not None:
+          return
+      try:
+          # 同步连通性探测:postgres 未启动时快速失败,把 _pool 置空走 env 兜底,
+          # 避免每次请求都白等 pool 超时(实测 create_task + get_default_model 各拖 5s)
+          with psycopg.connect(settings.database_url, connect_timeout=3) as _conn:
+              _conn.execute("SELECT 1")
+      except Exception as e:
+          logger.warning("database unavailable: %s (AI 服务降级为环境变量模型配置)", e)
+          _pool = None
+          return
+      try:
+          _pool = ConnectionPool(
+              conninfo=settings.database_url,
+              min_size=1,
+              max_size=5,
+              open=True,
+              timeout=3,
+          )
+          logger.info("database pool ready")
+      except Exception as e:
+          logger.warning("database pool init failed: %s (AI 服务降级为环境变量模型配置)", e)
+          _pool = None
 
 
 def close_pool() -> None:

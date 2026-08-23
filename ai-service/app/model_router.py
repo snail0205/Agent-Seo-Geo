@@ -26,15 +26,13 @@ _OPENAI_COMPATIBLE_BASE = {
     "qwen": "https://dashscope.aliyuncs.com/compatible-mode/v1",
 }
 
-
-
 @dataclass
 class ChatResult:
     content: str
     provider: str
     model: str
     latency_ms: int
-    extra: dict = field(defualt_factory=dict)
+    extra: dict = field(default_factory=dict)
 
 @dataclass
 class EmbedResult:
@@ -70,7 +68,6 @@ def _env_config(capability: str, model: str | None) -> dict:
         "temperature": settings.default_chat_temperature,
         "max_tokens": settings.default_chat_max_tokens,
 }
-
 def _resolve_config(capability: str, provider: str | None, model: str | None) -> dict:
       """解析本次调用使用的模型配置。
       优先级：显式 provider+model(DB)> provider 默认(DB)> capability 默认(DB)> 环境变量兜底。
@@ -121,6 +118,9 @@ def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens) -
         "model": model,
         "messages": messages,
         "stream": False,
+        # qwen3 等推理模型默认把 token 预算耗在 thinking 上、content 为空;
+        # 顶层 think=false 让模型直接产出正文(经实测 qwen3.5:0.8b 必须放顶层,options 里无效)。
+        "think": False,
         "options": {"temperature": temperature, "num_predict": max_tokens},
       }
     with httpx.Client(timeout=settings.llm_timeout_seconds) as client:
@@ -193,7 +193,9 @@ def _call_chat(cfg, model, messages, temperature, max_tokens) -> str:
       base_url = (cfg.get("base_url") or "").rstrip("/")
       api_key = cfg.get("api_key")
       if provider == "ollama":
-          return _chat_ollama(base_url, model, messages, temperature, max_tokens)
+          # base_url 取自部署级 OLLAMA_BASE_URL:
+          # model_configs 种子里的 localhost 在容器内不可达(容器间用服务名)。
+          return _chat_ollama(settings.ollama_base_url.rstrip("/"), model, messages, temperature, max_tokens)
       return _chat_openai_compatible(base_url, model, messages, temperature, max_tokens, api_key, provider)
 
 
@@ -202,7 +204,7 @@ def _call_embed(cfg, model, texts) -> list[list[float]]:
       base_url = (cfg.get("base_url") or "").rstrip("/")
       api_key = cfg.get("api_key")
       if provider == "ollama":
-          return _embed_ollama(base_url, model, texts)
+          return _embed_ollama(settings.ollama_base_url.rstrip("/"), model, texts)
       return _embed_openai_compatible(base_url, model, texts, api_key, provider)
 
 def chat(

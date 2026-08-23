@@ -86,7 +86,7 @@ MVP 阶段聚焦三条核心链路：关键词智能研究、RAG 增强写作、
 
 | 层级 | 服务 | 职责 |
 |---|---|---|
-| 前端层 | `React 18 + TypeScript` | 仪表盘、编辑器、审计报告、任务中心 |
+| 前端层 | `React 18 + TypeScript + Recharts` | 仪表盘、数据报表、编辑器、审计报告、任务中心 |
 | BFF / 业务 API 层 | `NestJS` | 用户、项目、权限、任务调度、配置管理、统一 API 出口 |
 | AI 服务层 | `Python FastAPI` | Prompt 编排、模型路由、RAG 检索、生成任务执行、SEO 自检 |
 | 模型运行层 | `Ollama` | 本地或私有化部署的 LLM / Embedding 模型推理 |
@@ -135,7 +135,7 @@ Crawler Workers
 
 | 模块 | 技术 | 选型说明 |
 |---|---|---|
-| 前端 | `React 18` + `TypeScript` + `Vite` | 适合快速构建高交互后台与富文本编辑器 |
+| 前端 | `React 18` + `TypeScript` + `Vite` + `Recharts` | 适合快速构建高交互后台与富文本编辑器；面向用户的数据报表统一采用 `Recharts` 图表库渲染（如关键词分布、任务统计、审计评分等） |
 | 业务后端 | `NestJS` | 负责 BFF、用户体系、项目管理、任务入口与权限控制 |
 | AI 服务 | `Python 3.11+` + `FastAPI` | 负责模型调用、RAG、工作流执行与 AI 相关接口 |
 | 本地模型运行时 | `Ollama` | 提供本地模型推理与 Embedding 接口，适合开发、内网和私有化场景 |
