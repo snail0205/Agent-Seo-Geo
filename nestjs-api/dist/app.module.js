@@ -14,9 +14,12 @@ const typeorm_1 = require("@nestjs/typeorm");
 const path = require("path");
 const http_1 = require("./common/http");
 const dev_auth_guard_1 = require("./common/dev-auth.guard");
+const articles_module_1 = require("./modules/articles/articles.module");
 const keywords_module_1 = require("./modules/keywords/keywords.module");
 const projects_module_1 = require("./modules/projects/projects.module");
 const tasks_module_1 = require("./modules/tasks/tasks.module");
+const audits_module_1 = require("./modules/audits/audits.module");
+const model_configs_module_1 = require("./modules/model-config/model-configs.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -35,7 +38,10 @@ exports.AppModule = AppModule = __decorate([
             }),
             projects_module_1.ProjectsModule,
             keywords_module_1.KeywordsModule,
+            articles_module_1.ArticlesModule,
             tasks_module_1.TasksModule,
+            audits_module_1.AuditsModule,
+            model_configs_module_1.ModelConfigsModule,
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: dev_auth_guard_1.DevAuthGuard },

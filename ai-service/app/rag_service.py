@@ -64,6 +64,20 @@ def _to_vector_str(vec: list[float]) -> str:
       return "[" + ",".join(repr(x) for x in vec) + "]"
 
 
+def _has_vector_column(pool) -> bool:
+      """pgvector 扩展未安装时 documents 表无 embedding_vec 列,入库降级为 JSONB 向量。"""
+      try:
+          with pool.connection() as conn:
+              cur = conn.execute(
+                  "SELECT 1 FROM information_schema.columns "
+                  "WHERE table_name = 'documents' AND column_name = 'embedding_vec'"
+              )
+              return cur.fetchone() is not None
+      except Exception as e:
+          logger.warning("check embedding_vec column failed: %s", e)
+          return False
+
+
 def index_urls(*, project_id: int, urls: list[str]) -> dict:
       """抓取 URL → 清洗 → 分块 → 向量化 → 入库(documents)。"""
       total_chunks = 0
@@ -90,17 +104,28 @@ def index_urls(*, project_id: int, urls: list[str]) -> dict:
               embed_provider = result.provider
 
           pool = _require_pool()
+          has_vec = _has_vector_column(pool)
           with pool.connection() as conn:
               for idx, (chunk, emb) in enumerate(zip(chunks, all_embeddings)):
-                  conn.execute(
-                      """
-                      INSERT INTO documents
-                          (project_id, source_url, content_chunk, embedding, embedding_vec, metadata_json)
-                      VALUES (%s, %s, %s, %s, %s::vector, %s)
-                      """,
-                      (project_id, url, chunk, emb, _to_vector_str(emb),
-                       {"chunk_index": idx, "chunk_count": len(chunks)}),
-                  )
+                  metadata = {"chunk_index": idx, "chunk_count": len(chunks)}
+                  if has_vec:
+                      conn.execute(
+                          """
+                          INSERT INTO documents
+                              (project_id, source_url, content_chunk, embedding, embedding_vec, metadata_json)
+                          VALUES (%s, %s, %s, %s, %s::vector, %s)
+                          """,
+                          (project_id, url, chunk, emb, _to_vector_str(emb), metadata),
+                      )
+                  else:
+                      conn.execute(
+                          """
+                          INSERT INTO documents
+                              (project_id, source_url, content_chunk, embedding, metadata_json)
+                          VALUES (%s, %s, %s, %s, %s)
+                          """,
+                          (project_id, url, chunk, emb, metadata),
+                      )
           total_chunks += len(chunks)
 
       return {

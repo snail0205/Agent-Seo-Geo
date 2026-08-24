@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AiTask = exports.Keyword = exports.Project = void 0;
+exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -23,7 +23,7 @@ __decorate([
     __metadata("design:type", String)
 ], Project.prototype, "name", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ length: 255, nullable: true }),
+    (0, typeorm_1.Column)({ type: 'varchar', length: 255, nullable: true }),
     __metadata("design:type", Object)
 ], Project.prototype, "domain", void 0);
 __decorate([
@@ -67,7 +67,7 @@ __decorate([
     __metadata("design:type", Number)
 ], Keyword.prototype, "kdScore", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ length: 32, nullable: true }),
+    (0, typeorm_1.Column)({ type: 'varchar', length: 32, nullable: true }),
     __metadata("design:type", Object)
 ], Keyword.prototype, "intent", void 0);
 __decorate([
@@ -94,6 +94,85 @@ __decorate([
 exports.Keyword = Keyword = __decorate([
     (0, typeorm_1.Entity)('keywords')
 ], Keyword);
+let Article = class Article {
+};
+exports.Article = Article;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], Article.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Project, { onDelete: 'CASCADE' }),
+    (0, typeorm_1.JoinColumn)({ name: 'project_id' }),
+    __metadata("design:type", Project)
+], Article.prototype, "project", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Keyword, { onDelete: 'SET NULL' }),
+    (0, typeorm_1.JoinColumn)({ name: 'keyword_id' }),
+    __metadata("design:type", Object)
+], Article.prototype, "keyword", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 500, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "title", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'content_html', type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "contentHtml", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'outline_json', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "outlineJson", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32, default: 'draft' }),
+    __metadata("design:type", String)
+], Article.prototype, "status", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'model_provider', type: 'varchar', length: 32, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "modelProvider", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'model_name', type: 'varchar', length: 128, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "modelName", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'confidence',
+        type: 'numeric',
+        precision: 5,
+        scale: 2,
+        nullable: true,
+        transformer: { to: (v) => v, from: (v) => (v == null ? null : Number(v)) },
+    }),
+    __metadata("design:type", Object)
+], Article.prototype, "confidence", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'seo_score', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "seoScore", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'review_notes', type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "reviewNotes", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'reviewed_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "reviewedAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'published_url', type: 'varchar', length: 2048, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "publishedUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'published_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "publishedAt", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Article.prototype, "createdAt", void 0);
+exports.Article = Article = __decorate([
+    (0, typeorm_1.Entity)('articles')
+], Article);
 let AiTask = class AiTask {
 };
 exports.AiTask = AiTask;
@@ -110,7 +189,7 @@ __decorate([
     __metadata("design:type", String)
 ], AiTask.prototype, "status", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ length: 64, nullable: true }),
+    (0, typeorm_1.Column)({ type: 'varchar', length: 64, nullable: true }),
     __metadata("design:type", Object)
 ], AiTask.prototype, "stage", void 0);
 __decorate([
@@ -126,15 +205,15 @@ __decorate([
     __metadata("design:type", Object)
 ], AiTask.prototype, "errorMessage", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ name: 'trace_id', length: 64, nullable: true }),
+    (0, typeorm_1.Column)({ name: 'trace_id', type: 'varchar', length: 64, nullable: true }),
     __metadata("design:type", Object)
 ], AiTask.prototype, "traceId", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ name: 'model_provider', length: 32, nullable: true }),
+    (0, typeorm_1.Column)({ name: 'model_provider', type: 'varchar', length: 32, nullable: true }),
     __metadata("design:type", Object)
 ], AiTask.prototype, "modelProvider", void 0);
 __decorate([
-    (0, typeorm_1.Column)({ name: 'model_name', length: 128, nullable: true }),
+    (0, typeorm_1.Column)({ name: 'model_name', type: 'varchar', length: 128, nullable: true }),
     __metadata("design:type", Object)
 ], AiTask.prototype, "modelName", void 0);
 __decorate([
@@ -156,4 +235,96 @@ __decorate([
 exports.AiTask = AiTask = __decorate([
     (0, typeorm_1.Entity)('ai_tasks')
 ], AiTask);
+let AuditReport = class AuditReport {
+};
+exports.AuditReport = AuditReport;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], AuditReport.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Project, { onDelete: 'CASCADE' }),
+    (0, typeorm_1.JoinColumn)({ name: 'project_id' }),
+    __metadata("design:type", Project)
+], AuditReport.prototype, "project", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 2048, nullable: true }),
+    __metadata("design:type", Object)
+], AuditReport.prototype, "url", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'audit_type', length: 32, default: 'page' }),
+    __metadata("design:type", String)
+], AuditReport.prototype, "auditType", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'result_json', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], AuditReport.prototype, "resultJson", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'int', default: 0 }),
+    __metadata("design:type", Number)
+], AuditReport.prototype, "score", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], AuditReport.prototype, "createdAt", void 0);
+exports.AuditReport = AuditReport = __decorate([
+    (0, typeorm_1.Entity)('audit_reports')
+], AuditReport);
+let ModelConfig = class ModelConfig {
+};
+exports.ModelConfig = ModelConfig;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], ModelConfig.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32 }),
+    __metadata("design:type", String)
+], ModelConfig.prototype, "provider", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'model_name', length: 128 }),
+    __metadata("design:type", String)
+], ModelConfig.prototype, "modelName", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'base_url', type: 'varchar', length: 512, nullable: true }),
+    __metadata("design:type", Object)
+], ModelConfig.prototype, "baseUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'api_key', type: 'varchar', length: 512, nullable: true }),
+    __metadata("design:type", Object)
+], ModelConfig.prototype, "apiKey", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32, default: 'chat' }),
+    __metadata("design:type", String)
+], ModelConfig.prototype, "capability", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'temperature',
+        type: 'numeric',
+        precision: 4,
+        scale: 2,
+        default: 0.7,
+        transformer: { to: (v) => v, from: (v) => (v == null ? null : Number(v)) },
+    }),
+    __metadata("design:type", Object)
+], ModelConfig.prototype, "temperature", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'max_tokens', type: 'int', default: 2048 }),
+    __metadata("design:type", Number)
+], ModelConfig.prototype, "maxTokens", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'is_default', type: 'boolean', default: false }),
+    __metadata("design:type", Boolean)
+], ModelConfig.prototype, "isDefault", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'is_active', type: 'boolean', default: true }),
+    __metadata("design:type", Boolean)
+], ModelConfig.prototype, "isActive", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], ModelConfig.prototype, "createdAt", void 0);
+exports.ModelConfig = ModelConfig = __decorate([
+    (0, typeorm_1.Entity)('model_configs')
+], ModelConfig);
 //# sourceMappingURL=entities.js.map

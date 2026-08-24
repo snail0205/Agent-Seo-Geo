@@ -26,6 +26,15 @@ let KeywordsService = class KeywordsService {
         this.ai = ai;
         this.projects = projects;
     }
+    list(projectId) {
+        const where = projectId ? { project: { id: projectId } } : {};
+        return this.keywords.find({
+            where,
+            order: { id: 'DESC' },
+            take: 100,
+            relations: { project: true },
+        });
+    }
     async expand(seed, count, projectId) {
         const project = projectId
             ? await this.projects.findById(projectId)

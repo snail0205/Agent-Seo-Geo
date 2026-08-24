@@ -36,13 +36,25 @@ CREATE TABLE IF NOT EXISTS articles (
     title           VARCHAR(500),
     content_html    TEXT,
     outline_json    JSONB,
-    status          VARCHAR(32) DEFAULT 'draft', -- draft | generating | ready | published
+    status          VARCHAR(32) DEFAULT 'draft', -- draft | in_review | approved | rejected | published
     model_provider  VARCHAR(32),
     model_name      VARCHAR(128),
     confidence      NUMERIC(5,2),              -- 低可信度标记（RAG 为空时降级）
+    seo_score       INT,                       -- 生成后自动 SEO 自检分
+    review_notes    TEXT,                      -- 审核意见（驳回原因等）
+    reviewed_at     TIMESTAMPTZ,
+    published_url   VARCHAR(2048),
+    published_at    TIMESTAMPTZ,
     created_at      TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_articles_project ON articles(project_id);
+
+-- 兼容已存在的旧表：幂等补齐新列
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS seo_score       INT;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS review_notes    TEXT;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS reviewed_at     TIMESTAMPTZ;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_url   VARCHAR(2048);
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS published_at    TIMESTAMPTZ;
 
 -- 审计报告
 CREATE TABLE IF NOT EXISTS audit_reports (
@@ -56,19 +68,39 @@ CREATE TABLE IF NOT EXISTS audit_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_audit_project ON audit_reports(project_id);
 
--- RAG 文档分块（pgvector 就绪；未生效时 AI 服务用 numpy 兜底检索）
-CREATE TABLE IF NOT EXISTS documents (
-      id            BIGSERIAL PRIMARY KEY,
-      project_id    BIGINT REFERENCES projects(id) ON DELETE CASCADE,
-      source_url    VARCHAR(2048),
-      content_chunk TEXT,
-      embedding     JSONB,
-      embedding_vec vector(768),
-      metadata_json JSONB,
-      created_at    TIMESTAMPTZ DEFAULT now()
-);
+-- RAG 文档分块（pgvector 就绪时启用 embedding_vec；否则降级为 JSONB 向量 + numpy 检索）
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+    CREATE TABLE IF NOT EXISTS documents (
+          id            BIGSERIAL PRIMARY KEY,
+          project_id    BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+          source_url    VARCHAR(2048),
+          content_chunk TEXT,
+          embedding     JSONB,
+          embedding_vec vector(768),
+          metadata_json JSONB,
+          created_at    TIMESTAMPTZ DEFAULT now()
+    );
+  ELSE
+    CREATE TABLE IF NOT EXISTS documents (
+          id            BIGSERIAL PRIMARY KEY,
+          project_id    BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+          source_url    VARCHAR(2048),
+          content_chunk TEXT,
+          embedding     JSONB,
+          metadata_json JSONB,
+          created_at    TIMESTAMPTZ DEFAULT now()
+    );
+  END IF;
+END $$;
 
-CREATE INDEX IF NOT EXISTS idx_documents_project ON documents USING hnsw (embedding_vec vector_cosine_ops);
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN
+    CREATE INDEX IF NOT EXISTS idx_documents_project ON documents USING hnsw (embedding_vec vector_cosine_ops);
+  END IF;
+END $$;
 
 -- AI 任务（可观测性：阶段状态 + 失败原因）
 CREATE TABLE IF NOT EXISTS ai_tasks (

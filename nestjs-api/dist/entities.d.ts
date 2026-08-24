@@ -17,6 +17,24 @@ export declare class Keyword {
     status: string;
     createdAt: Date;
 }
+export declare class Article {
+    id: number;
+    project: Project;
+    keyword: Keyword | null;
+    title: string | null;
+    contentHtml: string | null;
+    outlineJson: Record<string, unknown> | null;
+    status: string;
+    modelProvider: string | null;
+    modelName: string | null;
+    confidence: number | null;
+    seoScore: number | null;
+    reviewNotes: string | null;
+    reviewedAt: Date | null;
+    publishedUrl: string | null;
+    publishedAt: Date | null;
+    createdAt: Date;
+}
 export declare class AiTask {
     id: number;
     taskType: string;
@@ -32,4 +50,26 @@ export declare class AiTask {
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;
+}
+export declare class AuditReport {
+    id: number;
+    project: Project;
+    url: string | null;
+    auditType: string;
+    resultJson: Record<string, unknown> | null;
+    score: number;
+    createdAt: Date;
+}
+export declare class ModelConfig {
+    id: number;
+    provider: string;
+    modelName: string;
+    baseUrl: string | null;
+    apiKey: string | null;
+    capability: string;
+    temperature: number | null;
+    maxTokens: number;
+    isDefault: boolean;
+    isActive: boolean;
+    createdAt: Date;
 }

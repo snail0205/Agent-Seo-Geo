@@ -7,6 +7,7 @@ export declare class ExpandDto {
 export declare class KeywordsController {
     private readonly keywords;
     constructor(keywords: KeywordsService);
+    list(projectId?: string): Promise<import("../../entities").Keyword[]>;
     expand(dto: ExpandDto): Promise<{
         taskId: number;
         projectId: number;

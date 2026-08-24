@@ -46,11 +46,21 @@ let KeywordsController = class KeywordsController {
     constructor(keywords) {
         this.keywords = keywords;
     }
+    list(projectId) {
+        return this.keywords.list(projectId ? Number(projectId) : undefined);
+    }
     expand(dto) {
         return this.keywords.expand(dto.seed, dto.count, dto.project_id);
     }
 };
 exports.KeywordsController = KeywordsController;
+__decorate([
+    (0, common_1.Get)(),
+    __param(0, (0, common_1.Query)('project_id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], KeywordsController.prototype, "list", null);
 __decorate([
     (0, common_1.Post)('expand'),
     __param(0, (0, common_1.Body)()),

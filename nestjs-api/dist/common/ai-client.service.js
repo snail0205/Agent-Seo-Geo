@@ -16,6 +16,18 @@ let AiClientService = class AiClientService {
     async expandKeywords(seed, count) {
         return this.post('/keywords/expand', { seed, count });
     }
+    async generateOutline(keyword, intent, contextChunks = []) {
+        return this.post('/generate/outline', { keyword, intent, context_chunks: contextChunks });
+    }
+    async generateArticle(keyword, outline, contextChunks = []) {
+        return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks });
+    }
+    async searchRag(projectId, query, topK = 6) {
+        return this.post('/rag/search', { project_id: projectId, query, top_k: topK });
+    }
+    async auditPage(dto) {
+        return this.post('/audit/page', { html: dto.html, url: dto.url, keyword: dto.keyword });
+    }
     async post(path, body) {
         let res;
         try {

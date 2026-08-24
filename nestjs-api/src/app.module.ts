@@ -29,7 +29,7 @@ import { ModelConfigsModule } from './modules/model-config/model-configs.module'
         ArticlesModule,
         TasksModule,
         AuditsModule,
-        ModelConfigsModule
+        ModelConfigsModule,
       ],
       providers: [
         { provide: APP_GUARD, useClass: DevAuthGuard },

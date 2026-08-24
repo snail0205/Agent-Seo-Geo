@@ -1,0 +1,488 @@
+import { useCallback, useEffect, useState } from "react"
+  import { Button } from "@/components/ui/button"
+  import { Input } from "@/components/ui/input"
+  import { Card, CardContent } from "@/components/ui/card"
+  import {
+    Check,
+    Eye,
+    Loader2,
+    Pencil,
+    RefreshCw,
+    Rocket,
+    Send,
+    Trash2,
+    X,
+  } from "lucide-react"
+  import { cn } from "@/lib/utils"
+  import { api } from "@/lib/api"
+
+  interface ArticleRow {
+    id: number
+    title: string | null
+    status: string
+    seoScore: number | null
+    modelName: string | null
+    modelProvider: string | null
+    contentHtml: string | null
+    reviewNotes: string | null
+    reviewedAt: string | null
+    publishedAt: string | null
+    publishedUrl: string | null
+    createdAt: string
+    project?: { id: number; name: string } | null
+    keyword?: { id: number; keyword: string } | null
+  }
+
+  const STATUS_META: Record<string, { label: string; badge: string; dot: string }> = {
+    draft:     { label: "草稿",   badge: "bg-slate-100 text-slate-600", dot: "bg-slate-400" },
+    in_review: { label: "待审核", badge: "bg-amber-100 text-amber-700", dot: "bg-amber-500" },
+    approved:  { label: "已通过", badge: "bg-blue-100 text-blue-700",   dot: "bg-blue-500" },
+    rejected:  { label: "已驳回", badge: "bg-red-100 text-red-700",     dot: "bg-red-500" },
+    published: { label: "已发布", badge: "bg-green-100 text-green-700", dot: "bg-green-500" },
+  }
+
+  const FILTERS = [
+    { value: "all", label: "全部" },
+    { value: "draft", label: "草稿" },
+    { value: "in_review", label: "待审核" },
+    { value: "approved", label: "已通过" },
+    { value: "published", label: "已发布" },
+    { value: "rejected", label: "已驳回" },
+  ]
+
+  function scoreColor(score: number) {
+    if (score >= 80) return "text-green-600"
+    if (score >= 60) return "text-amber-600"
+    return "text-red-600"
+  }
+
+  function fmtDate(s?: string | null) {
+    if (!s) return "—"
+    try {
+      return new Date(s).toLocaleString("zh-CN", { dateStyle: "medium", timeStyle: "short" })
+    } catch {
+      return "—"
+    }
+  }
+
+  export default function ArticleLibrary() {
+    const [articles, setArticles] = useState<ArticleRow[]>([])
+    const [loading, setLoading] = useState(true)
+    const [error, setError] = useState<string | null>(null)
+    const [filter, setFilter] = useState("all")
+
+    const [selected, setSelected] = useState<ArticleRow | null>(null)
+    const [busy, setBusy] = useState(false)
+    const [actionError, setActionError] = useState<string | null>(null)
+    const [confirming, setConfirming] = useState<string | null>(null) // reject | publish | null
+    const [rejectNote, setRejectNote] = useState("")
+    const [publishUrl, setPublishUrl] = useState("")
+    const [editing, setEditing] = useState(false)
+    const [editTitle, setEditTitle] = useState("")
+    const [editHtml, setEditHtml] = useState("")
+
+    const load = useCallback(async () => {
+      setLoading(true)
+      setError(null)
+      try {
+        const list = await api<ArticleRow[]>("/api/articles")
+        setArticles(list)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setLoading(false)
+      }
+    }, [])
+
+    useEffect(() => {
+      load()
+    }, [load])
+
+    const openDetail = (a: ArticleRow) => {
+      setSelected(a)
+      setEditing(false)
+      setConfirming(null)
+      setRejectNote("")
+      setPublishUrl(a.publishedUrl ?? "")
+      setActionError(null)
+      setEditTitle(a.title ?? "")
+      setEditHtml(a.contentHtml ?? "")
+    }
+
+    const closeDetail = () => {
+      setSelected(null)
+      setEditing(false)
+      setConfirming(null)
+    }
+
+    const runAction = async (act: () => Promise<unknown>) => {
+      setBusy(true)
+      setActionError(null)
+      try {
+        await act()
+        const list = await api<ArticleRow[]>("/api/articles")
+        setArticles(list)
+        setSelected((cur) => (cur ? list.find((a) => a.id === cur.id) ?? null : null))
+        setConfirming(null)
+        setEditing(false)
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const doSubmit = () => runAction(() => api(`/api/articles/${selected!.id}/submit`, { method: "POST" }))
+    const doApprove = () => runAction(() => api(`/api/articles/${selected!.id}/approve`, { method: "POST" }))
+    const doReject = () => {
+      if (!rejectNote.trim()) {
+        setActionError("请填写驳回原因")
+        return
+      }
+      runAction(() =>
+        api(`/api/articles/${selected!.id}/reject`, {
+          method: "POST",
+          body: JSON.stringify({ note: rejectNote.trim() }),
+        }),
+      )
+    }
+    const doPublish = () =>
+      runAction(() =>
+        api(`/api/articles/${selected!.id}/publish`, {
+          method: "POST",
+          body: JSON.stringify({ url: publishUrl.trim() || undefined }),
+        }),
+      )
+    const doDelete = () => {
+      if (!window.confirm("确认删除该文章？此操作不可恢复。")) return
+      runAction(() => api(`/api/articles/${selected!.id}`, { method: "DELETE" }))
+    }
+    const doSaveEdit = () =>
+      runAction(() =>
+        api(`/api/articles/${selected!.id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ title: editTitle, content_html: editHtml }),
+        }),
+      )
+
+    const filtered = filter === "all" ? articles : articles.filter((a) => a.status === filter)
+
+    return (
+      <div className="space-y-6">
+        <div className="flex items-start justify-between">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">文章库</h1>
+            <p className="text-muted-foreground mt-1">
+              统一管理生成的文章：预览、人工审核（通过/驳回）、发布与编辑，状态全程可追溯
+            </p>
+          </div>
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={cn("mr-1 size-3.5", loading && "animate-spin")} /> 刷新
+          </Button>
+        </div>
+
+        {error && <p className="text-red-600 text-sm">{error}</p>}
+
+        <Card>
+          <CardContent className="p-0">
+            <div className="flex flex-wrap gap-1.5 px-4 pt-3 pb-2">
+              {FILTERS.map((f) => {
+                const count =
+                  f.value === "all" ? articles.length : articles.filter((a) => a.status === f.value).length
+                return (
+                  <button
+                    key={f.value}
+                    onClick={() => setFilter(f.value)}
+                    className={cn(
+                      "rounded-full px-3 py-1 text-xs font-medium transition-colors",
+                      filter === f.value
+                        ? "bg-[#7E67F6] text-white"
+                        : "bg-slate-100 text-slate-600 hover:bg-slate-200",
+                    )}
+                  >
+                    {f.label} {count}
+                  </button>
+                )
+              })}
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead>
+                  <tr className="border-y bg-muted/30 text-left text-xs text-slate-500">
+                    <th className="px-4 py-2.5 font-medium">标题</th>
+                    <th className="px-4 py-2.5 font-medium">状态</th>
+                    <th className="px-4 py-2.5 font-medium">SEO 分</th>
+                    <th className="px-4 py-2.5 font-medium">模型</th>
+                    <th className="px-4 py-2.5 font-medium">创建时间</th>
+                    <th className="px-4 py-2.5 text-right font-medium">操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((a) => {
+                    const meta = STATUS_META[a.status] ?? STATUS_META.draft
+                    return (
+                      <tr
+                        key={a.id}
+                        className="border-b hover:bg-muted/20 cursor-pointer"
+                        onClick={() => openDetail(a)}
+                      >
+                        <td className="px-4 py-3">
+                          <div className="font-medium text-slate-900">{a.title || "(无标题)"}</div>
+                          {a.keyword?.keyword && (
+                            <div className="text-xs text-slate-400">关键词：{a.keyword.keyword}</div>
+                          )}
+                        </td>
+                        <td className="px-4 py-3">
+                          <span
+                            className={cn(
+                              "inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
+                              meta.badge,
+                            )}
+                          >
+                            <span className={cn("size-1.5 rounded-full", meta.dot)} />
+                            {meta.label}
+                          </span>
+                        </td>
+                        <td className="px-4 py-3">
+                          {a.seoScore != null ? (
+                            <span className={cn("font-semibold", scoreColor(a.seoScore))}>{a.seoScore}</span>
+                          ) : (
+                            <span className="text-slate-300">—</span>
+                          )}
+                        </td>
+                        <td className="px-4 py-3 text-slate-500">{a.modelName || "—"}</td>
+                        <td className="px-4 py-3 text-slate-500">{fmtDate(a.createdAt)}</td>
+                        <td className="px-4 py-3 text-right">
+                          <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                            <Button size="sm" variant="outline" onClick={() => openDetail(a)}>
+                              <Eye className="mr-1 size-3.5" /> 预览
+                            </Button>
+                          </div>
+                        </td>
+                      </tr>
+                    )
+                  })}
+                  {filtered.length === 0 && (
+                    <tr>
+                      <td colSpan={6} className="px-4 py-12 text-center text-slate-400">
+                        暂无文章，去 Content Studio 生成一篇吧
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </CardContent>
+        </Card>
+
+        {selected && (
+          <div
+            className="fixed inset-0 z-50 flex justify-end bg-slate-900/30"
+            onClick={closeDetail}
+          >
+            <div
+              className="h-full w-full max-w-3xl overflow-y-auto bg-white shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* 顶栏 */}
+              <div className="sticky top-0 z-10 flex items-center justify-between gap-3 border-b bg-white px-5 py-3">
+                {editing ? (
+                  <Input
+                    value={editTitle}
+                    onChange={(e) => setEditTitle(e.target.value)}
+                    className="max-w-xl font-medium"
+                  />
+                ) : (
+                  <div className="flex min-w-0 items-center gap-2">
+                    <h2 className="truncate text-lg font-semibold">{selected.title || "(无标题)"}</h2>
+                    <span
+                      className={cn(
+                        "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
+                        (STATUS_META[selected.status] ?? STATUS_META.draft).badge,
+                      )}
+                    >
+                      {(STATUS_META[selected.status] ?? STATUS_META.draft).label}
+                    </span>
+                  </div>
+                )}
+                <Button size="icon-sm" variant="ghost" onClick={closeDetail}>
+                  <X className="size-4" />
+                </Button>
+              </div>
+
+              <div className="space-y-4 px-5 py-4">
+                {actionError && <p className="text-red-600 text-sm">{actionError}</p>}
+
+                {/* 元信息 */}
+                <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg bg-muted/30 p-3 text-sm md:grid-cols-3">
+                  <div>
+                    <p className="text-xs text-slate-400">项目</p>
+                    <p className="font-medium">{selected.project?.name || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">关键词</p>
+                    <p className="font-medium">{selected.keyword?.keyword || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">模型</p>
+                    <p className="font-medium">{selected.modelName || "—"}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">SEO 自检分</p>
+                    <p className={cn("font-semibold", selected.seoScore != null ? scoreColor(selected.seoScore) : "")}>
+                      {selected.seoScore ?? "—"}
+                    </p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">创建时间</p>
+                    <p className="font-medium">{fmtDate(selected.createdAt)}</p>
+                  </div>
+                  <div>
+                    <p className="text-xs text-slate-400">审核时间</p>
+                    <p className="font-medium">{fmtDate(selected.reviewedAt)}</p>
+                  </div>
+                  {selected.publishedAt && (
+                    <>
+                      <div>
+                        <p className="text-xs text-slate-400">发布时间</p>
+                        <p className="font-medium">{fmtDate(selected.publishedAt)}</p>
+                      </div>
+                      <div className="col-span-2">
+                        <p className="text-xs text-slate-400">发布链接</p>
+                        <p className="truncate font-medium">{selected.publishedUrl || "—"}</p>
+                      </div>
+                    </>
+                  )}
+                </div>
+
+                {/* 审核意见 */}
+                {selected.reviewNotes && (
+                  <div className="rounded-lg border border-amber-200 bg-amber-50/60 p-3">
+                    <p className="text-xs font-medium text-amber-700">审核意见</p>
+                    <p className="mt-1 text-sm text-amber-800">{selected.reviewNotes}</p>
+                  </div>
+                )}
+
+                {/* 编辑区 */}
+                {editing ? (
+                  <div className="space-y-3">
+                    <label className="block text-sm">
+                      <span className="text-xs text-slate-400 uppercase">HTML 内容</span>
+                      <textarea
+                        value={editHtml}
+                        onChange={(e) => setEditHtml(e.target.value)}
+                        className="mt-1 min-h-[280px] w-full rounded-md border bg-white px-3 py-2 font-mono text-xs"
+                      />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setEditing(false)} disabled={busy}>
+                        取消
+                      </Button>
+                      <Button size="sm" onClick={doSaveEdit} disabled={busy}>
+                        {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
+                        保存修改
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rounded-lg border bg-muted/20 p-3">
+                    <p className="mb-2 text-xs font-medium text-slate-500">预览</p>
+                    <iframe
+                      title="文章预览"
+                      sandbox=""
+                      srcDoc={selected.contentHtml ?? ""}
+                      className="min-h-[320px] w-full rounded-md bg-white"
+                    />
+                  </div>
+                )}
+
+                {/* 操作区 */}
+                <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
+                  {!editing && (
+                    <Button size="sm" variant="outline" onClick={() => setEditing(true)} disabled={busy}>
+                      <Pencil className="mr-1 size-3.5" /> 编辑
+                    </Button>
+                  )}
+                  {(selected.status === "draft" || selected.status === "rejected") && (
+                    <Button size="sm" onClick={doSubmit} disabled={busy}>
+                      <Send className="mr-1 size-3.5" /> 提交审核
+                    </Button>
+                  )}
+                  {selected.status === "in_review" && (
+                    <>
+                      <Button size="sm" className="bg-blue-600 hover:bg-blue-700" onClick={doApprove} disabled={busy}>
+                        <Check className="mr-1 size-3.5" /> 审核通过
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => setConfirming("reject")} disabled={busy}>
+                        驳回
+                      </Button>
+                    </>
+                  )}
+                  {selected.status === "approved" && (
+                    <Button size="sm" onClick={() => setConfirming("publish")} disabled={busy}>
+                      <Rocket className="mr-1 size-3.5" /> 发布
+                    </Button>
+                  )}
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="text-red-500 hover:text-red-600"
+                    onClick={doDelete}
+                    disabled={busy}
+                  >
+                    <Trash2 className="mr-1 size-3.5" /> 删除
+                  </Button>
+                </div>
+
+                {/* 驳回表单 */}
+                {confirming === "reject" && (
+                  <div className="space-y-2 rounded-lg border border-red-100 bg-red-50/50 p-3">
+                    <textarea
+                      value={rejectNote}
+                      onChange={(e) => setRejectNote(e.target.value)}
+                      placeholder="驳回原因（必填），将作为审核意见保存"
+                      className="min-h-[70px] w-full rounded-md border bg-white px-3 py-2 text-sm"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setConfirming(null)} disabled={busy}>
+                        取消
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={doReject} disabled={busy}>
+                        {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
+                        确认驳回
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 发布表单 */}
+                {confirming === "publish" && (
+                  <div className="space-y-2 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
+                    <label className="block text-sm">
+                      <span className="text-xs text-slate-500">发布链接（可选，如站点 URL 或 CMS 文章地址）</span>
+                      <Input
+                        className="mt-1 bg-white"
+                        value={publishUrl}
+                        onChange={(e) => setPublishUrl(e.target.value)}
+                        placeholder="https://example.com/blog/my-post"
+                      />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setConfirming(null)} disabled={busy}>
+                        取消
+                      </Button>
+                      <Button size="sm" onClick={doPublish} disabled={busy}>
+                        {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Rocket className="mr-1 size-3.5" />}
+                        确认发布
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    )
+  }

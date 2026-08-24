@@ -15,7 +15,7 @@
       @Column({ length: 255 })
       name: string
 
-      @Column({ length: 255, nullable: true })
+      @Column({ type: 'varchar', length: 255, nullable: true })
       domain: string | null
 
       @Column({ length: 16, default: 'en' })
@@ -48,7 +48,7 @@
       @Column({ name: 'kd_score', type: 'int', default: 0 })
       kdScore: number
 
-      @Column({ length: 32, nullable: true })
+      @Column({ type: 'varchar', length: 32, nullable: true })
       intent: string | null
 
       @Column({
@@ -70,49 +70,64 @@
     }
 
     @Entity('articles')
-    export class Article {
-      @PrimaryGeneratedColumn()
-      id: number
+      export class Article {
+        @PrimaryGeneratedColumn()
+        id: number
 
-      @ManyToOne(() => Project, { onDelete: 'CASCADE' })
-      @JoinColumn({ name: 'project_id' })
-      project: Project
+        @ManyToOne(() => Project, { onDelete: 'CASCADE' })
+        @JoinColumn({ name: 'project_id' })
+        project: Project
 
-      @ManyToOne(() => Keyword, { onDelete: 'SET NULL' })
-      @JoinColumn({ name: 'keyword_id' })
-      keyword: Keyword | null
+        @ManyToOne(() => Keyword, { onDelete: 'SET NULL' })
+        @JoinColumn({ name: 'keyword_id' })
+        keyword: Keyword | null
 
-      @Column({ length: 500, nullable: true })
-      title: string | null
+        @Column({ type: 'varchar', length: 500, nullable: true })
+        title: string | null
 
-      @Column({ name: 'content_html', type: 'text', nullable: true })
-      contentHtml: string | null
+        @Column({ name: 'content_html', type: 'text', nullable: true })
+        contentHtml: string | null
 
-      @Column({ name: 'outline_json', type: 'jsonb', nullable: true })
-      outlineJson: Record<string, unknown> | null
+        @Column({ name: 'outline_json', type: 'jsonb', nullable: true })
+        outlineJson: Record<string, unknown> | null
 
-      @Column({ length: 32, default: 'draft' })
-      status: string
+        @Column({ length: 32, default: 'draft' })
+        status: string
 
-      @Column({ name: 'model_provider', length: 32, nullable: true })
-      modelProvider: string | null
+        @Column({ name: 'model_provider', type: 'varchar', length: 32, nullable: true })
+        modelProvider: string | null
 
-      @Column({ name: 'model_name', length: 128, nullable: true })
-      modelName: string | null
+        @Column({ name: 'model_name', type: 'varchar', length: 128, nullable: true })
+        modelName: string | null
 
-      @Column({
-        name: 'confidence',
-        type: 'numeric',
-        precision: 5,
-        scale: 2,
-        nullable: true,
-        transformer: { to: (v: number | null) => v, from: (v: string | null) => (v == null ? null : Number(v)) },
-      })
-      confidence: number | null
+        @Column({
+          name: 'confidence',
+          type: 'numeric',
+          precision: 5,
+          scale: 2,
+          nullable: true,
+          transformer: { to: (v: number | null) => v, from: (v: string | null) => (v == null ? null : Number(v)) },
+        })
+        confidence: number | null
 
-      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
-      createdAt: Date
-    }
+        @Column({ name: 'seo_score', type: 'int', nullable: true })
+        seoScore: number | null
+
+        @Column({ name: 'review_notes', type: 'text', nullable: true })
+        reviewNotes: string | null
+
+        @Column({ name: 'reviewed_at', type: 'timestamptz', nullable: true })
+        reviewedAt: Date | null
+
+        @Column({ name: 'published_url', type: 'varchar', length: 2048, nullable: true })
+        publishedUrl: string | null
+
+        @Column({ name: 'published_at', type: 'timestamptz', nullable: true })
+        publishedAt: Date | null
+
+        @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+        createdAt: Date
+      }
 
     @Entity('ai_tasks')
     export class AiTask {
@@ -125,7 +140,7 @@
       @Column({ length: 32, default: 'pending' })
       status: string
 
-      @Column({ length: 64, nullable: true })
+      @Column({ type: 'varchar', length: 64, nullable: true })
       stage: string | null
 
       @Column({ name: 'input_json', type: 'jsonb', nullable: true })
@@ -137,13 +152,13 @@
       @Column({ name: 'error_message', type: 'text', nullable: true })
       errorMessage: string | null
 
-      @Column({ name: 'trace_id', length: 64, nullable: true })
+      @Column({ name: 'trace_id', type: 'varchar', length: 64, nullable: true })
       traceId: string | null
 
-      @Column({ name: 'model_provider', length: 32, nullable: true })
+      @Column({ name: 'model_provider', type: 'varchar', length: 32, nullable: true })
       modelProvider: string | null
 
-      @Column({ name: 'model_name', length: 128, nullable: true })
+      @Column({ name: 'model_name', type: 'varchar', length: 128, nullable: true })
       modelName: string | null
 
       @Column({ name: 'duration_ms', type: 'int', nullable: true })
@@ -168,7 +183,7 @@
       @JoinColumn({ name: 'project_id' })
       project: Project
 
-      @Column({ length: 2048, nullable: true })
+      @Column({ type: 'varchar', length: 2048, nullable: true })
       url: string | null
 
       @Column({ name: 'audit_type', length: 32, default: 'page' })
@@ -195,10 +210,10 @@
         @Column({ name: 'model_name', length: 128 })
         modelName: string
 
-        @Column({ name: 'base_url', length: 512, nullable: true })
+        @Column({ name: 'base_url', type: 'varchar', length: 512, nullable: true })
         baseUrl: string | null
 
-        @Column({ name: 'api_key', length: 512, nullable: true })
+        @Column({ name: 'api_key', type: 'varchar', length: 512, nullable: true })
         apiKey: string | null
 
         @Column({ length: 32, default: 'chat' })

@@ -8,6 +8,7 @@ export declare class KeywordsService {
     private readonly ai;
     private readonly projects;
     constructor(keywords: Repository<Keyword>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
+    list(projectId?: number): Promise<Keyword[]>;
     expand(seed: string, count: number, projectId?: number): Promise<{
         taskId: number;
         projectId: number;

@@ -9,6 +9,7 @@ import {
     ListChecks,
     Loader2,
     RefreshCw,
+    ShieldAlert,
     XCircle,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
@@ -47,6 +48,7 @@ const STATUS_META: Record<string, { label: string; badge: string }> = {
     running: { label: "执行中", badge: "bg-blue-100 text-blue-700" },
     completed: { label: "已完成", badge: "bg-emerald-100 text-emerald-700" },
     failed: { label: "失败", badge: "bg-red-100 text-red-700" },
+    pending_review: { label: "待审核", badge: "bg-amber-100 text-amber-700" },
 }
 
 const STAGE_LABELS: Record<string, string> = {
@@ -62,6 +64,7 @@ const FILTERS = [
     { value: "running", label: "执行中" },
     { value: "completed", label: "已完成" },
     { value: "failed", label: "失败" },
+    { value: "pending_review", label: "待审核" },
 ]
 
 const SUMMARY_KEYS = [
@@ -85,6 +88,12 @@ function taskTypeLabel(type: string): string {
 
 function statusMeta(status: string): { label: string; badge: string } {
     return STATUS_META[status] ?? { label: status, badge: "bg-slate-100 text-slate-600" }
+}
+
+function scoreColor(score: number): string {
+    if (score >= 80) return "bg-emerald-50 text-emerald-700"
+    if (score >= 60) return "bg-amber-50 text-amber-700"
+    return "bg-red-50 text-red-700"
 }
 
 function stageLabel(stage: string | null): string {
@@ -157,6 +166,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
         running: tasks.filter((t) => t.status === "running" || t.status === "pending").length,
         completed: tasks.filter((t) => t.status === "completed").length,
         failed: tasks.filter((t) => t.status === "failed").length,
+        pendingReview: tasks.filter((t) => t.status === "pending_review").length,
       }),
       [tasks],
     )
@@ -170,6 +180,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     const statCards = [
       { label: "任务总数", value: stats.total, icon: ClipboardList, iconBg: "bg-[#7E67F6]/10 text-[#7E67F6]" },
       { label: "执行中", value: stats.running, icon: ListChecks, iconBg: "bg-blue-500/10 text-blue-600" },
+      { label: "待审核", value: stats.pendingReview, icon: ShieldAlert, iconBg: "bg-amber-500/10 text-amber-600" },
       { label: "已完成", value: stats.completed, icon: CheckCircle2, iconBg: "bg-emerald-500/10 text-emerald-600" },
       { label: "失败", value: stats.failed, icon: XCircle, iconBg: "bg-red-500/10 text-red-600" },
     ]
@@ -189,7 +200,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
           </Button>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
           {statCards.map((s) => (
             <Card key={s.label}>
               <CardContent className="flex items-center gap-3 py-4">
@@ -279,10 +290,17 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                               {summaryOf(t.inputJson)}
                             </td>
                             <td className="px-3 py-2.5">
-                              <span className={cn("rounded-md px-1.5 py-0.5 text-[11px] font-medium", sm.badge)}>
-                                {sm.label}
-                              </span>
-                            </td>
+                                <div className="flex flex-col items-start gap-1">
+                                  <span className={cn("rounded-md px-1.5 py-0.5 text-[11px] font-medium", sm.badge)}>
+                                    {sm.label}
+                                  </span>
+                                  {t.outputJson?.seo_score != null && (
+                                    <span className={cn("rounded-md px-1.5 py-0.5 text-[11px] font-medium", scoreColor(Number(t.outputJson.seo_score)))}>
+                                      自检 {String(t.outputJson.seo_score)}
+                                    </span>
+                                  )}
+                                </div>
+                              </td>
                             <td className="px-3 py-2.5 text-slate-500">
                               {t.status === "running" ? (
                                 <span className="flex items-center gap-1.5">
@@ -303,6 +321,18 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                             <tr>
                               <td />
                               <td colSpan={8} className="bg-slate-50/60 px-5 py-4">
+                                 {t.status === "pending_review" && (
+                                    <div className="mb-4 flex items-start gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-800 ring-1 ring-amber-200/70">
+                                      <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+                                      <p>
+                                        该文章自检分数低于 80,已标记为待审核。
+                                        {t.outputJson?.seo_score != null && (
+                                          <>当前分数 <b>{String(t.outputJson.seo_score)}</b>,共 <b>{String(t.outputJson.seo_issue_count ?? 0)}</b> 个问题。</>
+                                        )}
+                                        请到「AI 内容写作」确认并优化后发布。
+                                      </p>
+                                    </div>
+                                  )}
                                 <div className="grid gap-4 lg:grid-cols-2">
                                   <div>
                                     <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">输入</p>
