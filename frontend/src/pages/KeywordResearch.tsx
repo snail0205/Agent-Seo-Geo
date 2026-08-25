@@ -1,125 +1,243 @@
 import { useState } from "react"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { api } from "@/lib/api"
+  import { useNavigate } from "react-router-dom"
+  import { PenTool } from "lucide-react"
+  import { Button } from "@/components/ui/button"
+  import { Input } from "@/components/ui/input"
+  import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+  import { api } from "@/lib/api"
 
-interface KeywordItem {
-  id: number
-  keyword: string
-  intent: string | null
-  searchVolume: number
-}
-
-interface ExpandResult {
-  taskId: number
-  projectId: number
-  keywords: KeywordItem[]
-  model: string | null
-  provider: string | null
-  latencyMs: number
-}
-
-const INTENT_LABEL: Record<string, string> = {
-  informational: "信息型",
-  transactional: "交易型",
-  navigational: "导航型",
-  commercial: "商业调研",
-}
-
-export default function KeywordResearch() {
-  const [seedKeyword, setSeedKeyword] = useState("")
-  const [loading, setLoading] = useState(false)
-  const [keywords, setKeywords] = useState<KeywordItem[]>([])
-  const [error, setError] = useState<string | null>(null)
-  const [meta, setMeta] = useState<Pick<ExpandResult, "model" | "provider" | "latencyMs"> | null>(null)
-
-  async function handleExpand() {
-    const seed = seedKeyword.trim()
-    if (!seed || loading) return
-    setLoading(true)
-    setError(null)
-    try {
-      const data = await api<ExpandResult>("/api/keywords/expand", {
-        method: "POST",
-        body: JSON.stringify({ seed, count: 10 }),
-      })
-      setKeywords(data.keywords)
-      setMeta({ model: data.model, provider: data.provider, latencyMs: data.latencyMs })
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-    } finally {
-      setLoading(false)
-    }
+  interface KeywordItem {
+    id?: number
+    keyword: string
+    intent: string | null
+    searchVolume: number
+    kdScore?: number
+    clusterId?: number | null
+    clusterName?: string | null
+    priorityScore?: number
   }
 
-  return (
-    <div className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight">关键词研究</h1>
-        <p className="text-muted-foreground mt-1">
-          输入种子关键词,AI 自动扩展长尾词、分析搜索意图与竞争度
-        </p>
-      </div>
+  interface AnalyzeResult {
+    taskId: number | null
+    projectId: number
+    keywords: KeywordItem[]
+    model: string | null
+    provider: string | null
+    latencyMs: number
+  }
 
-      <Card>
-        <CardHeader>
-          <CardTitle>种子词扩展</CardTitle>
-          <CardDescription>
-            输入产品核心词,AI 将生成相关长尾词、疑问词和比较词
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          <div className="flex gap-3">
-            <Input
-              placeholder="输入种子关键词,如：best running shoes"
-              value={seedKeyword}
-              onChange={(e) => setSeedKeyword(e.target.value)}
-              onKeyDown={(e) => { if (e.key === "Enter") handleExpand() }}
-              className="max-w-md"
-              disabled={loading}
-            />
-            <Button onClick={handleExpand} disabled={loading}>
-              {loading ? "分析中…" : "开始分析"}
-            </Button>
-          </div>
-          {error && <p className="text-red-600 text-sm mt-3">{error}</p>}
-        </CardContent>
-      </Card>
+  const INTENT_LABEL: Record<string, string> = {
+    informational: "信息型",
+    transactional: "交易型",
+    navigational: "导航型",
+    commercial: "商业调研",
+  }
 
-      <Card>
-        <CardHeader>
-          <CardTitle>关键词列表</CardTitle>
-          <CardDescription>
-            {meta
-              ? `${keywords.length} 个结果 · ${meta.provider}/${meta.model} · ${meta.latencyMs}ms`
-              : "分析结果将展示在这里"}
-          </CardDescription>
-        </CardHeader>
-        <CardContent>
-          {keywords.length === 0 ? (
-            <p className="text-sm text-muted-foreground">
-              暂无数据,请先输入种子词进行分析
+  function priorityTone(p: number) {
+    if (p >= 70) return "bg-emerald-100 text-emerald-700"
+    if (p >= 40) return "bg-amber-100 text-amber-700"
+    return "bg-slate-100 text-slate-500"
+  }
+
+  function groupByCluster(items: KeywordItem[]): { name: string; items: KeywordItem[] }[] {
+    const map = new Map<string, KeywordItem[]>()
+    for (const k of items) {
+      const key = k.clusterName ?? `未分组${k.clusterId != null ? ` #${k.clusterId}` : ""}`
+      if (!map.has(key)) map.set(key, [])
+      map.get(key)!.push(k)
+    }
+    return [...map.entries()]
+      .map(([name, list]) => ({
+        name,
+        items: [...list].sort((a, b) => (b.priorityScore ?? 0) - (a.priorityScore ?? 0)),
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+  }
+
+  function KeywordRow({ k }: { k: KeywordItem }) {
+    const navigate = useNavigate()
+    const priority = k.priorityScore ?? 0
+    function goWrite() {
+      const params = new URLSearchParams({ keyword: k.keyword })
+      if (k.intent) params.set("intent", k.intent)
+      navigate(`/content?${params.toString()}`)
+    }
+    return (
+      <li className="flex items-center justify-between gap-3 py-2">
+        <div className="min-w-0">
+          <p className="truncate text-sm font-medium">{k.keyword}</p>
+          <p className="text-xs text-muted-foreground">
+            搜索量 {k.searchVolume.toLocaleString()} · 竞争度 {k.kdScore ?? "-"}
+            {k.intent && <span className="ml-1">· {INTENT_LABEL[k.intent] || k.intent}</span>}
+          </p>
+        </div>
+        <div className="flex shrink-0 items-center gap-2">
+          <span className={`rounded px-2 py-0.5 text-xs font-semibold ${priorityTone(priority)}`}>
+            优先级 {priority}
+          </span>
+          <Button
+            size="sm"
+            variant="outline"
+            className="h-7 px-2 text-xs"
+            onClick={goWrite}
+            title="用此关键词生成文章"
+          >
+            <PenTool className="mr-1 size-3.5" />
+            写文章
+          </Button>
+        </div>
+      </li>
+    )
+  }
+
+  function ClusterList({ items, empty }: { items: KeywordItem[]; empty: string }) {
+    if (items.length === 0) {
+      return <p className="text-sm text-muted-foreground">{empty}</p>
+    }
+    const clusters = groupByCluster(items)
+    return (
+      <div className="space-y-4">
+        {clusters.map((c) => (
+          <div key={c.name}>
+            <p className="mb-1 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-500">
+              {c.name}
+              <span className="rounded-full bg-muted px-1.5 py-px text-[10px]">{c.items.length}</span>
             </p>
-          ) : (
-            <ul className="divide-y">
-              {keywords.map((k) => (
-                <li key={k.id} className="flex items-center justify-between py-2">
-                  <span>{k.keyword}</span>
-                  <span className="flex items-center gap-2">
-                    {k.intent && (
-                      <span className="text-xs px-2 py-0.5 rounded bg-muted">
-                        {INTENT_LABEL[k.intent] || k.intent}
-                      </span>
-                    )}
-                    <span className="text-xs text-muted-foreground">{k.searchVolume}</span>
-                  </span>
-                </li>
+            <ul className="divide-y rounded-lg border bg-card px-4">
+              {c.items.map((k) => (
+                <KeywordRow key={k.id ?? k.keyword} k={k} />
               ))}
             </ul>
-          )}
-        </CardContent>
-      </Card>
-    </div>
-  )
-}
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  export default function KeywordResearch() {
+    const [seedKeyword, setSeedKeyword] = useState("")
+    const [loading, setLoading] = useState(false)
+    const [expandResult, setExpandResult] = useState<AnalyzeResult | null>(null)
+    const [stored, setStored] = useState<KeywordItem[]>([])
+    const [loadingStored, setLoadingStored] = useState(false)
+    const [analyzing, setAnalyzing] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+    const [storedMeta, setStoredMeta] = useState<string | null>(null)
+
+    async function handleExpand() {
+      const seed = seedKeyword.trim()
+      if (!seed || loading) return
+      setLoading(true)
+      setError(null)
+      try {
+        const data = await api<AnalyzeResult>("/api/keywords/expand", {
+          method: "POST",
+          body: JSON.stringify({ seed, count: 12 }),
+        })
+        setExpandResult(data)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    async function handleLoadStored() {
+      setLoadingStored(true)
+      setError(null)
+      try {
+        const data = await api<KeywordItem[]>("/api/keywords")
+        setStored(data)
+        setStoredMeta(null)
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setLoadingStored(false)
+      }
+    }
+
+    async function handleAnalyze() {
+      if (!stored.length || analyzing) return
+      setAnalyzing(true)
+      setError(null)
+      try {
+        const data = await api<AnalyzeResult>("/api/keywords/analyze", { method: "POST" })
+        setStored(data.keywords)
+        setStoredMeta(
+          `${data.keywords.length} 个 · ${data.provider}/${data.model} · ${data.latencyMs}ms`,
+        )
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setAnalyzing(false)
+      }
+    }
+
+    return (
+      <div className="space-y-6">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">关键词研究</h1>
+          <p className="text-muted-foreground mt-1">
+            种子词扩展 → 自动聚类 + 意图分类 + 优先级评分
+          </p>
+        </div>
+
+        {error && <p className="text-sm text-red-600">{error}</p>}
+
+        <Card>
+          <CardHeader>
+            <CardTitle>种子词扩展</CardTitle>
+            <CardDescription>
+              输入产品核心词，AI 将生成长尾词/疑问词/比较词，并自动聚类与评分
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex gap-3">
+              <Input
+                placeholder="输入种子关键词,如：best running shoes"
+                value={seedKeyword}
+                onChange={(e) => setSeedKeyword(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") handleExpand() }}
+                className="max-w-md"
+                disabled={loading}
+              />
+              <Button onClick={handleExpand} disabled={loading}>
+                {loading ? "分析中…" : "开始分析"}
+              </Button>
+            </div>
+            {expandResult && (
+              <p className="text-xs text-muted-foreground">
+                {expandResult.keywords.length} 个结果 · {expandResult.provider}/{expandResult.model} ·{" "}
+                {expandResult.latencyMs}ms
+              </p>
+            )}
+            <ClusterList
+              items={expandResult?.keywords ?? []}
+              empty="暂无数据,请先输入种子词进行分析"
+            />
+          </CardContent>
+        </Card>
+
+        <Card>
+          <CardHeader>
+            <CardTitle>已存关键词聚类评分</CardTitle>
+            <CardDescription>
+              对已保存的关键词重新聚类与评分，无需再次扩展
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="flex gap-3">
+              <Button variant="outline" onClick={handleLoadStored} disabled={loadingStored}>
+                {loadingStored ? "加载中…" : "加载已存关键词"}
+              </Button>
+              <Button onClick={handleAnalyze} disabled={!stored.length || analyzing}>
+                {analyzing ? "聚类评分中…" : "聚类评分"}
+              </Button>
+            </div>
+            {storedMeta && <p className="text-xs text-muted-foreground">{storedMeta}</p>}
+            <ClusterList items={stored} empty="点击「加载已存关键词」查看库内数据" />
+          </CardContent>
+        </Card>
+      </div>
+    )
+  }

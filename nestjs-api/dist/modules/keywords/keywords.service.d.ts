@@ -17,9 +17,38 @@ export declare class KeywordsService {
             keyword: string;
             intent: string | null;
             searchVolume: number;
+            kdScore: number;
+            clusterId: number | null;
+            clusterName: string | null;
+            priorityScore: number;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
     }>;
+    analyze(projectId?: number): Promise<{
+        taskId: null;
+        projectId: number;
+        keywords: never[];
+        model?: undefined;
+        provider?: undefined;
+        latencyMs?: undefined;
+    } | {
+        taskId: number;
+        projectId: number;
+        keywords: {
+            id: number;
+            keyword: string;
+            intent: string | null;
+            searchVolume: number;
+            kdScore: number;
+            clusterId: number | null;
+            clusterName: string | null;
+            priorityScore: number;
+        }[];
+        model: any;
+        provider: any;
+        latencyMs: number;
+    }>;
+    private toClient;
 }

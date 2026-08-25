@@ -59,6 +59,9 @@
       })
       clusterId: number | null
 
+      @Column({ name: 'cluster_name', type: 'varchar', length: 255, nullable: true })
+      clusterName: string | null
+
       @Column({ name: 'priority_score', type: 'int', default: 0 })
       priorityScore: number
 

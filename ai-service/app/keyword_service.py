@@ -1,31 +1,49 @@
 import json
 import logging
+import math
+
 from . import model_router
 from .errors import ApiError
 
 logger = logging.getLogger(__name__)
 
+_INTENTS = ("informational", "transactional", "navigational", "commercial")
+_INTENT_BONUS = {
+      "transactional": 1.0,
+      "commercial": 0.8,
+      "navigational": 0.5,
+      "informational": 0.3,
+  }
+_ANALYZE_BATCH = 15
+
+_SYSTEM_PROMPT = "你是关键词研究专家，擅长挖掘长尾词、判断搜索意图、估算搜索量与竞争度，并为关键词做主题聚类。"
+
 
 def expand(*, seed: str, count: int = 10) -> dict:
       count = max(3, min(count, 30))
       user_prompt = f"""种子关键词: {seed}
-  请扩展 {count} 个相关关键词,覆盖:长尾词、疑问词、比较词。
-  每个词标注搜索意图,取值只能是 informational / transactional / navigational / commercial。
+  请扩展 {count} 个相关关键词，覆盖: 长尾词、疑问词、比较词。
+  对每个关键词，除关键词本身外，还需给出:
+  - intent: 搜索意图，只能是 informational / transactional / navigational / commercial
+  - search_volume: 估算月搜索量(1-100000 的整数)
+  - kd: 估算竞争难度(0-100 的整数,越高越难排)
+  - cluster: 该词所属主题簇的简短英文标签(2-5 个词),语义相近的词必须用同一个标签
 
-  只输出 JSON 数组,结构:
+  只输出 JSON 数组，不要解释:
   [
-    {{"keyword": "...", "intent": "informational", "reason": "为什么是这个意图"}}
-  ]
-  只输出 JSON,不要解释。"""
+    {{"keyword": "...", "intent": "informational", "search_volume": 1200, "kd": 42, "cluster": "best running shoes"}}
+  ]"""
 
       result = model_router.chat(
           [
-              {"role": "system", "content": "你是关键词研究专家,擅长挖掘长尾词并判断搜索意图。"},
+              {"role": "system", "content": _SYSTEM_PROMPT},
               {"role": "user", "content": user_prompt},
           ],
           temperature=0.6,
       )
-      keywords = _parse_keywords(result.content)
+      keywords = _assign_clusters(_parse_keywords(result.content))
+      for k in keywords:
+          k["priority_score"] = _score_priority(k)
       return {
           "keywords": keywords,
           "count": len(keywords),
@@ -35,37 +53,142 @@ def expand(*, seed: str, count: int = 10) -> dict:
       }
 
 
-def _parse_keywords(text: str) -> list[dict]:
-      start = text.find("[")
-      end = text.rfind("]")
-      if start != -1 and end > start:
-          try:
-              data = json.loads(text[start:end + 1])
-              if isinstance(data, list):
-                  out = []
-                  for item in data:
-                      if not isinstance(item, dict):
-                          continue
-                      kw = item.get("keyword")
-                      intent = item.get("intent")
-                      if kw:
-                          out.append({
-                              "keyword": str(kw).strip(),
-                              "intent": intent if intent in
-                                  ("informational", "transactional", "navigational", "commercial")
-                                  else "informational",
-                          })
-                  if out:
-                      return out
-          except json.JSONDecodeError:
-              pass
+def analyze(*, keywords: list[dict]) -> dict:
+      """对已存在的关键词做聚类 + 优先级评分(分批发给模型,最后全局归并簇)。"""
+      if not keywords:
+          return {"keywords": [], "count": 0}
+      enriched: list[dict] = []
+      for i in range(0, len(keywords), _ANALYZE_BATCH):
+          enriched.extend(_analyze_batch(keywords[i:i + _ANALYZE_BATCH]))
+      enriched = _assign_clusters(enriched)
+      for k in enriched:
+          k["priority_score"] = _score_priority(k)
+      return {"keywords": enriched, "count": len(enriched)}
 
-      # 降级:按行解析
+
+def _analyze_batch(items: list[dict]) -> list[dict]:
+      lines = "\n".join(
+          f"{idx}. {it['keyword']}" + (f" (intent: {it['intent']})" if it.get("intent") else "")
+          for idx, it in enumerate(items, start=1)
+      )
+      user_prompt = f"""下面是 {len(items)} 个关键词，请对每个词补充分析:
+  - intent: 搜索意图，只能是 informational / transactional / navigational / commercial
+  - search_volume: 估算月搜索量(1-100000 的整数)
+  - kd: 估算竞争难度(0-100 的整数,越高越难排)
+  - cluster: 该词所属主题簇的简短英文标签(2-5 个词),语义相近的词必须用同一个标签
+
+  关键词列表:
+  {lines}
+
+  只输出 JSON 数组，元素顺序与输入一致，keyword 字段必须是输入里的原词:
+  [
+    {{"keyword": "原词", "intent": "informational", "search_volume": 1200, "kd": 42, "cluster": "best running shoes"}}
+  ]"""
+      result = model_router.chat(
+          [
+              {"role": "system", "content": _SYSTEM_PROMPT},
+              {"role": "user", "content": user_prompt},
+          ],
+          temperature=0.6,
+      )
+      parsed = _parse_keywords(result.content)
+      by_keyword = {p["keyword"]: p for p in parsed}
+      out: list[dict] = []
+      for it in items:
+          p = by_keyword.get(it["keyword"])
+          if p is None:
+              p = {
+                  "keyword": it["keyword"],
+                  "intent": it.get("intent") if it.get("intent") in _INTENTS else "informational",
+                  "search_volume": 0,
+                  "kd": 0,
+                  "cluster": "uncategorized",
+              }
+          out.append(p)
+      return out
+
+
+def _parse_keywords(text: str) -> list[dict]:
+      data = _try_json(text)
+      if data is not None:
+          out: list[dict] = []
+          for item in data:
+              if not isinstance(item, dict):
+                  continue
+              kw = item.get("keyword")
+              if not kw:
+                  continue
+              out.append({
+                  "keyword": str(kw).strip(),
+                  "intent": item.get("intent") if item.get("intent") in _INTENTS else "informational",
+                  "search_volume": _clamp_int(item.get("search_volume"), 0, 100000),
+                  "kd": _clamp_int(item.get("kd"), 0, 100),
+                  "cluster": str(item.get("cluster") or "uncategorized").strip(),
+              })
+          if out:
+              return out
+
+      # 降级: 按行解析
       out = []
       for line in text.splitlines():
           line = line.strip().lstrip("-").strip()
           if line and not line.startswith(("[", "{")):
-              out.append({"keyword": line, "intent": "informational"})
+              out.append({
+                  "keyword": line,
+                  "intent": "informational",
+                  "search_volume": 0,
+                  "kd": 0,
+                  "cluster": "uncategorized",
+              })
       if not out:
           raise ApiError("模型输出无法解析为关键词列表", status_code=502, code="llm_bad_json")
       return out
+
+
+def _assign_clusters(keywords: list[dict]) -> list[dict]:
+      names: list[str] = []
+      seen: set[str] = set()
+      for k in keywords:
+          name = (k.get("cluster") or "uncategorized").strip() or "uncategorized"
+          key = name.lower()
+          if key not in seen:
+              seen.add(key)
+              names.append(name)
+      names.sort(key=str.lower)
+      by_name = {name.lower(): (idx + 1, name) for idx, name in enumerate(names)}
+      for k in keywords:
+          name = (k.get("cluster") or "uncategorized").strip() or "uncategorized"
+          cid, cname = by_name[name.lower()]
+          k["cluster_id"] = cid
+          k["cluster_name"] = cname
+      return keywords
+
+
+def _score_priority(kw: dict) -> int:
+      """确定性优先级: 搜索量 50% + 竞争度 30% + 意图权重 20%。"""
+      volume = max(0, kw.get("search_volume") or 0)
+      kd = max(0, min(100, kw.get("kd") or 0))
+      intent = kw.get("intent") or "informational"
+      vol_norm = min(1.0, math.log10(volume + 1) / 5.0)  # 1..100000 → 0..1
+      comp = (100 - kd) / 100.0                          # 竞争越低分越高
+      bonus = _INTENT_BONUS.get(intent, 0.3)
+      score = 100 * (0.50 * vol_norm + 0.30 * comp + 0.20 * bonus)
+      return max(1, min(100, round(score)))
+
+
+def _clamp_int(value, lo: int, hi: int) -> int:
+      try:
+          return max(lo, min(hi, int(float(value))))
+      except (TypeError, ValueError):
+          return 0
+
+
+def _try_json(text: str):
+      start = text.find("[")
+      end = text.rfind("]")
+      if start != -1 and end > start:
+          try:
+              return json.loads(text[start:end + 1])
+          except json.JSONDecodeError:
+              pass
+      return None

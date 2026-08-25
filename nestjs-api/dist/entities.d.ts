@@ -13,6 +13,7 @@ export declare class Keyword {
     kdScore: number;
     intent: string | null;
     clusterId: number | null;
+    clusterName: string | null;
     priorityScore: number;
     status: string;
     createdAt: Date;

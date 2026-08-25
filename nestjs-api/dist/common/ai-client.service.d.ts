@@ -16,6 +16,10 @@ export declare class AiClientService {
     private readonly baseUrl;
     private readonly token;
     expandKeywords(seed: string, count: number): Promise<AiResponse>;
+    analyzeKeywords(keywords: {
+        keyword: string;
+        intent?: string;
+    }[]): Promise<AiResponse>;
     generateOutline(keyword: string, intent?: string, contextChunks?: RagChunk[]): Promise<AiResponse>;
     generateArticle(keyword: string, outline: Record<string, unknown>, contextChunks?: RagChunk[]): Promise<AiResponse>;
     searchRag(projectId: number, query: string, topK?: number): Promise<AiResponse>;

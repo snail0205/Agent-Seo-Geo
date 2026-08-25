@@ -16,6 +16,9 @@ let AiClientService = class AiClientService {
     async expandKeywords(seed, count) {
         return this.post('/keywords/expand', { seed, count });
     }
+    async analyzeKeywords(keywords) {
+        return this.post('/keywords/analyze', { keywords });
+    }
     async generateOutline(keyword, intent, contextChunks = []) {
         return this.post('/generate/outline', { keyword, intent, context_chunks: contextChunks });
     }

@@ -21,6 +21,10 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
     async expandKeywords(seed: string, count: number): Promise<AiResponse> {
       return this.post('/keywords/expand', { seed, count })
     }
+    
+    async analyzeKeywords(keywords: { keyword: string; intent?: string }[]): Promise<AiResponse> {
+      return this.post('/keywords/analyze', { keywords })
+    }
 
     async generateOutline(
       keyword: string,

@@ -4,6 +4,9 @@ export declare class ExpandDto {
     count: number;
     project_id?: number;
 }
+export declare class AnalyzeDto {
+    project_id?: number;
+}
 export declare class KeywordsController {
     private readonly keywords;
     constructor(keywords: KeywordsService);
@@ -16,6 +19,34 @@ export declare class KeywordsController {
             keyword: string;
             intent: string | null;
             searchVolume: number;
+            kdScore: number;
+            clusterId: number | null;
+            clusterName: string | null;
+            priorityScore: number;
+        }[];
+        model: any;
+        provider: any;
+        latencyMs: number;
+    }>;
+    analyze(dto: AnalyzeDto): Promise<{
+        taskId: null;
+        projectId: number;
+        keywords: never[];
+        model?: undefined;
+        provider?: undefined;
+        latencyMs?: undefined;
+    } | {
+        taskId: number;
+        projectId: number;
+        keywords: {
+            id: number;
+            keyword: string;
+            intent: string | null;
+            searchVolume: number;
+            kdScore: number;
+            clusterId: number | null;
+            clusterName: string | null;
+            priorityScore: number;
         }[];
         model: any;
         provider: any;

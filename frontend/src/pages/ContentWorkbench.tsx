@@ -1,8 +1,9 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
+  import { useSearchParams } from "react-router-dom"
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-  import { ArrowDown, ArrowUp, Check, Loader2, Plus, ShieldCheck, Trash2 } from "lucide-react"
+  import { ArrowDown, ArrowUp, Check, Loader2, Plus, ShieldCheck, Sparkles, Trash2 } from "lucide-react"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
 
@@ -91,8 +92,9 @@ import { useState } from "react"
   }
 
   export default function ContentWorkbench() {
-    const [keyword, setKeyword] = useState("")
-    const [intent, setIntent] = useState("")
+    const [searchParams] = useSearchParams()
+    const [keyword, setKeyword] = useState(() => searchParams.get("keyword") ?? "")
+    const [intent, setIntent] = useState(() => searchParams.get("intent") ?? "")
     const [withRag, setWithRag] = useState(true)
 
     const [outlineSource, setOutlineSource] = useState<OutlineResult | null>(null)
@@ -104,6 +106,14 @@ import { useState } from "react"
     const [articleLoading, setArticleLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [copied, setCopied] = useState(false)
+
+    // 从关键词研究页跳转过来时，按 URL 参数预填关键词与意图
+    useEffect(() => {
+      const kw = searchParams.get("keyword")
+      const it = searchParams.get("intent")
+      if (kw) setKeyword(kw)
+      if (it) setIntent(it)
+    }, [searchParams])
 
     function updateOutline(patch: Partial<EditableOutline>) {
       setEditableOutline((prev) => (prev ? { ...prev, ...patch } : prev))
@@ -250,6 +260,12 @@ import { useState } from "react"
                 {outlineLoading ? "生成中…" : "生成大纲"}
               </Button>
             </div>
+            {searchParams.get("keyword") && (
+              <p className="flex items-center gap-1.5 text-xs text-[#7E67F6]">
+                <Sparkles className="size-3.5" />
+                已从关键词研究带入：{searchParams.get("keyword")}，确认后点「生成大纲」
+              </p>
+            )}
             {error && <p className="text-red-600 text-sm">{error}</p>}
           </CardContent>
         </Card>

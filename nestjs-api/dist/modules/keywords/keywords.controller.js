@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.KeywordsController = exports.ExpandDto = void 0;
+exports.KeywordsController = exports.AnalyzeDto = exports.ExpandDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -42,6 +42,15 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], ExpandDto.prototype, "project_id", void 0);
+class AnalyzeDto {
+}
+exports.AnalyzeDto = AnalyzeDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], AnalyzeDto.prototype, "project_id", void 0);
 let KeywordsController = class KeywordsController {
     constructor(keywords) {
         this.keywords = keywords;
@@ -51,6 +60,9 @@ let KeywordsController = class KeywordsController {
     }
     expand(dto) {
         return this.keywords.expand(dto.seed, dto.count, dto.project_id);
+    }
+    analyze(dto) {
+        return this.keywords.analyze(dto.project_id);
     }
 };
 exports.KeywordsController = KeywordsController;
@@ -68,6 +80,13 @@ __decorate([
     __metadata("design:paramtypes", [ExpandDto]),
     __metadata("design:returntype", void 0)
 ], KeywordsController.prototype, "expand", null);
+__decorate([
+    (0, common_1.Post)('analyze'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [AnalyzeDto]),
+    __metadata("design:returntype", void 0)
+], KeywordsController.prototype, "analyze", null);
 exports.KeywordsController = KeywordsController = __decorate([
     (0, common_1.Controller)('keywords'),
     __metadata("design:paramtypes", [keywords_service_1.KeywordsService])

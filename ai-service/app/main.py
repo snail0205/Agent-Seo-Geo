@@ -41,6 +41,8 @@ class KeywordExpandRequest(BaseModel):
       seed: str = Field(min_length=1)
       count: int = 10
 
+class KeywordAnalyzeRequest(BaseModel):
+      keywords: list[dict] = Field(min_length=1)
 
 class RagIndexRequest(BaseModel):
       project_id: int
@@ -222,6 +224,20 @@ def keywords_expand(body: KeywordExpandRequest, request: Request):
           {"seed": body.seed, "count": body.count},
           lambda: keyword_service.expand(seed=body.seed, count=body.count),
       ))
+
+@app.post("/keywords/analyze", dependencies=[Depends(require_internal_token)])
+def keywords_analyze(body: KeywordAnalyzeRequest, request: Request):
+      items = [
+            {"keyword": str(k.get("keyword")), "intent": k.get("intent")}
+            for k in body.keywords if k.get("keyword")
+        ]
+      return resp_ok(request, _run_task(
+            request,
+            "keyword_analyze",
+            None,
+            {"keyword_count": len(items)},
+            lambda: keyword_service.analyze(keywords=items),
+        ))
 
 
 @app.post("/rag/index", dependencies=[Depends(require_internal_token)])

@@ -80,6 +80,10 @@ __decorate([
     __metadata("design:type", Object)
 ], Keyword.prototype, "clusterId", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'cluster_name', type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Keyword.prototype, "clusterName", void 0);
+__decorate([
     (0, typeorm_1.Column)({ name: 'priority_score', type: 'int', default: 0 }),
     __metadata("design:type", Number)
 ], Keyword.prototype, "priorityScore", void 0);
