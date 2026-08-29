@@ -86,5 +86,7 @@ export declare class Backlink {
     firstSeenAt: Date | null;
     lastSeenAt: Date | null;
     notes: string | null;
+    lastCheckedAt: Date | null;
+    checkResult: string | null;
     createdAt: Date;
 }

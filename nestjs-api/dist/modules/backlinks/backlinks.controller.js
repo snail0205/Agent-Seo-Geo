@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.BacklinksController = exports.UpdateBacklinkDto = exports.CreateBacklinkDto = void 0;
+exports.BacklinksController = exports.UpdateBacklinkDto = exports.CheckBacklinkDto = exports.BatchCreateBacklinkDto = exports.BatchRowDto = exports.CreateBacklinkDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -56,6 +56,58 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], CreateBacklinkDto.prototype, "project_id", void 0);
+class BatchRowDto {
+}
+exports.BatchRowDto = BatchRowDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "source_url", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "target_url", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "referring_domain", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "anchor_text", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "status", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], BatchRowDto.prototype, "notes", void 0);
+class BatchCreateBacklinkDto {
+}
+exports.BatchCreateBacklinkDto = BatchCreateBacklinkDto;
+__decorate([
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => BatchRowDto),
+    __metadata("design:type", Array)
+], BatchCreateBacklinkDto.prototype, "rows", void 0);
+class CheckBacklinkDto {
+}
+exports.CheckBacklinkDto = CheckBacklinkDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsArray)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)({ each: true }),
+    __metadata("design:type", Array)
+], CheckBacklinkDto.prototype, "ids", void 0);
 class UpdateBacklinkDto {
 }
 exports.UpdateBacklinkDto = UpdateBacklinkDto;
@@ -92,6 +144,12 @@ let BacklinksController = class BacklinksController {
     create(dto) {
         return this.backlinks.create(dto);
     }
+    batch(dto) {
+        return this.backlinks.batch(dto.rows);
+    }
+    check(dto) {
+        return this.backlinks.check(dto.ids);
+    }
     update(id, dto) {
         return this.backlinks.update(id, dto);
     }
@@ -124,6 +182,20 @@ __decorate([
     __metadata("design:paramtypes", [CreateBacklinkDto]),
     __metadata("design:returntype", void 0)
 ], BacklinksController.prototype, "create", null);
+__decorate([
+    (0, common_1.Post)('batch'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [BatchCreateBacklinkDto]),
+    __metadata("design:returntype", void 0)
+], BacklinksController.prototype, "batch", null);
+__decorate([
+    (0, common_1.Post)('check'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [CheckBacklinkDto]),
+    __metadata("design:returntype", void 0)
+], BacklinksController.prototype, "check", null);
 __decorate([
     (0, common_1.Patch)(':id'),
     __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),

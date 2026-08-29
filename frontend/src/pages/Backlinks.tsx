@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-  import { ExternalLink, Loader2, Plus, RefreshCw, Search, Trash2 } from "lucide-react"
+  import { ExternalLink, Loader2, Plus, RefreshCw, Scan, Search, Trash2, Upload } from "lucide-react"
   import { api } from "@/lib/api"
 
   interface BacklinkRow {
@@ -15,6 +15,8 @@ import { useEffect, useState } from "react"
     firstSeenAt: string | null
     lastSeenAt: string | null
     notes: string | null
+    lastCheckedAt: string | null
+    checkResult: string | null
     createdAt: string | null
   }
 
@@ -42,6 +44,12 @@ import { useEffect, useState } from "react"
     nofollow: { label: "Nofollow", badge: "bg-slate-100 text-slate-600" },
     pending: { label: "待确认", badge: "bg-amber-100 text-amber-700" },
     lost: { label: "丢失", badge: "bg-red-100 text-red-700" },
+  }
+
+  const CHECK_META: Record<string, { label: string; badge: string }> = {
+    found: { label: "存活", badge: "bg-green-50 text-green-600" },
+    not_found: { label: "丢失", badge: "bg-red-50 text-red-600" },
+    fetch_failed: { label: "抓取失败", badge: "bg-amber-50 text-amber-600" },
   }
 
   function extractDomain(url: string): string {
@@ -86,6 +94,14 @@ import { useEffect, useState } from "react"
     })
     const [submitting, setSubmitting] = useState(false)
     const [formError, setFormError] = useState<string | null>(null)
+
+    const [batchOpen, setBatchOpen] = useState(false)
+    const [batchText, setBatchText] = useState("")
+    const [batchLoading, setBatchLoading] = useState(false)
+    const [batchResult, setBatchResult] = useState<{ created: number; failed: number; errors: string[] } | null>(null)
+
+    const [checking, setChecking] = useState(false)
+    const [checkMsg, setCheckMsg] = useState<string | null>(null)
 
     async function load() {
       setLoading(true)
@@ -161,6 +177,68 @@ import { useEffect, useState } from "react"
         await load()
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
+      }
+    }
+
+    async function handleBatchSubmit() {
+      if (batchLoading) return
+      const lines = batchText.split("\n").map((l) => l.trim()).filter(Boolean)
+      const parseErrors: string[] = []
+      if (lines.length === 0) {
+        setBatchResult({ created: 0, failed: 0, errors: ["没有可导入的行"] })
+        return
+      }
+      const rows: Array<Record<string, string>> = []
+      lines.forEach((line, i) => {
+        const sep = line.includes("\t") ? "\t" : ","
+        const parts = line.split(sep).map((p) => p.trim())
+        const [source_url, target_url, anchor_text, status] = parts
+        if (!source_url || !target_url) {
+          parseErrors.push(`第 ${i + 1} 行缺少来源或目标 URL`)
+          return
+        }
+        rows.push({ source_url, target_url, anchor_text: anchor_text || "", status: status || "live" })
+      })
+      if (rows.length === 0) {
+        setBatchResult({ created: 0, failed: 0, errors: parseErrors })
+        return
+      }
+      setBatchLoading(true)
+      setBatchResult(null)
+      try {
+        const res = await api<{ created: unknown[]; failed: Array<{ index: number; error: string }> }>(
+          "/api/backlinks/batch",
+          { method: "POST", body: JSON.stringify({ rows }) },
+        )
+        const errors = parseErrors.concat(res.failed.map((f) => `第 ${f.index + 1} 行: ${f.error}`))
+        setBatchResult({ created: res.created.length, failed: res.failed.length + parseErrors.length, errors })
+        setBatchText("")
+        await load()
+      } catch (e) {
+        setBatchResult({ created: 0, failed: rows.length, errors: [e instanceof Error ? e.message : String(e)] })
+      } finally {
+        setBatchLoading(false)
+      }
+    }
+
+    async function handleCheck(ids: number[]) {
+      if (checking) return
+      setChecking(true)
+      setCheckMsg(null)
+      try {
+        const res = await api<Array<{ id: number; status: string; checkResult: string; error?: string }>>(
+          "/api/backlinks/check",
+          { method: "POST", body: JSON.stringify({ ids }) },
+        )
+        const found = res.filter((r) => r.checkResult === "found").length
+        const notFound = res.filter((r) => r.checkResult === "not_found").length
+        const failed = res.filter((r) => r.checkResult === "fetch_failed").length
+        setCheckMsg(`检测完成: 存活 ${found} / 丢失 ${notFound} / 抓取失败 ${failed}`)
+        await load()
+      } catch (e) {
+        setCheckMsg("检测失败: " + (e instanceof Error ? e.message : String(e)))
+      } finally {
+        setChecking(false)
       }
     }
 
@@ -240,8 +318,46 @@ import { useEffect, useState } from "react"
                   {submitting ? <Loader2 className="mr-1 size-4 animate-spin" /> : <Plus className="mr-1 size-4" />}
                   {submitting ? "录入中…" : "录入外链"}
                 </Button>
+                <Button variant="outline" onClick={() => setBatchOpen(!batchOpen)} disabled={submitting}>
+                  <Upload className="mr-1 size-4" /> {batchOpen ? "收起批量导入" : "批量导入"}
+                </Button>
                 {formError && <p className="text-red-600 text-sm">{formError}</p>}
               </div>
+              {batchOpen && (
+                <div className="space-y-2 rounded-md border p-3">
+                  <p className="text-sm font-medium">批量导入</p>
+                  <p className="text-xs text-muted-foreground">
+                    每行一条,用 Tab 或逗号分隔: 来源URL, 目标URL, 锚文本(可选), 状态(可选, live/nofollow/pending/lost)
+                  </p>
+                  <textarea
+                    value={batchText}
+                    onChange={(e) => setBatchText(e.target.value)}
+                    rows={5}
+                    placeholder={
+                      "https://site-a.com/post/1,\thttps://example.com/page,\t锚文本,\tlive\nhttps://site-b.com/p/2,\thttps://example.com/page2"
+                    }
+                    className="w-full rounded-md border bg-background p-2 font-mono text-xs"
+                  />
+                  <div className="flex items-center gap-3">
+                    <Button size="sm" onClick={handleBatchSubmit} disabled={batchLoading}>
+                      {batchLoading ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Upload className="mr-1 size-3.5" />}
+                      {batchLoading ? "导入中…" : "开始导入"}
+                    </Button>
+                    {batchResult && (
+                      <p className="text-xs text-slate-600">
+                        成功 {batchResult.created} 条,失败 {batchResult.failed} 条
+                      </p>
+                    )}
+                  </div>
+                  {batchResult && batchResult.errors.length > 0 && (
+                    <ul className="space-y-0.5 text-xs text-red-600">
+                      {batchResult.errors.slice(0, 5).map((e, i) => (
+                        <li key={i}>{e}</li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              )}
             </CardContent>
           </Card>
 
@@ -312,9 +428,16 @@ import { useEffect, useState } from "react"
           <CardHeader>
             <div className="flex items-center justify-between gap-2">
               <CardTitle>外链列表</CardTitle>
-              <Button variant="outline" size="sm" onClick={load} disabled={loading}>
-                <RefreshCw className="mr-1 size-3.5" /> 刷新
-              </Button>
+              <div className="flex items-center gap-2">
+                {checkMsg && <p className="text-xs text-slate-500">{checkMsg}</p>}
+                <Button variant="outline" size="sm" onClick={() => handleCheck([])} disabled={checking || rows.length === 0}>
+                  {checking ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Scan className="mr-1 size-3.5" />}
+                  {checking ? "检测中…" : "检测全部"}
+                </Button>
+                <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+                  <RefreshCw className="mr-1 size-3.5" /> 刷新
+                </Button>
+              </div>
             </div>
           </CardHeader>
           <CardContent>
@@ -329,6 +452,7 @@ import { useEffect, useState } from "react"
                       <th className="py-2 pr-3 font-medium">目标页面</th>
                       <th className="py-2 pr-3 font-medium">锚文本</th>
                       <th className="py-2 pr-3 font-medium">状态</th>
+                      <th className="py-2 pr-3 font-medium">检测结果</th>
                       <th className="py-2 pr-3 font-medium">最近发现</th>
                       <th className="py-2 font-medium text-right">操作</th>
                     </tr>
@@ -360,8 +484,35 @@ import { useEffect, useState } from "react"
                           <td className="py-2.5 pr-3">
                             <span className={`rounded px-1.5 py-0.5 text-xs font-medium ${st.badge}`}>{st.label}</span>
                           </td>
+                          <td className="py-2.5 pr-3">
+                            {r.checkResult ? (
+                              <div>
+                                <span
+                                  className={`rounded px-1.5 py-0.5 text-xs font-medium ${
+                                    CHECK_META[r.checkResult]?.badge ?? "bg-slate-100 text-slate-600"
+                                  }`}
+                                >
+                                  {CHECK_META[r.checkResult]?.label ?? r.checkResult}
+                                </span>
+                                {r.lastCheckedAt && (
+                                  <p className="mt-0.5 text-xs text-slate-400">{fmt(r.lastCheckedAt)}</p>
+                                )}
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">未检测</span>
+                            )}
+                          </td>
                           <td className="py-2.5 pr-3 text-xs text-slate-500">{fmt(r.lastSeenAt)}</td>
                           <td className="py-2.5 text-right">
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              onClick={() => handleCheck([r.id])}
+                              disabled={checking}
+                              title="检测是否存活"
+                            >
+                              <Scan className="size-3.5" />
+                            </Button>
                             <select
                               value={r.status}
                               onChange={(e) => handleStatusChange(r.id, e.target.value)}

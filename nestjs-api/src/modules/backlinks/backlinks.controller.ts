@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common'
   import { Type } from 'class-transformer'
-  import { IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUrl } from 'class-validator'
+  import { IsArray, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, IsUrl, ValidateNested } from 'class-validator'
   import { BACKLINK_STATUSES, BacklinksService } from './backlinks.service'
 
   export class CreateBacklinkDto {
@@ -32,6 +32,47 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
     @Type(() => Number)
     @IsInt()
     project_id?: number
+  }
+
+  export class BatchRowDto {
+    @IsString()
+    @IsNotEmpty()
+    source_url: string
+
+    @IsString()
+    @IsNotEmpty()
+    target_url: string
+
+    @IsOptional()
+    @IsString()
+    referring_domain?: string
+
+    @IsOptional()
+    @IsString()
+    anchor_text?: string
+
+    @IsOptional()
+    @IsString()
+    status?: string
+
+    @IsOptional()
+    @IsString()
+    notes?: string
+  }
+
+  export class BatchCreateBacklinkDto {
+    @IsArray()
+    @ValidateNested({ each: true })
+    @Type(() => BatchRowDto)
+    rows: BatchRowDto[]
+  }
+
+  export class CheckBacklinkDto {
+    @IsOptional()
+    @IsArray()
+    @Type(() => Number)
+    @IsInt({ each: true })
+    ids?: number[]
   }
 
   export class UpdateBacklinkDto {
@@ -79,6 +120,16 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
     @Post()
     create(@Body() dto: CreateBacklinkDto) {
       return this.backlinks.create(dto)
+    }
+
+    @Post('batch')
+    batch(@Body() dto: BatchCreateBacklinkDto) {
+      return this.backlinks.batch(dto.rows)
+    }
+
+    @Post('check')
+    check(@Body() dto: CheckBacklinkDto) {
+      return this.backlinks.check(dto.ids)
     }
 
     @Patch(':id')

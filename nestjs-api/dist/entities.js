@@ -380,6 +380,14 @@ __decorate([
     __metadata("design:type", Object)
 ], Backlink.prototype, "notes", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'last_checked_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "lastCheckedAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'check_result', type: 'varchar', length: 32, nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "checkResult", void 0);
+__decorate([
     (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
     __metadata("design:type", Date)
 ], Backlink.prototype, "createdAt", void 0);

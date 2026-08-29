@@ -281,6 +281,12 @@
       @Column({ type: 'text', nullable: true })
       notes: string | null
 
+      @Column({ name: 'last_checked_at', type: 'timestamptz', nullable: true })
+      lastCheckedAt: Date | null
+
+      @Column({ name: 'check_result', type: 'varchar', length: 32, nullable: true })
+      checkResult: string | null
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }

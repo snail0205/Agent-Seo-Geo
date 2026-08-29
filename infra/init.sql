@@ -160,7 +160,11 @@ CREATE TABLE IF NOT EXISTS backlinks (
       first_seen_at     TIMESTAMPTZ DEFAULT now(),
       last_seen_at      TIMESTAMPTZ DEFAULT now(),
       notes             TEXT,
+      last_checked_at   TIMESTAMPTZ,
+      check_result      VARCHAR(32),  -- found | not_found | fetch_failed
       created_at        TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_backlinks_project ON backlinks(project_id);
 CREATE INDEX IF NOT EXISTS idx_backlinks_status  ON backlinks(status);
+ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
+ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS check_result    VARCHAR(32);

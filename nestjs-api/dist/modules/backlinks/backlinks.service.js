@@ -95,6 +95,98 @@ let BacklinksService = class BacklinksService {
         });
         return this.toClient(await this.backlinks.save(row));
     }
+    async batch(rows) {
+        const created = [];
+        const failed = [];
+        for (let i = 0; i < rows.length; i++) {
+            const row = rows[i];
+            try {
+                if (!row?.source_url || !row?.target_url)
+                    throw new Error('缺少来源或目标 URL');
+                new URL(row.source_url);
+                new URL(row.target_url);
+                created.push(await this.create({
+                    source_url: row.source_url,
+                    target_url: row.target_url,
+                    referring_domain: row.referring_domain || undefined,
+                    anchor_text: row.anchor_text || undefined,
+                    status: row.status || 'live',
+                    notes: row.notes || undefined,
+                    project_id: row.project_id,
+                }));
+            }
+            catch (e) {
+                failed.push({ index: i, error: e instanceof Error ? e.message : String(e) });
+            }
+        }
+        return { created, failed, total: rows.length };
+    }
+    async check(ids) {
+        const project = await this.projects.findOrCreateDefault();
+        const qb = this.backlinks.createQueryBuilder('b').where('b.project_id = :pid', { pid: project.id });
+        if (ids && ids.length > 0)
+            qb.andWhere('b.id IN (:...ids)', { ids });
+        const rows = await qb.getMany();
+        const results = [];
+        for (const r of rows) {
+            const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl);
+            r.lastCheckedAt = new Date();
+            if (live) {
+                r.checkResult = 'found';
+                if (r.status === 'lost' || r.status === 'pending')
+                    r.status = 'live';
+            }
+            else if (error) {
+                r.checkResult = 'fetch_failed';
+            }
+            else {
+                r.checkResult = 'not_found';
+                if (r.status === 'live' || r.status === 'pending' || r.status === 'nofollow')
+                    r.status = 'lost';
+            }
+            await this.backlinks.save(r);
+            results.push({ id: r.id, found: live, status: r.status, checkResult: r.checkResult, ...(error ? { error } : {}) });
+        }
+        return results;
+    }
+    async isBacklinkLive(sourceUrl, targetUrl) {
+        let parsed;
+        try {
+            parsed = new URL(sourceUrl);
+        }
+        catch {
+            return { live: false, error: '来源 URL 无效' };
+        }
+        if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+            return { live: false, error: '仅支持 http/https 来源' };
+        }
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 8000);
+        try {
+            const res = await fetch(sourceUrl, {
+                signal: ctrl.signal,
+                redirect: 'follow',
+                headers: { 'user-agent': 'Mozilla/5.0 (SeoGeo-Agent/1.0)', accept: 'text/html,*/*' },
+            });
+            const html = await res.text();
+            const target = new URL(targetUrl);
+            const candidates = new Set();
+            const path = target.pathname === '/' ? '' : target.pathname;
+            candidates.add(targetUrl);
+            candidates.add(targetUrl.replace(/\/+$/, ''));
+            candidates.add(target.origin + path);
+            candidates.add(path);
+            candidates.add(path.replace(/\/+$/, '') + '/');
+            const live = [...candidates].some((c) => c && html.includes(c));
+            return { live };
+        }
+        catch (e) {
+            return { live: false, error: e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e) };
+        }
+        finally {
+            clearTimeout(timer);
+        }
+    }
     async update(id, dto) {
         const row = await this.backlinks.findOne({ where: { id } });
         if (!row)
@@ -136,6 +228,8 @@ let BacklinksService = class BacklinksService {
             firstSeenAt: r.firstSeenAt,
             lastSeenAt: r.lastSeenAt,
             notes: r.notes,
+            lastCheckedAt: r.lastCheckedAt,
+            checkResult: r.checkResult,
             createdAt: r.createdAt,
         };
     }

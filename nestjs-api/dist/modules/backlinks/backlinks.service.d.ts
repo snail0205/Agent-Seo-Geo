@@ -31,6 +31,8 @@ export declare class BacklinksService {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }[]>;
     stats(projectId?: number): Promise<{
@@ -56,8 +58,26 @@ export declare class BacklinksService {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }>;
+    batch(rows: CreateBacklinkInput[]): Promise<{
+        created: unknown[];
+        failed: {
+            index: number;
+            error: string;
+        }[];
+        total: number;
+    }>;
+    check(ids?: number[]): Promise<{
+        id: number;
+        found: boolean;
+        status: string;
+        checkResult: string;
+        error?: string;
+    }[]>;
+    private isBacklinkLive;
     update(id: number, dto: UpdateBacklinkInput): Promise<{
         id: number;
         sourceUrl: string;
@@ -68,6 +88,8 @@ export declare class BacklinksService {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }>;
     remove(id: number): Promise<{

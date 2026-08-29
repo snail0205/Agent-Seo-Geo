@@ -8,6 +8,20 @@ export declare class CreateBacklinkDto {
     notes?: string;
     project_id?: number;
 }
+export declare class BatchRowDto {
+    source_url: string;
+    target_url: string;
+    referring_domain?: string;
+    anchor_text?: string;
+    status?: string;
+    notes?: string;
+}
+export declare class BatchCreateBacklinkDto {
+    rows: BatchRowDto[];
+}
+export declare class CheckBacklinkDto {
+    ids?: number[];
+}
 export declare class UpdateBacklinkDto {
     status?: string;
     referring_domain?: string;
@@ -27,6 +41,8 @@ export declare class BacklinksController {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }[]>;
     stats(projectId?: string): Promise<{
@@ -52,8 +68,25 @@ export declare class BacklinksController {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }>;
+    batch(dto: BatchCreateBacklinkDto): Promise<{
+        created: unknown[];
+        failed: {
+            index: number;
+            error: string;
+        }[];
+        total: number;
+    }>;
+    check(dto: CheckBacklinkDto): Promise<{
+        id: number;
+        found: boolean;
+        status: string;
+        checkResult: string;
+        error?: string;
+    }[]>;
     update(id: number, dto: UpdateBacklinkDto): Promise<{
         id: number;
         sourceUrl: string;
@@ -64,6 +97,8 @@ export declare class BacklinksController {
         firstSeenAt: Date | null;
         lastSeenAt: Date | null;
         notes: string | null;
+        lastCheckedAt: Date | null;
+        checkResult: string | null;
         createdAt: Date;
     }>;
     remove(id: number): Promise<{
