@@ -38,16 +38,34 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
       keyword: string,
       outline: Record<string, unknown>,
       contextChunks: RagChunk[] = [], 
+      provider?: string,
+      model?: string,
     ): Promise<AiResponse> {
-      return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks })
+      return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model })
     }
 
     async searchRag(projectId: number, query: string, topK = 6): Promise<AiResponse> {
       return this.post('/rag/search', { project_id: projectId, query, top_k: topK })
     }
 
+    async indexRag(projectId: number, urls: string[]): Promise<AiResponse> {
+      return this.post('/rag/index', { project_id: projectId, urls })
+    }
+
+    async listRag(projectId: number):Promise<AiResponse> {
+      return this.get('/rag/list', { project_id: projectId })
+    }
+
     async auditPage(dto: { html: string; url?: string; keyword?: string }): Promise<AiResponse> {
-      return this.post('/audit/page', { html: dto.html, url: dto.url, keyword: dto.keyword }) 
+      return this.post('/audit/page', { html: dto.html, url: dto.url, keyword: dto.keyword })
+    }
+
+    async rewriteSuggestions(dto: { html: string; url?: string; keyword?: string }): Promise<AiResponse> {
+      return this.post('/audit/rewrite', { html: dto.html, url: dto.url, keyword: dto.keyword })
+    }
+
+    async enhanceGeo(dto: { html: string; url?: string; keyword?: string; provider?: string; model?: string }): Promise<AiResponse> {
+        return this.post('/generate/geo-enhance', { html: dto.html, url: dto.url, keyword: dto.keyword, provider: dto.provider, model: dto.model })
     }
 
     private async post(path: string, body: unknown): Promise<AiResponse> {
@@ -67,4 +85,22 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
       }
       return data
     }
+
+     private async get(path: string, query: Record<string, string | number>): Promise<AiResponse> {
+        const qs = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))
+        let res: Response
+        try {
+          res = await fetch(`${this.baseUrl}${path}?${qs}`, {
+            headers: { 'X-Internal-Token': this.token },
+          })
+        } catch (e) {
+          throw new BadGatewayException(`AI 服务不可达: ${e}`)
+        }
+        const data = (await res.json()) as AiResponse
+        if (data.status === 'error') {
+          throw new BadGatewayException(`AI 服务错误: ${data.error?.message}`)
+        }
+        return data
+      }
+
   }

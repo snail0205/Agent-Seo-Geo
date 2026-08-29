@@ -12,7 +12,15 @@ import { Injectable } from '@nestjs/common'
     kd?: number
     cluster_id?: number
     cluster_name?: string
+    cluster_similarity?: number
     priority_score?: number
+  }
+
+  export interface ClusterMeta {
+    method: 'vector' | 'label'
+    embed_model?: string | null
+    embed_provider?: string | null
+    threshold?: number | null
   }
 
   @Injectable()
@@ -62,6 +70,7 @@ import { Injectable } from '@nestjs/common'
             intent: k.intent ?? null,
             clusterId: k.cluster_id ?? null,
             clusterName: k.cluster_name ?? null,
+            clusterSimilarity: k.cluster_similarity ?? null,
             priorityScore: k.priority_score ?? 0,
             status: 'draft',
           })),
@@ -85,6 +94,7 @@ import { Injectable } from '@nestjs/common'
           model: res.data?.model ?? null,
           provider: res.data?.provider ?? null,
           latencyMs: res.duration_ms ?? Date.now() - start,
+          clustering: (res.data?.clustering as ClusterMeta | undefined) ?? null,
         }
       } catch (e) {
         await this.tasks.update(task.id, {
@@ -137,6 +147,7 @@ import { Injectable } from '@nestjs/common'
           if (m.kd !== undefined) row.kdScore = m.kd
           if (m.cluster_id !== undefined) row.clusterId = m.cluster_id
           if (m.cluster_name) row.clusterName = m.cluster_name
+          if (m.cluster_similarity !== undefined) row.clusterSimilarity = m.cluster_similarity
           if (m.priority_score !== undefined) row.priorityScore = m.priority_score
           rows.push(row)
         }
@@ -159,6 +170,7 @@ import { Injectable } from '@nestjs/common'
           model: res.data?.model ?? null,
           provider: res.data?.provider ?? null,
           latencyMs: res.duration_ms ?? Date.now() - start,
+          clustering: (res.data?.clustering as ClusterMeta | undefined) ?? null,
         }
       } catch (e) {
         await this.tasks.update(task.id, {
@@ -180,6 +192,7 @@ import { Injectable } from '@nestjs/common'
         kdScore: r.kdScore,
         clusterId: r.clusterId,
         clusterName: r.clusterName,
+        clusterSimilarity: r.clusterSimilarity,
         priorityScore: r.priorityScore,
       }
     }

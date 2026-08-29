@@ -2,6 +2,12 @@ import { Repository } from 'typeorm';
 import { AiTask, Keyword } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
 import { ProjectsService } from '../projects/projects.service';
+export interface ClusterMeta {
+    method: 'vector' | 'label';
+    embed_model?: string | null;
+    embed_provider?: string | null;
+    threshold?: number | null;
+}
 export declare class KeywordsService {
     private readonly keywords;
     private readonly tasks;
@@ -20,11 +26,13 @@ export declare class KeywordsService {
             kdScore: number;
             clusterId: number | null;
             clusterName: string | null;
+            clusterSimilarity: number | null;
             priorityScore: number;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
+        clustering: ClusterMeta | null;
     }>;
     analyze(projectId?: number): Promise<{
         taskId: null;
@@ -33,6 +41,7 @@ export declare class KeywordsService {
         model?: undefined;
         provider?: undefined;
         latencyMs?: undefined;
+        clustering?: undefined;
     } | {
         taskId: number;
         projectId: number;
@@ -44,11 +53,13 @@ export declare class KeywordsService {
             kdScore: number;
             clusterId: number | null;
             clusterName: string | null;
+            clusterSimilarity: number | null;
             priorityScore: number;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
+        clustering: ClusterMeta | null;
     }>;
     private toClient;
 }

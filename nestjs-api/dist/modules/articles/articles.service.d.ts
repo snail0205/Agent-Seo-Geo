@@ -75,5 +75,126 @@ export declare class ArticlesService {
             suggestions: string[];
         };
     }>;
+    compare(dto: {
+        keyword: string;
+        outline: OutlineDraft;
+        context_chunks?: RagChunk[];
+        project_id?: number;
+        models: Array<{
+            provider: string;
+            model: string;
+        }>;
+    }): Promise<{
+        taskId: number;
+        projectId: number;
+        results: {
+            provider: string;
+            model: string;
+            html: string;
+            latencyMs: number;
+            error?: string;
+            seo: {
+                score: number;
+                geo: {
+                    score: number;
+                    checks: unknown[];
+                };
+                issues: AuditIssue[];
+                suggestions: string[];
+            };
+        }[];
+        bestIndex: number;
+    }>;
+    pick(dto: {
+        project_id?: number;
+        keyword: string;
+        outline: OutlineDraft;
+        provider: string;
+        model: string;
+        html: string;
+        seo?: {
+            score?: number | null;
+            geo?: {
+                score?: number;
+                checks?: unknown[];
+            };
+            issues?: any[];
+            suggestions?: string[];
+        };
+    }): Promise<{
+        taskId: number;
+        pendingReview: boolean;
+        article: {
+            id: number;
+            title: string | null;
+            html: string | null;
+            model: string;
+            provider: string;
+            latencyMs: number;
+        };
+        seo: {
+            score: number | null;
+            geo: {
+                score?: number;
+                checks?: unknown[];
+            } | null;
+            issues: any[];
+            suggestions: string[];
+        };
+    }>;
+    geoEnhance(dto: {
+        html: string;
+        url?: string;
+        keyword?: string;
+        provider?: string;
+        model?: string;
+    }): Promise<{
+        taskId: number;
+        html: string;
+        changes: {
+            type: string;
+            action: string;
+            detail: string;
+        }[];
+        geoBefore: {
+            score?: number;
+            checks?: unknown[];
+        } | null;
+        geoAfter: {
+            score?: number;
+            checks?: unknown[];
+        } | null;
+        auditBefore: any;
+        auditAfter: any;
+        model: any;
+        provider: any;
+        latencyMs: number;
+    }>;
+    ragIndex(dto: {
+        urls: string[];
+        project_id?: number;
+    }): Promise<{
+        taskId: number;
+        projectId: number;
+        urls: number;
+        indexedUrls: number;
+        chunks: number;
+        failed: {
+            url: string;
+            error: string;
+        }[];
+        model: string | null;
+        provider: string | null;
+    }>;
+    ragList(projectId?: number): Promise<{
+        projectId: number;
+        totalChunks: number;
+        sources: {
+            source_url: string;
+            chunk_count: number;
+            first_indexed_at?: string | null;
+            last_indexed_at?: string | null;
+        }[];
+    }>;
 }
 export {};

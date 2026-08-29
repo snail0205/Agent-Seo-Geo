@@ -15,6 +15,48 @@ export declare class GenerateArticleDto {
     project_id?: number;
     keyword_id?: number;
 }
+export declare class CompareModelDto {
+    provider: string;
+    model: string;
+}
+export declare class CompareArticleDto {
+    keyword: string;
+    outline: Record<string, unknown>;
+    context_chunks?: Array<{
+        source_url: string;
+        chunk: string;
+    }>;
+    project_id?: number;
+    models: CompareModelDto[];
+}
+export declare class PickArticleDto {
+    keyword: string;
+    outline: Record<string, unknown>;
+    project_id?: number;
+    provider: string;
+    model: string;
+    html: string;
+    seo?: {
+        score?: number | null;
+        geo?: {
+            score?: number;
+            checks?: any[];
+        };
+        issues?: any[];
+        suggestions?: string[];
+    };
+}
+export declare class GeoEnhanceDto {
+    html: string;
+    url?: string;
+    keyword?: string;
+    provider?: string;
+    model?: string;
+}
+export declare class RagIndexDto {
+    urls: string[];
+    project_id?: number;
+}
 export declare class UpdateArticleDto {
     title?: string;
     content_html?: string;
@@ -56,6 +98,93 @@ export declare class ArticlesController {
             issues: import("../audits/audits.service").AuditIssue[];
             suggestions: string[];
         };
+    }>;
+    compare(dto: CompareArticleDto): Promise<{
+        taskId: number;
+        projectId: number;
+        results: {
+            provider: string;
+            model: string;
+            html: string;
+            latencyMs: number;
+            error?: string;
+            seo: {
+                score: number;
+                geo: {
+                    score: number;
+                    checks: unknown[];
+                };
+                issues: import("../audits/audits.service").AuditIssue[];
+                suggestions: string[];
+            };
+        }[];
+        bestIndex: number;
+    }>;
+    pick(dto: PickArticleDto): Promise<{
+        taskId: number;
+        pendingReview: boolean;
+        article: {
+            id: number;
+            title: string | null;
+            html: string | null;
+            model: string;
+            provider: string;
+            latencyMs: number;
+        };
+        seo: {
+            score: number | null;
+            geo: {
+                score?: number;
+                checks?: unknown[];
+            } | null;
+            issues: any[];
+            suggestions: string[];
+        };
+    }>;
+    geoEnhance(dto: GeoEnhanceDto): Promise<{
+        taskId: number;
+        html: string;
+        changes: {
+            type: string;
+            action: string;
+            detail: string;
+        }[];
+        geoBefore: {
+            score?: number;
+            checks?: unknown[];
+        } | null;
+        geoAfter: {
+            score?: number;
+            checks?: unknown[];
+        } | null;
+        auditBefore: any;
+        auditAfter: any;
+        model: any;
+        provider: any;
+        latencyMs: number;
+    }>;
+    ragIndex(dto: RagIndexDto): Promise<{
+        taskId: number;
+        projectId: number;
+        urls: number;
+        indexedUrls: number;
+        chunks: number;
+        failed: {
+            url: string;
+            error: string;
+        }[];
+        model: string | null;
+        provider: string | null;
+    }>;
+    ragList(projectId?: string): Promise<{
+        projectId: number;
+        totalChunks: number;
+        sources: {
+            source_url: string;
+            chunk_count: number;
+            first_indexed_at?: string | null;
+            last_indexed_at?: string | null;
+        }[];
     }>;
     update(id: number, dto: UpdateArticleDto): Promise<import("../../entities").Article>;
     remove(id: number): Promise<{

@@ -5,6 +5,11 @@ export declare class RunAuditDto {
     keyword?: string;
     project_id?: number;
 }
+export declare class RewriteAuditDto {
+    html?: string;
+    url?: string;
+    keyword?: string;
+}
 export declare class AuditsController {
     private readonly audits;
     constructor(audits: AuditsService);
@@ -19,5 +24,15 @@ export declare class AuditsController {
         issues: import("./audits.service").AuditIssue[];
         suggestions: string[];
         latencyMs: number;
+    }>;
+    rewrite(dto: RewriteAuditDto): Promise<{
+        taskId: number;
+        suggestions: import("./audits.service").RewriteSuggestion[];
+        model: string | null;
+        provider: string | null;
+        latencyMs: number;
+        modelError: string | null;
+        auditScore: number | null;
+        issueCount: number;
     }>;
 }

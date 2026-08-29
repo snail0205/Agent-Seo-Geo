@@ -58,6 +58,7 @@ let KeywordsService = class KeywordsService {
                 intent: k.intent ?? null,
                 clusterId: k.cluster_id ?? null,
                 clusterName: k.cluster_name ?? null,
+                clusterSimilarity: k.cluster_similarity ?? null,
                 priorityScore: k.priority_score ?? 0,
                 status: 'draft',
             })));
@@ -78,6 +79,7 @@ let KeywordsService = class KeywordsService {
                 model: res.data?.model ?? null,
                 provider: res.data?.provider ?? null,
                 latencyMs: res.duration_ms ?? Date.now() - start,
+                clustering: res.data?.clustering ?? null,
             };
         }
         catch (e) {
@@ -128,6 +130,8 @@ let KeywordsService = class KeywordsService {
                     row.clusterId = m.cluster_id;
                 if (m.cluster_name)
                     row.clusterName = m.cluster_name;
+                if (m.cluster_similarity !== undefined)
+                    row.clusterSimilarity = m.cluster_similarity;
                 if (m.priority_score !== undefined)
                     row.priorityScore = m.priority_score;
                 rows.push(row);
@@ -149,6 +153,7 @@ let KeywordsService = class KeywordsService {
                 model: res.data?.model ?? null,
                 provider: res.data?.provider ?? null,
                 latencyMs: res.duration_ms ?? Date.now() - start,
+                clustering: res.data?.clustering ?? null,
             };
         }
         catch (e) {
@@ -170,6 +175,7 @@ let KeywordsService = class KeywordsService {
             kdScore: r.kdScore,
             clusterId: r.clusterId,
             clusterName: r.clusterName,
+            clusterSimilarity: r.clusterSimilarity,
             priorityScore: r.priorityScore,
         };
     }

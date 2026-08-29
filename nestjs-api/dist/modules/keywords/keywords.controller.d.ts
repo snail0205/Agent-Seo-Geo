@@ -22,11 +22,13 @@ export declare class KeywordsController {
             kdScore: number;
             clusterId: number | null;
             clusterName: string | null;
+            clusterSimilarity: number | null;
             priorityScore: number;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
+        clustering: import("./keywords.service").ClusterMeta | null;
     }>;
     analyze(dto: AnalyzeDto): Promise<{
         taskId: null;
@@ -35,6 +37,7 @@ export declare class KeywordsController {
         model?: undefined;
         provider?: undefined;
         latencyMs?: undefined;
+        clustering?: undefined;
     } | {
         taskId: number;
         projectId: number;
@@ -46,10 +49,12 @@ export declare class KeywordsController {
             kdScore: number;
             clusterId: number | null;
             clusterName: string | null;
+            clusterSimilarity: number | null;
             priorityScore: number;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
+        clustering: import("./keywords.service").ClusterMeta | null;
     }>;
 }

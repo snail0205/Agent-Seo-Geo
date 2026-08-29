@@ -14,7 +14,15 @@ import { useState } from "react"
     kdScore?: number
     clusterId?: number | null
     clusterName?: string | null
+    clusterSimilarity?: number | null
     priorityScore?: number
+  }
+
+  interface ClusterMeta {
+    method: "vector" | "label"
+    embed_model?: string | null
+    embed_provider?: string | null
+    threshold?: number | null
   }
 
   interface AnalyzeResult {
@@ -24,6 +32,7 @@ import { useState } from "react"
     model: string | null
     provider: string | null
     latencyMs: number
+    clustering?: ClusterMeta | null
   }
 
   const INTENT_LABEL: Record<string, string> = {
@@ -37,6 +46,14 @@ import { useState } from "react"
     if (p >= 70) return "bg-emerald-100 text-emerald-700"
     if (p >= 40) return "bg-amber-100 text-amber-700"
     return "bg-slate-100 text-slate-500"
+  }
+
+  function clusteringLabel(meta?: ClusterMeta | null) {
+    if (!meta) return null
+    if (meta.method === "vector") {
+      return `向量相似度聚类${meta.embed_model ? ` · ${meta.embed_provider}/${meta.embed_model}` : ""}`
+    }
+    return "LLM 标签聚类"
   }
 
   function groupByCluster(items: KeywordItem[]): { name: string; items: KeywordItem[] }[] {
@@ -72,6 +89,11 @@ import { useState } from "react"
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
+          {k.clusterSimilarity != null && (
+            <span className="rounded bg-sky-50 px-2 py-0.5 text-xs font-medium text-sky-700" title="该词与所属簇质心的余弦相似度">
+              {k.clusterSimilarity.toFixed(2)}
+            </span>
+          )}
           <span className={`rounded px-2 py-0.5 text-xs font-semibold ${priorityTone(priority)}`}>
             优先级 {priority}
           </span>
@@ -163,8 +185,10 @@ import { useState } from "react"
       try {
         const data = await api<AnalyzeResult>("/api/keywords/analyze", { method: "POST" })
         setStored(data.keywords)
+        const clusterTxt = clusteringLabel(data.clustering)
         setStoredMeta(
-          `${data.keywords.length} 个 · ${data.provider}/${data.model} · ${data.latencyMs}ms`,
+          `${data.keywords.length} 个 · ${data.provider}/${data.model} · ${data.latencyMs}ms` +
+            (clusterTxt ? ` · ${clusterTxt}` : ""),
         )
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
@@ -209,6 +233,9 @@ import { useState } from "react"
               <p className="text-xs text-muted-foreground">
                 {expandResult.keywords.length} 个结果 · {expandResult.provider}/{expandResult.model} ·{" "}
                 {expandResult.latencyMs}ms
+                {clusteringLabel(expandResult.clustering) && (
+                  <span className="ml-1">· {clusteringLabel(expandResult.clustering)}</span>
+                )}
               </p>
             )}
             <ClusterList

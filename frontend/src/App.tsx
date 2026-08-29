@@ -26,6 +26,8 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
   import TaskCenter from "@/pages/TaskCenter"
   import ModelConfigCenter from "@/pages/ModelConfigCenter"
   import ArticleLibrary from "@/pages/ArticleLibrary"
+  import Backlinks from "@/pages/Backlinks"
+
 
     interface NavItem {
       to: string
@@ -158,6 +160,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
                 <Route path="/audit" element={<SiteAudit />} />
                 <Route path="/tasks" element={<TaskCenter />} />
                 <Route path="/model-config" element={<ModelConfigCenter />} />
+                <Route path="/backlinks" element={<Backlinks />} />
                 <Route path="*" element={<Placeholder />} />
               </Routes>
             </main>

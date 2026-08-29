@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { IsArray, IsInt, IsNotEmpty, IsObject, IsOptional, IsString } from 'class-validator'
+import { ArrayNotEmpty, IsArray, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator'
 import { ArticlesService } from './articles.service'
 
     export class OutlineDto {
@@ -44,6 +44,107 @@ import { ArticlesService } from './articles.service'
       @IsInt()
       keyword_id?: number
     }
+    export class CompareModelDto {
+        @IsString()
+        @IsNotEmpty()
+        provider: string
+
+        @IsString()
+        @IsNotEmpty()
+        model: string
+      }
+
+      export class CompareArticleDto {
+        @IsString()
+        @IsNotEmpty()
+        keyword: string
+
+        @IsObject()
+        outline: Record<string, unknown>
+
+        @IsOptional()
+        @IsArray()
+        context_chunks?: Array<{ source_url: string; chunk: string }>
+
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+
+        @IsArray()
+        @ValidateNested({ each: true })
+        @Type(() => CompareModelDto)
+        models: CompareModelDto[]
+      }
+
+      export class PickArticleDto {
+        @IsString()
+        @IsNotEmpty()
+        keyword: string
+
+        @IsObject()
+        outline: Record<string, unknown>
+
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+
+        @IsString()
+        @IsNotEmpty()
+        provider: string
+
+        @IsString()
+        @IsNotEmpty()
+        model: string
+
+        @IsString()
+        html: string
+
+        @IsOptional()
+        @IsObject()
+        seo?: {
+          score?: number | null
+          geo?: { score?: number; checks?: any[] }
+          issues?: any[]
+          suggestions?: string[]
+        }
+    }
+
+    export class GeoEnhanceDto {
+        @IsString()
+        @IsNotEmpty()
+        html: string
+
+        @IsOptional()
+        @IsString()
+        url?: string
+
+        @IsOptional()
+        @IsString()
+        keyword?: string
+
+        @IsOptional()
+        @IsString()
+        provider?: string
+
+        @IsOptional()
+        @IsString()
+        model?: string
+    }
+
+    export class RagIndexDto {
+        @IsArray()
+        @IsString({ each: true })
+        @ArrayNotEmpty()
+        urls: string[]
+
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+      }
+
 
     export class UpdateArticleDto {
       @IsOptional()
@@ -93,6 +194,30 @@ import { ArticlesService } from './articles.service'
       @Post()
       create(@Body() dto: GenerateArticleDto) {
         return this.articles.generateArticle(dto)
+      }
+      @Post('compare')
+      compare(@Body() dto: CompareArticleDto) {
+        return this.articles.compare(dto)
+      }
+
+      @Post('pick')
+      pick(@Body() dto: PickArticleDto) {
+        return this.articles.pick(dto)
+      }
+
+      @Post('geo-enhance')
+      geoEnhance(@Body() dto: GeoEnhanceDto) {
+        return this.articles.geoEnhance(dto)
+      }
+
+      @Post('rag/index')
+      ragIndex(@Body() dto: RagIndexDto) {
+        return this.articles.ragIndex(dto)
+      }
+
+      @Get('rag/list')
+      ragList(@Query('project_id') projectId?: string) {
+        return this.articles.ragList(projectId ? Number(projectId) : undefined)
       }
 
       @Patch(':id')

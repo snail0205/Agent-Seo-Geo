@@ -3,6 +3,7 @@ import { Bar, BarChart, Cell, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar,
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { Loader2, Wand2 } from "lucide-react"
 import { api } from "@/lib/api"
 
 interface AuditIssue {
@@ -23,6 +24,26 @@ interface AuditResult {
     latencyMs: number
 }
 
+interface RewriteSuggestion {
+    category: string
+    target: string
+    issue: string
+    current: string
+    recommendation: string
+    reason: string
+}
+
+interface RewriteResult {
+    taskId: number
+    suggestions: RewriteSuggestion[]
+    model?: string | null
+    provider?: string | null
+    latencyMs?: number
+    modelError?: string | null
+    auditScore?: number | null
+    issueCount?: number
+}
+
 const CATEGORY_LABELS: Record<string, string> = {
     h1: "H1",
     hierarchy: "标题层级",
@@ -40,6 +61,19 @@ const SEVERITY_META: Record<string, { label: string; badge: string }> = {
     low: { label: "轻微", badge: "bg-slate-100 text-slate-600" },
 }
 
+const REWRITE_CATEGORY_LABELS: Record<string, string> = {
+    title: "标题",
+    meta: "Meta 描述",
+    h1: "H1",
+    hierarchy: "标题层级",
+    paragraph: "正文段落",
+    keyword: "关键词",
+    schema: "结构化数据",
+    alt: "图片 Alt",
+    length: "正文长度",
+    general: "综合",
+}
+
 function scoreColor(score: number) {
     if (score >= 80) return "text-green-600"
     if (score >= 60) return "text-amber-600"
@@ -53,6 +87,10 @@ function scoreColor(score: number) {
     const [loading, setLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [result, setResult] = useState<AuditResult | null>(null)
+    const [rewriteLoading, setRewriteLoading] = useState(false)
+    const [rewriteError, setRewriteError] = useState<string | null>(null)
+    const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null)
+    const [rewriteCopiedIndex, setRewriteCopiedIndex] = useState<number | null>(null)
 
     async function handleAudit() {
       if (loading) return
@@ -75,6 +113,36 @@ function scoreColor(score: number) {
       } finally {
         setLoading(false)
       }
+    }
+
+    async function handleRewrite() {
+      if (rewriteLoading) return
+      const u = url.trim()
+      const k = keyword.trim()
+      if (!u && !html.trim()) {
+        setRewriteError("请填写 URL 或粘贴页面 HTML")
+        return
+      }
+      setRewriteLoading(true)
+      setRewriteError(null)
+      setRewriteResult(null)
+      try {
+        const data = await api<RewriteResult>("/api/audits/rewrite", {
+          method: "POST",
+          body: JSON.stringify({ url: u || undefined, keyword: k || undefined, html: html.trim() }),
+        })
+        setRewriteResult(data)
+      } catch (e) {
+        setRewriteError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setRewriteLoading(false)
+      }
+    }
+
+    function copySuggestion(index: number, text: string) {
+      navigator.clipboard?.writeText(text).catch(() => {})
+      setRewriteCopiedIndex(index)
+      setTimeout(() => setRewriteCopiedIndex(null), 1500)
     }
 
     const radarData = result
@@ -238,6 +306,71 @@ function scoreColor(score: number) {
                   <li key={i}>{s}</li>
                 ))}
               </ul>
+            </CardContent>
+          </Card>
+        )}
+
+        {result && (
+          <Card>
+            <CardHeader>
+              <div className="flex items-center justify-between gap-2">
+                <CardTitle>AI 改写建议</CardTitle>
+                <Button variant="outline" size="sm" onClick={handleRewrite} disabled={rewriteLoading}>
+                  {rewriteLoading ? (
+                    <Loader2 className="mr-1 size-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="mr-1 size-3.5" />
+                  )}
+                  {rewriteLoading ? "生成中…" : "基于规则+模型生成改写建议"}
+                </Button>
+              </div>
+              <CardDescription>
+                结合审计发现的结构问题,由模型输出可直接替换的标题、Meta、H1 与正文改写
+              </CardDescription>
+            </CardHeader>
+            <CardContent>
+              {rewriteError && <p className="text-red-600 text-sm">{rewriteError}</p>}
+
+              {rewriteResult?.modelError && (
+                <p className="rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200/70">
+                  模型生成失败:{rewriteResult.modelError}(本次仅展示规则建议)
+                </p>
+              )}
+
+              {rewriteResult && rewriteResult.suggestions.length === 0 && !rewriteResult.modelError && (
+                <p className="text-sm text-muted-foreground">未生成改写建议</p>
+              )}
+
+              {rewriteResult && rewriteResult.suggestions.length > 0 && (
+                <ul className="space-y-2">
+                  {rewriteResult.suggestions.map((s, i) => (
+                    <li key={i} className="rounded-md border p-3">
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-semibold text-[#7E67F6]">
+                          {REWRITE_CATEGORY_LABELS[s.category] ?? s.category}
+                        </span>
+                        {s.target && <span className="text-xs text-muted-foreground">{s.target}</span>}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="ml-auto"
+                          onClick={() => copySuggestion(i, s.recommendation)}
+                        >
+                          {rewriteCopiedIndex === i ? "已复制" : "复制"}
+                        </Button>
+                      </div>
+                      {s.issue && <p className="mt-1 text-xs text-muted-foreground">问题:{s.issue}</p>}
+                      {s.current && (
+                        <p className="mt-1 text-xs text-muted-foreground line-through decoration-red-300">当前:{s.current}</p>
+                      )}
+                      <p className="mt-1.5 rounded bg-muted px-2 py-1.5 text-sm font-medium whitespace-pre-wrap">
+                        {s.recommendation}
+                      </p>
+                      {s.reason && <p className="mt-1 text-xs text-muted-foreground">原因:{s.reason}</p>}
+                    </li>
+                  ))}
+                </ul>
+              )}
             </CardContent>
           </Card>
         )}

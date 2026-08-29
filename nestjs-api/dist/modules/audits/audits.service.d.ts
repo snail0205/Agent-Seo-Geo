@@ -8,6 +8,14 @@ export interface AuditIssue {
     message: string;
     suggestions: string;
 }
+export interface RewriteSuggestion {
+    category: string;
+    target: string;
+    issue: string;
+    current: string;
+    recommendation: string;
+    reason: string;
+}
 export declare class AuditsService {
     private readonly reports;
     private readonly tasks;
@@ -30,6 +38,20 @@ export declare class AuditsService {
         issues: AuditIssue[];
         suggestions: string[];
         latencyMs: number;
+    }>;
+    rewrite(dto: {
+        html?: string;
+        url?: string;
+        keyword?: string;
+    }): Promise<{
+        taskId: number;
+        suggestions: RewriteSuggestion[];
+        model: string | null;
+        provider: string | null;
+        latencyMs: number;
+        modelError: string | null;
+        auditScore: number | null;
+        issueCount: number;
     }>;
     private fetchHtml;
 }

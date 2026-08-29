@@ -12,6 +12,15 @@ export interface AuditIssue {
     suggestions: string
 }
 
+export interface RewriteSuggestion {
+    category: string
+    target: string
+    issue: string
+    current: string
+    recommendation: string
+    reason: string
+}
+
 const WEIGHTS: Record<string, number> = {
     h1: 15,
     hierarchy: 15,
@@ -114,6 +123,68 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           issues,
           suggestions: audit.suggestions ?? [],
           latencyMs: res.duration_ms ?? Date.now() - start,
+        }
+      } catch (e) {
+        await this.tasks.update(task.id, {
+          status: 'failed',
+          stage: null,
+          errorMessage: e instanceof Error ? e.message : String(e),
+          finishedAt: new Date(),
+        })
+        throw e
+      }
+    }
+
+    async rewrite(dto: { html?: string; url?: string; keyword?: string }) {
+      const html = dto.html?.trim() || (dto.url ? await this.fetchHtml(dto.url) : '')
+      if (!html) throw new BadRequestException('请提供 HTML 或可访问的 URL')
+
+      const task = await this.tasks.save(
+        this.tasks.create({
+          taskType: 'audit_rewrite',
+          status: 'running',
+          stage: 'llm_call',
+          inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length },
+          startedAt: new Date(),
+        }),
+      )
+      try {
+        const start = Date.now()
+        const res = await this.ai.rewriteSuggestions({ html, url: dto.url, keyword: dto.keyword })
+        const data = (res.data ?? {}) as {
+          suggestions?: RewriteSuggestion[]
+          model?: string | null
+          provider?: string | null
+          latency_ms?: number
+          model_error?: string | null
+          audit_score?: number | null
+          issue_count?: number
+        }
+        const suggestions = data.suggestions ?? []
+
+        await this.tasks.update(task.id, {
+          status: 'completed',
+          stage: 'done',
+          outputJson: {
+            suggestion_count: suggestions.length,
+            audit_score: data.audit_score ?? null,
+            model_error: data.model_error ?? null,
+          } as any,
+          durationMs: Date.now() - start,
+          modelProvider: data.provider ?? null,
+          modelName: data.model ?? null,
+          finishedAt: new Date(),
+        })
+
+        return {
+          taskId: task.id,
+          suggestions,
+          model: data.model ?? null,
+          provider: data.provider ?? null,
+          latencyMs: res.duration_ms ?? Date.now() - start,
+          modelError: data.model_error ?? null,
+          auditScore: data.audit_score ?? null,
+          issueCount: data.issue_count ?? 0,
         }
       } catch (e) {
         await this.tasks.update(task.id, {

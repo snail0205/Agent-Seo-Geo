@@ -15,18 +15,23 @@ CREATE TABLE IF NOT EXISTS projects (
 
 -- 关键词
 CREATE TABLE IF NOT EXISTS keywords (
-    id              BIGSERIAL PRIMARY KEY,
-    project_id      BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-    keyword         VARCHAR(500) NOT NULL,
-    search_volume   BIGINT DEFAULT 0,
-    kd_score        INT DEFAULT 0,
-    intent          VARCHAR(32),               -- informational | navigational | transactional | commercial
-    cluster_id      BIGINT,
-    priority_score  INT DEFAULT 0,
-    status          VARCHAR(32) DEFAULT 'draft', -- draft | researching | used | archived
-    created_at      TIMESTAMPTZ DEFAULT now()
+    id                  BIGSERIAL PRIMARY KEY,
+    project_id          BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    keyword             VARCHAR(500) NOT NULL,
+    search_volume       BIGINT DEFAULT 0,
+    kd_score            INT DEFAULT 0,
+    intent              VARCHAR(32),               -- informational | navigational | transactional | commercial
+    cluster_id          BIGINT,
+    cluster_name        VARCHAR(255),              -- 向量聚类的代表词/簇名
+    cluster_similarity  DOUBLE PRECISION,          -- 该词与簇质心的余弦相似度
+    priority_score      INT DEFAULT 0,
+    status              VARCHAR(32) DEFAULT 'draft', -- draft | researching | used | archived
+    created_at          TIMESTAMPTZ DEFAULT now()
 );
 CREATE INDEX IF NOT EXISTS idx_keywords_project ON keywords(project_id);
+-- 兼容已存在的旧表：幂等补齐新列
+ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_name VARCHAR(255);
+ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_similarity DOUBLE PRECISION;
 
 -- 文章
 CREATE TABLE IF NOT EXISTS articles (
@@ -143,3 +148,19 @@ VALUES
     ('ollama', 'qwen3.5:0.8b',      'http://localhost:11434', 'chat',  0.7, 2048, true,  true),
     ('ollama', 'nomic-embed-text','http://localhost:11434', 'embed', 0.0, 512,  false, true)
 ON CONFLICT (provider, model_name) DO NOTHING;
+
+CREATE TABLE IF NOT EXISTS backlinks (
+      id                BIGSERIAL PRIMARY KEY,
+      project_id        BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      source_url        VARCHAR(2048) NOT NULL,
+      target_url        VARCHAR(2048) NOT NULL,
+      referring_domain  VARCHAR(255),
+      anchor_text       TEXT,
+      status            VARCHAR(32) DEFAULT 'live',  -- live | nofollow | pending | lost
+      first_seen_at     TIMESTAMPTZ DEFAULT now(),
+      last_seen_at      TIMESTAMPTZ DEFAULT now(),
+      notes             TEXT,
+      created_at        TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_backlinks_project ON backlinks(project_id);
+CREATE INDEX IF NOT EXISTS idx_backlinks_status  ON backlinks(status);

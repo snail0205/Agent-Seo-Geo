@@ -14,6 +14,7 @@ export declare class Keyword {
     intent: string | null;
     clusterId: number | null;
     clusterName: string | null;
+    clusterSimilarity: number | null;
     priorityScore: number;
     status: string;
     createdAt: Date;
@@ -72,5 +73,18 @@ export declare class ModelConfig {
     maxTokens: number;
     isDefault: boolean;
     isActive: boolean;
+    createdAt: Date;
+}
+export declare class Backlink {
+    id: number;
+    project: Project;
+    sourceUrl: string;
+    targetUrl: string;
+    referringDomain: string | null;
+    anchorText: string | null;
+    status: string;
+    firstSeenAt: Date | null;
+    lastSeenAt: Date | null;
+    notes: string | null;
     createdAt: Date;
 }

@@ -289,4 +289,338 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             throw e
           }
         }
-    }
+
+        async compare(dto: {
+          keyword: string
+          outline: OutlineDraft
+          context_chunks?: RagChunk[]
+          project_id?: number
+          models: Array<{ provider: string; model: string }>
+        }) {
+          const project = dto.project_id
+            ? await this.projects.findById(dto.project_id)
+            : await this.projects.findOrCreateDefault()
+          
+          const task = await this.tasks.save(
+            this.tasks.create({
+              taskType: 'article_compare',
+              status: 'running',
+              stage: 'compare',
+              inputJson: {
+                keyword: dto.keyword,
+                sections: dto.outline.sections?.length ?? 0,
+                models: dto.models,
+                project_id: project.id,
+              },
+              startedAt: new Date(),
+            }),
+          )
+          try {
+            const start = Date.now()
+            const results: Array<{
+              provider: string
+              model: string
+              html: string
+              latencyMs: number
+              error?: string
+              seo: {
+                score: number
+                geo: { score: number; checks: unknown[] }
+                issues: AuditIssue[]
+                suggestions: string[]
+              }
+            }> = []
+
+            for (const m of dto.models) {
+              try {
+                const gen = await this.ai.generateArticle(dto.keyword, dto.outline, dto.context_chunks ?? [], m.provider, m.model)
+                const html = (gen.data?.html ?? '') as string
+                const audit = await this.ai.auditPage({ html, keyword: dto.keyword })
+                const data = (audit.data ?? {}) as {
+                  score?: number
+                  geo?: { score?: number; checks?: unknown[] }
+                  issues?: AuditIssue[]
+                  suggestions?: string[]
+                }
+                results.push({
+                  provider: m.provider,
+                  model: m.model,
+                  html,
+                  latencyMs: gen.duration_ms ?? 0,
+                  seo: {
+                    score: data.score ?? 0,
+                    geo: { score: data.geo?.score ?? 0, checks: data.geo?.checks ?? [] },
+                    issues: data.issues ?? [],
+                    suggestions: data.suggestions ?? [],
+                  },
+                })
+              } catch (e) {
+                results.push({
+                  provider: m.provider,
+                  model: m.model,
+                  html: '',
+                  latencyMs: 0,
+                  error: e instanceof Error ? e.message : String(e),
+                  seo: { score: 0, geo: { score: 0, checks: [] }, issues: [], suggestions: [] },
+                })
+              }
+            }
+
+            let bestIndex = -1
+            results.forEach((r, i) => {
+              if (r.error) return
+              if (bestIndex < 0) {
+                bestIndex = i
+                return
+              }
+              const best = results[bestIndex]
+              const better =
+                r.seo.score > best.seo.score ||
+                (r.seo.score === best.seo.score && r.seo.geo.score > best.seo.geo.score) ||
+                (r.seo.score === best.seo.score && r.seo.geo.score === best.seo.geo.score && r.latencyMs < best.latencyMs)
+              if (better) bestIndex = i
+            })
+
+            await this.tasks.update(task.id, {
+              status: 'completed',
+              stage: 'done',
+              outputJson: {
+                results: results.map((r) => ({
+                  provider: r.provider,
+                  model: r.model,
+                  error: r.error ?? null,
+                  seo_score: r.seo.score,
+                  geo_score: r.seo.geo.score,
+                  latency_ms: r.latencyMs,
+                })),
+                best_index: bestIndex,
+              } as any,
+              durationMs: Date.now() - start,
+              finishedAt: new Date(),
+            })
+
+            return { taskId: task.id, projectId: project.id, results, bestIndex }
+          } catch (e) {
+            await this.tasks.update(task.id, {
+              status: 'failed',
+              stage: null,
+              errorMessage: e instanceof Error ? e.message : String(e),
+              finishedAt: new Date(),
+            })
+            throw e
+          }
+        }
+
+        async pick(dto: {
+          project_id?: number
+          keyword: string
+          outline: OutlineDraft
+          provider: string
+          model: string
+          html: string
+          seo?: {
+            score?: number | null
+            geo?: { score?: number; checks?: unknown[] }
+            issues?: any[]
+            suggestions?: string[]
+          }
+        }) {
+          const project = dto.project_id
+            ? await this.projects.findById(dto.project_id)
+            : await this.projects.findOrCreateDefault()
+
+          const title = (dto.outline.title as string) || dto.keyword
+          const row = await this.articles.save(
+            this.articles.create({
+              project,
+              title,
+              contentHtml: dto.html,
+              outlineJson: dto.outline,
+              status: 'draft',
+              modelProvider: dto.provider,
+              modelName: dto.model,
+              seoScore: dto.seo?.score ?? null,
+            }),
+          )
+
+          const pendingReview = dto.seo?.score != null && dto.seo.score < 80
+
+          const task = await this.tasks.save(
+            this.tasks.create({
+              taskType: 'article_pick',
+              status: pendingReview ? 'pending_review' : 'completed',
+              stage: pendingReview ? 'seo_check' : 'done',
+              inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, project_id: project.id },
+              outputJson: {
+                article_id: row.id,
+                title,
+                html_chars: dto.html?.length ?? 0,
+                seo_score: dto.seo?.score ?? null,
+                seo_issue_count: dto.seo?.issues?.length ?? 0,
+              } as any,
+              modelProvider: dto.provider,
+              modelName: dto.model,
+              startedAt: new Date(),
+              finishedAt: new Date(),
+            }),
+          )
+
+          return {
+            taskId: task.id,
+            pendingReview,
+            article: {
+              id: row.id,
+              title: row.title,
+              html: row.contentHtml,
+              model: dto.model,
+              provider: dto.provider,
+              latencyMs: 0,
+            },
+            seo: {
+              score: dto.seo?.score ?? null,
+              geo: dto.seo?.geo ?? null,
+              issues: dto.seo?.issues ?? [],
+              suggestions: dto.seo?.suggestions ?? [],
+            },
+          }
+        }
+
+        async geoEnhance(dto: { html: string; url?: string; keyword?: string; provider?: string; model?: string }) {
+          const task = await this.tasks.save(
+            this.tasks.create({
+              taskType: 'geo_enhance',
+              status: 'running',
+              stage: 'llm_call',
+              inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null },
+              startedAt: new Date(),
+            }),
+          )
+          try {
+            const start = Date.now()
+            const res = await this.ai.enhanceGeo(dto)
+            const data = (res.data ?? {}) as {
+              html?: string
+              changes?: Array<{ type: string; action: string; detail: string }>
+              geo_before?: { score?: number; checks?: unknown[] }
+              geo_after?: { score?: number; checks?: unknown[] }
+              audit_before?: any
+              audit_after?: any
+            }
+            await this.tasks.update(task.id, {
+              status: 'completed',
+              stage: 'done',
+              outputJson: {
+                geo_before_score: data.geo_before?.score ?? null,
+                geo_after_score: data.geo_after?.score ?? null,
+                changes: data.changes ?? [],
+              } as any,
+              durationMs: Date.now() - start,
+              modelProvider: res.data?.provider ?? null,
+              modelName: res.data?.model ?? null,
+              finishedAt: new Date(),
+            })
+            return {
+              taskId: task.id,
+              html: data.html ?? '',
+              changes: data.changes ?? [],
+              geoBefore: data.geo_before ?? null,
+              geoAfter: data.geo_after ?? null,
+              auditBefore: data.audit_before ?? null,
+              auditAfter: data.audit_after ?? null,
+              model: res.data?.model ?? null,
+              provider: res.data?.provider ?? null,
+              latencyMs: res.duration_ms ?? Date.now() - start,
+            }
+          } catch (e) {
+            await this.tasks.update(task.id, {
+              status: 'failed',
+              stage: null,
+              errorMessage: e instanceof Error ? e.message : String(e),
+              finishedAt: new Date(),
+            })
+            throw e
+          }
+        }
+
+        async ragIndex(dto: { urls: string[]; project_id?: number }) {
+            const project = dto.project_id
+              ? await this.projects.findById(dto.project_id)
+              : await this.projects.findOrCreateDefault()
+
+            const task = await this.tasks.save(
+              this.tasks.create({
+                taskType: 'rag_index',
+                status: 'running',
+                stage: 'crawl',
+                inputJson: { project_id: project.id, urls: dto.urls },
+                startedAt: new Date(),
+              }),
+            )
+            try {
+              const start = Date.now()
+              const res = await this.ai.indexRag(project.id, dto.urls)
+              const data = (res.data ?? {}) as {
+                urls?: number
+                indexed_urls?: number
+                chunks?: number
+                failed?: Array<{ url: string; error: string }>
+                model?: string | null
+                provider?: string | null
+              }
+              await this.tasks.update(task.id, {
+                status: 'completed',
+                stage: 'done',
+                outputJson: {
+                  urls: data.urls ?? 0,
+                  indexed_urls: data.indexed_urls ?? 0,
+                  chunks: data.chunks ?? 0,
+                  failed: data.failed ?? [],
+                } as any,
+                durationMs: Date.now() - start,
+                modelProvider: data.provider ?? null,
+                modelName: data.model ?? null,
+                finishedAt: new Date(),
+              })
+              return {
+                taskId: task.id,
+                projectId: project.id,
+                urls: data.urls ?? 0,
+                indexedUrls: data.indexed_urls ?? 0,
+                chunks: data.chunks ?? 0,
+                failed: data.failed ?? [],
+                model: data.model ?? null,
+                provider: data.provider ?? null,
+              }
+            } catch (e) {
+              await this.tasks.update(task.id, {
+                status: 'failed',
+                stage: null,
+                errorMessage: e instanceof Error ? e.message : String(e),
+                finishedAt: new Date(),
+              })
+              throw e
+            }
+          }
+
+          async ragList(projectId?: number) {
+            const project = projectId
+              ? await this.projects.findById(projectId)
+              : await this.projects.findOrCreateDefault()
+            const res = await this.ai.listRag(project.id)
+            const data = (res.data ?? {}) as {
+              total_chunks?: number
+              sources?: Array<{
+                source_url: string
+                chunk_count: number
+                first_indexed_at?: string | null
+                last_indexed_at?: string | null
+              }>
+            }
+            return {
+              projectId: project.id,
+              totalChunks: data.total_chunks ?? 0,
+              sources: data.sources ?? [],
+            }
+          }
+
+      }

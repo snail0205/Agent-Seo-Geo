@@ -65,12 +65,27 @@ class ArticleRequest(BaseModel):
       keyword: str = Field(min_length=1)
       outline: dict
       context_chunks: list[dict] = Field(default_factory=list)
+      provider: str | None = None
+      model: str | None = None
 
 
 class AuditRequest(BaseModel):
       html: str = Field(min_length=1)
       url: str | None = None
       keyword: str | None = None
+
+
+class RewriteRequest(BaseModel):
+      html: str = Field(min_length=1)
+      url: str | None = None
+      keyword: str | None = None
+
+class GeoEnhanceRequest(BaseModel):
+      html: str = Field(min_length=1)
+      url: str | None = None
+      keyword: str | None = None
+      provider: str | None = None
+      model: str | None = None
 
 
   # ---------- 统一响应包装（status / trace_id / duration_ms / data / error） ----------
@@ -261,6 +276,10 @@ def rag_search(body: RagSearchRequest, request: Request):
           lambda: rag_service.search(project_id=body.project_id, query=body.query, top_k=body.top_k),
       ))
 
+@app.get("/rag/list", dependencies=[Depends(require_internal_token)])
+def rag_list(project_id: int, request: Request):
+      return resp_ok(request, rag_service.list_documents(project_id=project_id))
+
 
 @app.post("/generate/outline", dependencies=[Depends(require_internal_token)])
 def generate_outline(body: OutlineRequest, request: Request):
@@ -284,11 +303,13 @@ def generate_article(body: ArticleRequest, request: Request):
           "article_generate",
           None,
           {"keyword": body.keyword, "sections": len(body.outline.get("sections", [])),
-           "context_chunks": len(body.context_chunks)},
+           "context_chunks": len(body.context_chunks), "provider": body.provider, "model": body.model,}, 
           lambda: content_service.generate_article(
               keyword=body.keyword,
               outline=body.outline,
               context_chunks=body.context_chunks,
+              provider=body.provider,
+              model=body.model,
           ),
       ))
 
@@ -302,3 +323,35 @@ def audit_page(body: AuditRequest, request: Request):
           {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html)},
           lambda: audit_service.audit_html(html=body.html, url=body.url, keyword=body.keyword),
       ))
+
+
+@app.post("/audit/rewrite", dependencies=[Depends(require_internal_token)])
+def audit_rewrite(body: RewriteRequest, request: Request):
+      return resp_ok(request, _run_task(
+          request,
+          "audit_rewrite",
+          None,
+          {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html)},
+          lambda: audit_service.generate_rewrite_suggestions(
+              html=body.html,
+              url=body.url,
+              keyword=body.keyword,
+          ),
+      ))
+
+@app.post("/generate/geo-enhance", dependencies=[Depends(require_internal_token)])
+def geo_enhance(body: GeoEnhanceRequest, request: Request):
+        return resp_ok(request, _run_task(
+            request,
+            "geo_enhance",
+            None,
+            {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html),
+             "provider": body.provider, "model": body.model},
+            lambda: content_service.enhance_geo(
+                html=body.html,
+                url=body.url,
+                keyword=body.keyword,
+                provider=body.provider,
+                model=body.model,
+            ),
+        ))

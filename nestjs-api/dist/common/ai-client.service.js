@@ -22,14 +22,26 @@ let AiClientService = class AiClientService {
     async generateOutline(keyword, intent, contextChunks = []) {
         return this.post('/generate/outline', { keyword, intent, context_chunks: contextChunks });
     }
-    async generateArticle(keyword, outline, contextChunks = []) {
-        return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks });
+    async generateArticle(keyword, outline, contextChunks = [], provider, model) {
+        return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model });
     }
     async searchRag(projectId, query, topK = 6) {
         return this.post('/rag/search', { project_id: projectId, query, top_k: topK });
     }
+    async indexRag(projectId, urls) {
+        return this.post('/rag/index', { project_id: projectId, urls });
+    }
+    async listRag(projectId) {
+        return this.get('/rag/list', { project_id: projectId });
+    }
     async auditPage(dto) {
         return this.post('/audit/page', { html: dto.html, url: dto.url, keyword: dto.keyword });
+    }
+    async rewriteSuggestions(dto) {
+        return this.post('/audit/rewrite', { html: dto.html, url: dto.url, keyword: dto.keyword });
+    }
+    async enhanceGeo(dto) {
+        return this.post('/generate/geo-enhance', { html: dto.html, url: dto.url, keyword: dto.keyword, provider: dto.provider, model: dto.model });
     }
     async post(path, body) {
         let res;
@@ -38,6 +50,23 @@ let AiClientService = class AiClientService {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', 'X-Internal-Token': this.token },
                 body: JSON.stringify(body),
+            });
+        }
+        catch (e) {
+            throw new common_1.BadGatewayException(`AI 服务不可达: ${e}`);
+        }
+        const data = (await res.json());
+        if (data.status === 'error') {
+            throw new common_1.BadGatewayException(`AI 服务错误: ${data.error?.message}`);
+        }
+        return data;
+    }
+    async get(path, query) {
+        const qs = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
+        let res;
+        try {
+            res = await fetch(`${this.baseUrl}${path}?${qs}`, {
+                headers: { 'X-Internal-Token': this.token },
             });
         }
         catch (e) {

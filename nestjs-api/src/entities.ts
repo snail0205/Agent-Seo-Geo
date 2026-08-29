@@ -62,6 +62,9 @@
       @Column({ name: 'cluster_name', type: 'varchar', length: 255, nullable: true })
       clusterName: string | null
 
+      @Column({ name: 'cluster_similarity', type: 'double precision', nullable: true })
+      clusterSimilarity: number | null
+
       @Column({ name: 'priority_score', type: 'int', default: 0 })
       priorityScore: number
 
@@ -243,4 +246,41 @@
 
         @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
         createdAt: Date
+}
+
+    @Entity('backlinks')
+    export class Backlink {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @ManyToOne(() => Project, { onDelete: 'CASCADE' })
+      @JoinColumn({ name: 'project_id' })
+      project: Project
+
+      @Column({ name: 'source_url', type: 'varchar', length: 2048 })
+      sourceUrl: string
+
+      @Column({ name: 'target_url', type: 'varchar', length: 2048 })
+      targetUrl: string
+
+      @Column({ name: 'referring_domain', type: 'varchar', length: 255, nullable: true })
+      referringDomain: string | null
+
+      @Column({ name: 'anchor_text', type: 'text', nullable: true })
+      anchorText: string | null
+
+      @Column({ length: 32, default: 'live' })
+      status: string
+
+      @Column({ name: 'first_seen_at', type: 'timestamptz', nullable: true })
+      firstSeenAt: Date | null
+
+      @Column({ name: 'last_seen_at', type: 'timestamptz', nullable: true })
+      lastSeenAt: Date | null
+
+      @Column({ type: 'text', nullable: true })
+      notes: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
     }

@@ -22,6 +22,20 @@ export class RunAuditDto {
     project_id?: number
   }
 
+  export class RewriteAuditDto {
+    @IsOptional()
+    @IsString()
+    html?: string
+
+    @IsOptional()
+    @IsString()
+    url?: string
+
+    @IsOptional()
+    @IsString()
+    keyword?: string
+  }
+
 @Controller('audits')
   export class AuditsController {
     constructor(private readonly audits: AuditsService) {}
@@ -39,5 +53,10 @@ export class RunAuditDto {
     @Post()
     run(@Body() dto: RunAuditDto) {
       return this.audits.run(dto)
+    }
+
+    @Post('rewrite')
+    rewrite(@Body() dto: RewriteAuditDto) {
+      return this.audits.rewrite(dto)
     }
   }

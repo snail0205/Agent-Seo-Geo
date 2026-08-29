@@ -11,6 +11,7 @@ import { ProjectsModule } from './modules/projects/projects.module'
 import { TasksModule } from './modules/tasks/tasks.module'
 import { AuditsModule } from './modules/audits/audits.module'
 import { ModelConfigsModule } from './modules/model-config/model-configs.module'
+import { BacklinksModule } from './modules/backlinks/backlins.module'
 
   @Module({
       imports: [
@@ -30,6 +31,7 @@ import { ModelConfigsModule } from './modules/model-config/model-configs.module'
         TasksModule,
         AuditsModule,
         ModelConfigsModule,
+        BacklinksModule,
       ],
       providers: [
         { provide: APP_GUARD, useClass: DevAuthGuard },

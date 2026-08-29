@@ -21,13 +21,28 @@ export declare class AiClientService {
         intent?: string;
     }[]): Promise<AiResponse>;
     generateOutline(keyword: string, intent?: string, contextChunks?: RagChunk[]): Promise<AiResponse>;
-    generateArticle(keyword: string, outline: Record<string, unknown>, contextChunks?: RagChunk[]): Promise<AiResponse>;
+    generateArticle(keyword: string, outline: Record<string, unknown>, contextChunks?: RagChunk[], provider?: string, model?: string): Promise<AiResponse>;
     searchRag(projectId: number, query: string, topK?: number): Promise<AiResponse>;
+    indexRag(projectId: number, urls: string[]): Promise<AiResponse>;
+    listRag(projectId: number): Promise<AiResponse>;
     auditPage(dto: {
         html: string;
         url?: string;
         keyword?: string;
     }): Promise<AiResponse>;
+    rewriteSuggestions(dto: {
+        html: string;
+        url?: string;
+        keyword?: string;
+    }): Promise<AiResponse>;
+    enhanceGeo(dto: {
+        html: string;
+        url?: string;
+        keyword?: string;
+        provider?: string;
+        model?: string;
+    }): Promise<AiResponse>;
     private post;
+    private get;
 }
 export {};

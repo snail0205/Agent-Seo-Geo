@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -83,6 +83,10 @@ __decorate([
     (0, typeorm_1.Column)({ name: 'cluster_name', type: 'varchar', length: 255, nullable: true }),
     __metadata("design:type", Object)
 ], Keyword.prototype, "clusterName", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'cluster_similarity', type: 'double precision', nullable: true }),
+    __metadata("design:type", Object)
+], Keyword.prototype, "clusterSimilarity", void 0);
 __decorate([
     (0, typeorm_1.Column)({ name: 'priority_score', type: 'int', default: 0 }),
     __metadata("design:type", Number)
@@ -331,4 +335,55 @@ __decorate([
 exports.ModelConfig = ModelConfig = __decorate([
     (0, typeorm_1.Entity)('model_configs')
 ], ModelConfig);
+let Backlink = class Backlink {
+};
+exports.Backlink = Backlink;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], Backlink.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Project, { onDelete: 'CASCADE' }),
+    (0, typeorm_1.JoinColumn)({ name: 'project_id' }),
+    __metadata("design:type", Project)
+], Backlink.prototype, "project", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'source_url', type: 'varchar', length: 2048 }),
+    __metadata("design:type", String)
+], Backlink.prototype, "sourceUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'target_url', type: 'varchar', length: 2048 }),
+    __metadata("design:type", String)
+], Backlink.prototype, "targetUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'referring_domain', type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "referringDomain", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'anchor_text', type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "anchorText", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32, default: 'live' }),
+    __metadata("design:type", String)
+], Backlink.prototype, "status", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'first_seen_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "firstSeenAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'last_seen_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "lastSeenAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Backlink.prototype, "notes", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Backlink.prototype, "createdAt", void 0);
+exports.Backlink = Backlink = __decorate([
+    (0, typeorm_1.Entity)('backlinks')
+], Backlink);
 //# sourceMappingURL=entities.js.map

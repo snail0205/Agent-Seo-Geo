@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.AuditsController = exports.RunAuditDto = void 0;
+exports.AuditsController = exports.RewriteAuditDto = exports.RunAuditDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -41,6 +41,24 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RunAuditDto.prototype, "project_id", void 0);
+class RewriteAuditDto {
+}
+exports.RewriteAuditDto = RewriteAuditDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RewriteAuditDto.prototype, "html", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RewriteAuditDto.prototype, "url", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RewriteAuditDto.prototype, "keyword", void 0);
 let AuditsController = class AuditsController {
     constructor(audits) {
         this.audits = audits;
@@ -53,6 +71,9 @@ let AuditsController = class AuditsController {
     }
     run(dto) {
         return this.audits.run(dto);
+    }
+    rewrite(dto) {
+        return this.audits.rewrite(dto);
     }
 };
 exports.AuditsController = AuditsController;
@@ -77,6 +98,13 @@ __decorate([
     __metadata("design:paramtypes", [RunAuditDto]),
     __metadata("design:returntype", void 0)
 ], AuditsController.prototype, "run", null);
+__decorate([
+    (0, common_1.Post)('rewrite'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RewriteAuditDto]),
+    __metadata("design:returntype", void 0)
+], AuditsController.prototype, "rewrite", null);
 exports.AuditsController = AuditsController = __decorate([
     (0, common_1.Controller)('audits'),
     __metadata("design:paramtypes", [audits_service_1.AuditsService])

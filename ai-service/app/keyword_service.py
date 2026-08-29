@@ -2,6 +2,8 @@ import json
 import logging
 import math
 
+import numpy as np
+
 from . import model_router
 from .errors import ApiError
 
@@ -15,6 +17,9 @@ _INTENT_BONUS = {
       "informational": 0.3,
   }
 _ANALYZE_BATCH = 15
+_EMBED_BATCH = 32
+# 向量相似度聚类阈值：与簇内成员的平均余弦相似度 >= 此值即并入该簇（按 nomic-embed-text 实测 0.5-0.7 区间调优）
+_CLUSTER_SIM_THRESHOLD = 0.55
 
 _SYSTEM_PROMPT = "你是关键词研究专家，擅长挖掘长尾词、判断搜索意图、估算搜索量与竞争度，并为关键词做主题聚类。"
 
@@ -41,7 +46,7 @@ def expand(*, seed: str, count: int = 10) -> dict:
           ],
           temperature=0.6,
       )
-      keywords = _assign_clusters(_parse_keywords(result.content))
+      keywords, cluster_meta = _cluster_keywords(_parse_keywords(result.content))
       for k in keywords:
           k["priority_score"] = _score_priority(k)
       return {
@@ -50,20 +55,30 @@ def expand(*, seed: str, count: int = 10) -> dict:
           "model": result.model,
           "provider": result.provider,
           "latency_ms": result.latency_ms,
+          "clustering": cluster_meta,
       }
 
 
 def analyze(*, keywords: list[dict]) -> dict:
-      """对已存在的关键词做聚类 + 优先级评分(分批发给模型,最后全局归并簇)。"""
+      """对已存在的关键词做聚类 + 优先级评分(分批发给模型,最后全局按向量相似度归并簇)。"""
       if not keywords:
-          return {"keywords": [], "count": 0}
+          return {"keywords": [], "count": 0, "clustering": None}
       enriched: list[dict] = []
+      chat_model = None
+      chat_provider = None
       for i in range(0, len(keywords), _ANALYZE_BATCH):
-          enriched.extend(_analyze_batch(keywords[i:i + _ANALYZE_BATCH]))
-      enriched = _assign_clusters(enriched)
+          parsed, chat_model, chat_provider = _analyze_batch(keywords[i:i + _ANALYZE_BATCH])
+          enriched.extend(parsed)
+      enriched, cluster_meta = _cluster_keywords(enriched)
       for k in enriched:
           k["priority_score"] = _score_priority(k)
-      return {"keywords": enriched, "count": len(enriched)}
+      return {
+          "keywords": enriched,
+          "count": len(enriched),
+          "model": chat_model,
+          "provider": chat_provider,
+          "clustering": cluster_meta,
+      }
 
 
 def _analyze_batch(items: list[dict]) -> list[dict]:
@@ -105,7 +120,7 @@ def _analyze_batch(items: list[dict]) -> list[dict]:
                   "cluster": "uncategorized",
               }
           out.append(p)
-      return out
+      return out, result.model, result.provider
 
 
 def _parse_keywords(text: str) -> list[dict]:
@@ -145,7 +160,94 @@ def _parse_keywords(text: str) -> list[dict]:
       return out
 
 
-def _assign_clusters(keywords: list[dict]) -> list[dict]:
+def _cluster_keywords(keywords: list[dict]) -> tuple[list[dict], dict]:
+      """向量相似度聚类;embedding 不可用时降级为 LLM 标签聚类。"""
+      try:
+          vecs: list[list[float]] = []
+          res = None
+          for i in range(0, len(keywords), _EMBED_BATCH):
+              batch = keywords[i:i + _EMBED_BATCH]
+              res = model_router.embed([k["keyword"] for k in batch])
+              vecs.extend(res.embeddings)
+          if len(vecs) != len(keywords):
+              raise ApiError("embedding 数量与关键词数量不一致")
+          return _cluster_vectors(keywords, vecs), {
+              "method": "vector",
+              "embed_model": res.model,
+              "embed_provider": res.provider,
+              "threshold": _CLUSTER_SIM_THRESHOLD,
+          }
+      except Exception as e:
+          logger.warning("向量聚类失败,降级为 LLM 标签聚类: %s", e)
+          return _assign_clusters_by_label(keywords), {
+              "method": "label",
+              "embed_model": None,
+              "embed_provider": None,
+              "threshold": None,
+          }
+
+
+def _cluster_vectors(keywords: list[dict], embeddings: list[list[float]]) -> list[dict]:
+      """基于余弦相似度的贪心聚簇。
+
+      预计算全量相似度矩阵;按搜索量降序选择簇种子,把与簇内成员平均相似度
+      >= _CLUSTER_SIM_THRESHOLD 的词并入该簇。cluster_name 取簇内最中心的词,
+      cluster_similarity 为该词对簇质心的余弦相似度。
+      """
+      E = np.asarray(embeddings, dtype=np.float64)
+      norms = np.linalg.norm(E, axis=1, keepdims=True)
+      sim = E @ E.T / np.maximum(norms @ norms.T, 1e-9)  # (n, n) 余弦相似度
+
+      n = len(keywords)
+      assignment = [-1] * n
+      clusters: list[list[int]] = []
+      order = sorted(range(n), key=lambda i: -(keywords[i].get("search_volume") or 0))
+
+      for i in order:
+          if assignment[i] != -1:
+              continue
+          cid = len(clusters)
+          members = [i]
+          assignment[i] = cid
+          for j in order:
+              if assignment[j] != -1 or j == i:
+                  continue
+              if float(np.mean(sim[j, members])) >= _CLUSTER_SIM_THRESHOLD:
+                  members.append(j)
+                  assignment[j] = cid
+          clusters.append(members)
+
+      # cluster_id 按簇大小降序分配;簇名取最中心词
+      cid_order = sorted(range(len(clusters)), key=lambda c: -len(clusters[c]))
+      cid_map = {old: idx + 1 for idx, old in enumerate(cid_order)}
+
+      out: list[dict] = []
+      for idx, k in enumerate(keywords):
+          members = clusters[assignment[idx]]
+          centroid = E[members].mean(axis=0)
+          cnorm = float(np.linalg.norm(centroid))
+          sim_to_centroid = float(E[idx] @ centroid / cnorm) if cnorm else 0.0
+          item = dict(k)
+          item["cluster_id"] = cid_map[assignment[idx]]
+          item["cluster_name"] = _representative_keyword(keywords, sim, members)
+          item["cluster_similarity"] = round(sim_to_centroid, 4)
+          out.append(item)
+      return out
+
+
+def _representative_keyword(keywords: list[dict], sim: np.ndarray, members: list[int]) -> str:
+      best = members[0]
+      best_score = -1.0
+      for idx in members:
+          others = [m for m in members if m != idx]
+          score = float(np.mean(sim[idx, others])) if others else 0.0
+          if score > best_score:
+              best_score = score
+              best = idx
+      return keywords[best]["keyword"]
+
+
+def _assign_clusters_by_label(keywords: list[dict]) -> list[dict]:
       names: list[str] = []
       seen: set[str] = set()
       for k in keywords:

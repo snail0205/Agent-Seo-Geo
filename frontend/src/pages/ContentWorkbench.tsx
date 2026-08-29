@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react"
-  import { useSearchParams } from "react-router-dom"
-  import { Button } from "@/components/ui/button"
-  import { Input } from "@/components/ui/input"
-  import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-  import { ArrowDown, ArrowUp, Check, Loader2, Plus, ShieldCheck, Sparkles, Trash2 } from "lucide-react"
-  import { cn } from "@/lib/utils"
-  import { api } from "@/lib/api"
+import { useSearchParams } from "react-router-dom"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+import { ArrowDown, ArrowRight, ArrowUp, Check, Loader2, Plus, Scale, ShieldCheck, Sparkles, Trash2, Wand2, X } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { api } from "@/lib/api"
 
   interface EditableSection {
     type: string
@@ -56,8 +56,92 @@ import { useEffect, useState } from "react"
 
   interface SeoResult {
     score: number | null
+    geo?: GeoReport | null
     issues: AuditIssue[]
     suggestions: string[]
+  }
+
+  interface ChatModelOption {
+      id: number
+      provider: string
+      modelName: string
+      capability: string
+      isActive: boolean
+  }
+
+  interface GeoReport {
+      score: number
+      checks: Array<{ label: string; ok: boolean; detail: string }>
+  }
+
+  interface CompareCandidate {
+      provider: string
+      model: string
+      html: string
+      latencyMs: number
+      error?: string
+      seo: {
+        score: number
+        geo: GeoReport
+        issues: AuditIssue[]
+        suggestions: string[]
+      }
+  }
+
+  interface CompareResult {
+      taskId: number
+      projectId: number
+      bestIndex: number
+      results: CompareCandidate[]
+  }
+
+  interface RewriteSuggestion {
+      category: string
+      target: string
+      issue: string
+      current: string
+      recommendation: string
+      reason: string
+  }
+
+  interface RewriteResult {
+      taskId: number
+      suggestions: RewriteSuggestion[]
+      model?: string | null
+      provider?: string | null
+      latencyMs?: number
+      modelError?: string | null
+      auditScore?: number | null
+      issueCount?: number
+  }
+
+  interface GeoEnhanceResult {
+        taskId: number
+        html: string
+        changes: Array<{ type: string; action: string; detail: string }>
+        geoBefore: GeoReport | null
+        geoAfter: GeoReport | null
+        auditBefore: SeoResult | null
+        auditAfter: SeoResult | null
+        model: string | null
+        provider: string | null
+        latencyMs: number
+  }
+
+  interface RagSource {
+        source_url: string
+        chunk_count: number
+        first_indexed_at?: string | null
+        last_indexed_at?: string | null
+  }
+
+  interface RagIndexResult {
+        taskId: number
+        projectId: number
+        urls: number
+        indexedUrls: number
+        chunks: number
+        failed: Array<{ url: string; error: string }>
   }
 
   const INTENTS = [
@@ -84,6 +168,41 @@ import { useEffect, useState } from "react"
     keyword: "关键词",
     length: "正文长度",
   }
+  const GEO_LABELS: Record<string, string> = {
+      answer_block: "顶部直接答案块",
+      list_structure: "列表结构",
+      table_structure: "表格结构",
+      faq_structure: "FAQ 结构",
+      schema_jsonld: "JSON-LD Schema",
+    }
+  const REWRITE_CATEGORY_LABELS: Record<string, string> = {
+      title: "标题",
+      meta: "Meta 描述",
+      h1: "H1",
+      hierarchy: "标题层级",
+      paragraph: "正文段落",
+      keyword: "关键词",
+      schema: "结构化数据",
+      alt: "图片 Alt",
+      length: "正文长度",
+      general: "综合",
+    }
+
+  function parseModel(key: string): { provider: string; model: string } | null {
+      const idx = key.indexOf("::")
+      if (idx <= 0) return null
+      return { provider: key.slice(0, idx), model: key.slice(idx + 2) }
+    }
+
+  function stripHtml(html: string) {
+      const div = document.createElement("div")
+      div.innerHTML = html
+      return (div.textContent ?? "").trim()
+  }
+
+  function wordCount(html: string) {
+      return stripHtml(html).split(/\s+/).filter(Boolean).length
+  }
 
   function scoreColor(score: number) {
     if (score >= 80) return "text-green-600"
@@ -106,6 +225,24 @@ import { useEffect, useState } from "react"
     const [articleLoading, setArticleLoading] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const [copied, setCopied] = useState(false)
+    const [chatModels, setChatModels] = useState<ChatModelOption[]>([])
+    const [modelA, setModelA] = useState("")
+    const [modelB, setModelB] = useState("")
+    const [comparing, setComparing] = useState(false)
+    const [compareResult, setCompareResult] = useState<CompareResult | null>(null)
+    const [previewIndex, setPreviewIndex] = useState<number | null>(null)
+    const [pickLoading, setPickLoading] = useState(false)
+    const [rewriteLoading, setRewriteLoading] = useState(false)
+    const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null)
+    const [rewriteCopiedIndex, setRewriteCopiedIndex] = useState<number | null>(null)
+    const [geoEnhancing, setGeoEnhancing] = useState(false)
+    const [geoResult, setGeoResult] = useState<GeoEnhanceResult | null>(null)
+    const [savingEnhanced, setSavingEnhanced] = useState(false)
+    const [showEnhancedPreview, setShowEnhancedPreview] = useState(false)
+    const [ragUrls, setRagUrls] = useState("")
+    const [ragSources, setRagSources] = useState<RagSource[]>([])
+    const [ragIndexing, setRagIndexing] = useState(false)
+    const [ragMessage, setRagMessage] = useState<string | null>(null)
 
     // 从关键词研究页跳转过来时，按 URL 参数预填关键词与意图
     useEffect(() => {
@@ -114,6 +251,18 @@ import { useEffect, useState } from "react"
       if (kw) setKeyword(kw)
       if (it) setIntent(it)
     }, [searchParams])
+    
+    useEffect(() => {
+        api<ChatModelOption[]>("/api/model-configs?capability=chat")
+          .then((rows) => {
+            const active = rows.filter((r) => r.isActive)
+            setChatModels(active)
+            if (active[0]) setModelA(`${active[0].provider}::${active[0].modelName}`)
+            if (active[1]) setModelB(`${active[1].provider}::${active[1].modelName}`)
+            else if (active[0]) setModelB(`${active[0].provider}::${active[0].modelName}`)
+          })
+          .catch(() => {})
+    }, [])
 
     function updateOutline(patch: Partial<EditableOutline>) {
       setEditableOutline((prev) => (prev ? { ...prev, ...patch } : prev))
@@ -158,6 +307,9 @@ import { useEffect, useState } from "react"
       setOutlineLoading(true)
       setArticle(null)
       setAudit(null)
+      setCompareResult(null)
+      setGeoResult(null)
+      setPreviewIndex(null)
       setError(null)
       try {
         const data = await api<OutlineResult>("/api/articles/outline", {
@@ -185,6 +337,7 @@ import { useEffect, useState } from "react"
       if (!editableOutline || articleLoading) return
       setArticleLoading(true)
       setAudit(null)
+      setGeoResult(null)
       setError(null)
       try {
         const data = await api<ArticleResult>("/api/articles", {
@@ -211,6 +364,184 @@ import { useEffect, useState } from "react"
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }
+    async function handleCompare() {
+        if (!editableOutline || comparing) return
+        const a = parseModel(modelA)
+        const b = parseModel(modelB)
+        if (!a || !b) return
+        setComparing(true)
+        setCompareResult(null)
+        setPreviewIndex(null)
+        setError(null)
+        try {
+          const data = await api<CompareResult>("/api/articles/compare", {
+            method: "POST",
+            body: JSON.stringify({
+              keyword: keyword.trim(),
+              outline: editableOutline,
+              context_chunks: [],
+              project_id: outlineSource?.projectId,
+              models: [a, b],
+            }),
+          })
+          setCompareResult(data)
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e))
+        } finally {
+          setComparing(false)
+        }
+    }
+
+    async function handlePick(c: CompareCandidate) {
+        if (!editableOutline || pickLoading) return
+        setPickLoading(true)
+        setError(null)
+        try {
+          const data = await api<ArticleResult>("/api/articles/pick", {
+            method: "POST",
+            body: JSON.stringify({
+              keyword: keyword.trim(),
+              outline: editableOutline,
+              project_id: outlineSource?.projectId,
+              provider: c.provider,
+              model: c.model,
+              html: c.html,
+              seo: c.seo,
+            }),
+          })
+          setArticle({ ...data.article, latencyMs: c.latencyMs })
+          setGeoResult(null)
+          setAudit(data.seo)
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e))
+        } finally {
+          setPickLoading(false)
+        }
+    }
+
+    async function handleRewrite() {
+        if (!article || rewriteLoading) return
+        setRewriteLoading(true)
+        setRewriteResult(null)
+        setError(null)
+        try {
+          const data = await api<RewriteResult>("/api/audits/rewrite", {
+            method: "POST",
+            body: JSON.stringify({
+              html: article.html,
+              url: undefined,
+              keyword: keyword.trim() || undefined,
+            }),
+          })
+          setRewriteResult(data)
+        } catch (e) {
+          setError(e instanceof Error ? e.message : String(e))
+        } finally {
+          setRewriteLoading(false)
+        }
+    }
+
+    function applyToOutline(s: RewriteSuggestion) {
+        if (s.category === "title") updateOutline({ title: s.recommendation })
+        else if (s.category === "meta") updateOutline({ meta_description: s.recommendation })
+    }
+
+    function copySuggestion(index: number, text: string) {
+        navigator.clipboard?.writeText(text).catch(() => {})
+        setRewriteCopiedIndex(index)
+        setTimeout(() => setRewriteCopiedIndex(null), 1500)
+    }
+
+    async function handleGeoEnhance() {
+          if (!article || geoEnhancing) return
+          setGeoEnhancing(true)
+          setGeoResult(null)
+          setError(null)
+          try {
+            const data = await api<GeoEnhanceResult>("/api/articles/geo-enhance", {
+              method: "POST",
+              body: JSON.stringify({
+                html: article.html,
+                keyword: keyword.trim() || undefined,
+                provider: article?.provider || undefined,
+                model: article?.model || undefined,
+              }),
+            })
+            setGeoResult(data)
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
+          } finally {
+            setGeoEnhancing(false)
+          }
+      }
+
+      async function handleSaveEnhanced() {
+          if (!geoResult || !editableOutline || savingEnhanced) return
+          setSavingEnhanced(true)
+          setError(null)
+          try {
+            const data = await api<ArticleResult>("/api/articles/pick", {
+              method: "POST",
+              body: JSON.stringify({
+                keyword: keyword.trim(),
+                outline: editableOutline,
+                project_id: outlineSource?.projectId,
+                provider: article?.provider ?? geoResult.provider,
+                model: article?.model ?? geoResult.model,
+                html: geoResult.html,
+                seo: geoResult.auditAfter ?? undefined,
+              }),
+            })
+            setArticle({ ...data.article, latencyMs: geoResult.latencyMs })
+            setAudit(data.seo)
+            setGeoResult(null)
+            setShowEnhancedPreview(false)
+          } catch (e) {
+            setError(e instanceof Error ? e.message : String(e))
+          } finally {
+            setSavingEnhanced(false)
+          }
+      }
+
+      async function loadRagSources() {
+          try {
+            const data = await api<{ projectId: number; totalChunks: number; sources: RagSource[] }>(
+              "/api/articles/rag/list",
+            )
+            setRagSources(data.sources)
+          } catch {
+            setRagSources([])
+          }
+      }
+
+      async function handleRagIndex() {
+          const urls = ragUrls.split("\n").map((s) => s.trim()).filter(Boolean)
+          if (urls.length === 0 || ragIndexing) return
+          setRagIndexing(true)
+          setRagMessage(null)
+          try {
+            const data = await api<RagIndexResult>("/api/articles/rag/index", {
+              method: "POST",
+              body: JSON.stringify({
+                urls,
+                project_id: outlineSource?.projectId,
+              }),
+            })
+            const failedTxt = data.failed.length > 0 ? `;失败:${data.failed.map((f) => f.url).join(", ")}` : ""
+            setRagMessage(`已入库 ${data.indexedUrls}/${data.urls} 个 URL,共 ${data.chunks} 个分块${failedTxt}`)
+            setRagUrls("")
+            await loadRagSources()
+          } catch (e) {
+            setRagMessage(e instanceof Error ? e.message : String(e))
+          } finally {
+            setRagIndexing(false)
+          }
+      }
+
+      useEffect(() => {
+          loadRagSources()
+          // eslint-disable-next-line react-hooks/exhaustive-deps
+      }, [])
 
     return (
       <div className="space-y-6">
@@ -269,6 +600,49 @@ import { useEffect, useState } from "react"
             {error && <p className="text-red-600 text-sm">{error}</p>}
           </CardContent>
         </Card>
+
+         <Card>
+            <CardHeader>
+              <CardTitle>RAG 素材管理</CardTitle>
+              <CardDescription>
+                粘贴需要引用的网页 URL(每行一个),入库后生成大纲/正文时会先检索这些素材
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              <textarea
+                value={ragUrls}
+                onChange={(e) => setRagUrls(e.target.value)}
+                placeholder={"https://example.com/article-a\nhttps://example.com/article-b"}
+                rows={3}
+                className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+              />
+              <div className="flex items-center gap-2">
+                <Button onClick={handleRagIndex} disabled={ragIndexing}>
+                  {ragIndexing ? <Loader2 className="mr-1 size-4 animate-spin" /> : <Plus className="mr-1 size-4" />}
+                  {ragIndexing ? "入库中…" : "入库索引"}
+                </Button>
+                <Button variant="outline" size="sm" onClick={loadRagSources}>
+                  刷新
+                </Button>
+                <span className="text-xs text-muted-foreground">
+                  共 {ragSources.reduce((n, s) => n + s.chunk_count, 0)} 个分块
+                </span>
+              </div>
+              {ragMessage && <p className="text-xs text-[#7E67F6]">{ragMessage}</p>}
+              {ragSources.length > 0 && (
+                <ul className="space-y-1.5">
+                  {ragSources.map((s) => (
+                    <li key={s.source_url} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+                      <span className="truncate text-slate-600" title={s.source_url}>{s.source_url}</span>
+                      <span className="shrink-0 rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 font-semibold text-[#7E67F6]">
+                        {s.chunk_count} 块
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </CardContent>
+          </Card>
 
         {outlineSource && editableOutline && (
           <Card>
@@ -380,6 +754,161 @@ import { useEffect, useState } from "react"
           </Card>
         )}
 
+        {editableOutline && (
+            <Card>
+              <CardHeader>
+                <CardTitle>2.5 多模型对比生成</CardTitle>
+                <CardDescription>
+                  用两个已启用的聊天模型生成同一篇正文,分别跑 SEO + GEO 自检后并排对比,选最优版本入库
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                {chatModels.length < 2 ? (
+                  <p className="rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800 ring-1 ring-amber-200/70">
+                    至少需要在「模型配置中心」启用 2 个聊天模型才能对比生成。
+                  </p>
+                ) : (
+                  <>
+                    <div className="flex flex-wrap items-end gap-3">
+                      <label className="text-sm">
+                        <span className="text-xs text-muted-foreground uppercase">模型 A</span>
+                        <select
+                          value={modelA}
+                          onChange={(e) => setModelA(e.target.value)}
+                          className="mt-1 min-w-56 rounded-md border bg-background px-3 py-2 text-sm"
+                          disabled={comparing}
+                        >
+                          {chatModels.map((m) => (
+                            <option key={m.id} value={`${m.provider}::${m.modelName}`}>
+                              {m.provider}/{m.modelName}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <span className="pb-2 text-sm text-slate-400">vs</span>
+                      <label className="text-sm">
+                        <span className="text-xs text-muted-foreground uppercase">模型 B</span>
+                        <select
+                          value={modelB}
+                          onChange={(e) => setModelB(e.target.value)}
+                          className="mt-1 min-w-56 rounded-md border bg-background px-3 py-2 text-sm"
+                          disabled={comparing}
+                        >
+                          {chatModels.map((m) => (
+                            <option key={m.id} value={`${m.provider}::${m.modelName}`}>
+                              {m.provider}/{m.modelName}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                      <Button onClick={handleCompare} disabled={comparing || !modelA || !modelB || modelA === modelB}>
+                        {comparing ? <Loader2 className="mr-1 size-4 animate-spin" /> : <Scale className="mr-1 size-4" />}
+                        {comparing ? "对比生成中…" : "对比生成"}
+                      </Button>
+                    </div>
+
+                    {compareResult && (
+                      <>
+                        <div className="grid gap-4 lg:grid-cols-2">
+                          {compareResult.results.map((c, i) => {
+                            const best = i === compareResult.bestIndex
+                            const picked = article?.provider === c.provider && article?.model === c.model
+                            return (
+                              <div
+                                key={`${c.provider}-${c.model}`}
+                                className={cn("rounded-md border p-4 space-y-3", best && "ring-2 ring-[#7E67F6]/30")}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-semibold text-[#7E67F6]">
+                                      {c.provider}
+                                    </span>
+                                    <span className="text-sm font-semibold">{c.model}</span>
+                                    {best && !c.error && (
+                                      <span className="rounded-md bg-green-100 px-1.5 py-0.5 text-[11px] font-medium text-green-700">
+                                        推荐
+                                      </span>
+                                    )}
+                                    {picked && (
+                                      <span className="rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-medium text-[#7E67F6]">
+                                        已采用
+                                      </span>
+                                    )}
+                                  </div>
+                                  {!c.error && <span className="text-xs text-slate-400">{c.latencyMs}ms</span>}
+                                </div>
+
+                                {c.error ? (
+                                  <p className="rounded-md bg-red-50 px-3 py-2 text-xs text-red-700 ring-1 ring-red-200/70">{c.error}</p>
+                                ) : (
+                                  <>
+                                    <div className="grid grid-cols-3 gap-2 text-center">
+                                      <div>
+                                        <p className={cn("text-2xl font-bold", scoreColor(c.seo.score))}>{c.seo.score}</p>
+                                        <p className="text-[11px] text-slate-400">SEO</p>
+                                      </div>
+                                      <div>
+                                        <p className={cn("text-2xl font-bold", scoreColor(c.seo.geo.score))}>{c.seo.geo.score}</p>
+                                        <p className="text-[11px] text-slate-400">GEO</p>
+                                      </div>
+                                      <div>
+                                        <p className="text-2xl font-bold text-slate-900">{wordCount(c.html)}</p>
+                                        <p className="text-[11px] text-slate-400">词数</p>
+                                      </div>
+                                    </div>
+
+                                    {c.seo.geo.checks.length > 0 && (
+                                      <ul className="space-y-1">
+                                        {c.seo.geo.checks.map((ch) => (
+                                          <li key={ch.label} className="flex items-center gap-1.5 text-xs text-slate-600">
+                                            {ch.ok ? (
+                                              <Check className="size-3 shrink-0 text-green-600" />
+                                            ) : (
+                                              <X className="size-3 shrink-0 text-red-500" />
+                                            )}
+                                            {GEO_LABELS[ch.label] ?? ch.label}
+                                          </li>
+                                        ))}
+                                      </ul>
+                                    )}
+
+                                    <div className="flex gap-2">
+                                      <Button size="sm" variant="outline" onClick={() => setPreviewIndex(i)}>
+                                        预览
+                                      </Button>
+                                      <Button size="sm" onClick={() => handlePick(c)} disabled={pickLoading || picked}>
+                                        {pickLoading ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
+                                        {picked ? "已采用" : "采用此版本"}
+                                      </Button>
+                                    </div>
+                                  </>
+                                )}
+                              </div>
+                            )
+                          })}
+                        </div>
+
+                        {previewIndex != null && compareResult.results[previewIndex] && !compareResult.results[previewIndex].error && (
+                          <div className="rounded-md border bg-muted/30 p-4">
+                            <p className="mb-2 text-xs text-slate-400">
+                              预览：{compareResult.results[previewIndex].provider}/{compareResult.results[previewIndex].model}
+                            </p>
+                            <iframe
+                              title="对比预览"
+                              sandbox=""
+                              srcDoc={compareResult.results[previewIndex].html}
+                              className="w-full min-h-[420px] rounded bg-white"
+                            />
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
         {article && (
           <Card>
             <CardHeader>
@@ -391,9 +920,15 @@ import { useEffect, useState } from "react"
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <Button variant="outline" size="sm" onClick={copyHtml}>
-                {copied ? "已复制" : "复制 HTML"}
-              </Button>
+              <div className="flex gap-2">
+                  <Button variant="outline" size="sm" onClick={copyHtml}>
+                    {copied ? "已复制" : "复制 HTML"}
+                  </Button>
+                  <Button variant="outline" size="sm" onClick={handleGeoEnhance} disabled={geoEnhancing}>
+                    {geoEnhancing ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Sparkles className="mr-1 size-3.5" />}
+                    {geoEnhancing ? "增强中…" : "GEO 增强"}
+                  </Button>
+                </div>
               <div className="rounded-md border bg-muted/30 p-4">
                 <iframe
                   title="文章预览"
@@ -402,6 +937,75 @@ import { useEffect, useState } from "react"
                   className="w-full min-h-[420px] bg-white rounded"
                 />
               </div>
+              {geoResult && (
+                  <div className="rounded-md border border-[#7E67F6]/30 p-4 space-y-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="flex items-center gap-1 text-sm font-medium text-slate-900">
+                        <Sparkles className="size-4 text-[#7E67F6]" /> GEO 结构增强
+                      </p>
+                      <span className="text-xs text-slate-400">
+                        {geoResult.provider}/{geoResult.model} · {geoResult.latencyMs}ms
+                      </span>
+                    </div>
+
+                    <div className="flex items-center gap-3">
+                      <span className="text-xs text-slate-400">GEO 评分</span>
+                      <span className={cn("text-3xl font-bold", scoreColor(geoResult.geoBefore?.score ?? 0))}>
+                        {geoResult.geoBefore?.score ?? "—"}
+                      </span>
+                      <ArrowRight className="size-4 text-slate-400" />
+                      <span className={cn("text-3xl font-bold", scoreColor(geoResult.geoAfter?.score ?? 0))}>
+                        {geoResult.geoAfter?.score ?? "—"}
+                      </span>
+                      {geoResult.geoBefore && geoResult.geoAfter && geoResult.geoAfter.score > geoResult.geoBefore.score && (
+                        <span className="rounded-md bg-green-100 px-1.5 py-0.5 text-[11px] font-medium text-green-700">
+                          +{geoResult.geoAfter.score - geoResult.geoBefore.score}
+                        </span>
+                      )}
+                    </div>
+
+                    {geoResult.geoAfter && geoResult.geoAfter.checks.length > 0 && (
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+                        {geoResult.geoAfter.checks.map((ch) => (
+                          <li key={ch.label} className="flex items-center gap-1.5 text-xs text-slate-600">
+                            {ch.ok ? <Check className="size-3 shrink-0 text-green-600" /> : <X className="size-3 shrink-0 text-red-500" />}
+                            {GEO_LABELS[ch.label] ?? ch.label}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    {geoResult.changes.length > 0 && (
+                      <ul className="space-y-1">
+                        {geoResult.changes.map((c, i) => (
+                          <li key={i} className="flex items-center gap-1.5 text-xs text-slate-600">
+                            <Check className="size-3 shrink-0 text-green-600" />
+                            {GEO_LABELS[c.type] ?? c.type}: {c.detail}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+
+                    <div className="flex flex-wrap gap-2">
+                      <Button size="sm" onClick={handleSaveEnhanced} disabled={savingEnhanced}>
+                        {savingEnhanced ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
+                        {savingEnhanced ? "保存中…" : "保存增强版为草稿"}
+                      </Button>
+                      <Button size="sm" variant="outline" onClick={() => setShowEnhancedPreview((v) => !v)}>
+                        {showEnhancedPreview ? "收起预览" : "预览增强版"}
+                      </Button>
+                    </div>
+
+                    {showEnhancedPreview && (
+                      <iframe
+                        title="增强版预览"
+                        sandbox=""
+                        srcDoc={geoResult.html}
+                        className="w-full min-h-[420px] rounded bg-white"
+                      />
+                    )}
+                  </div>
+                )}
 
               {audit && (
                 <div className="rounded-md border p-4 space-y-3">
@@ -429,6 +1033,20 @@ import { useEffect, useState } from "react"
                     </div>
                   </div>
 
+                   {audit.geo && audit.geo.score != null && (
+                      <div className="flex items-center gap-3">
+                        <span className={cn("text-3xl font-bold", scoreColor(audit.geo.score))}>{audit.geo.score}</span>
+                        <div>
+                          <p className="flex items-center gap-1 text-sm font-medium text-slate-900">
+                            <Sparkles className="size-4 text-[#7E67F6]" /> GEO 友好度
+                          </p>
+                          <p className="text-xs text-slate-500">
+                            {audit.geo.score >= 80 ? "优秀" : audit.geo.score >= 60 ? "待优化" : "需修复"}
+                          </p>
+                        </div>
+                      </div>
+                    )}
+
                   {audit.issues.length > 0 ? (
                     <ul className="space-y-2">
                       {audit.issues.map((it, i) => (
@@ -455,6 +1073,63 @@ import { useEffect, useState } from "react"
                       ))}
                     </ul>
                   )}
+
+                  <div className="border-t pt-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="text-sm font-medium text-slate-900">AI 改写建议</p>
+                      <Button variant="outline" size="sm" onClick={handleRewrite} disabled={rewriteLoading}>
+                        {rewriteLoading ? (
+                          <Loader2 className="mr-1 size-3.5 animate-spin" />
+                        ) : (
+                          <Wand2 className="mr-1 size-3.5" />
+                        )}
+                        {rewriteLoading ? "生成中…" : "基于规则+模型生成改写建议"}
+                      </Button>
+                    </div>
+
+                    {rewriteResult?.modelError && (
+                      <p className="mt-2 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-800 ring-1 ring-amber-200/70">
+                        模型生成失败:{rewriteResult.modelError}(本次仅展示规则建议)
+                      </p>
+                    )}
+
+                    {rewriteResult && rewriteResult.suggestions.length === 0 && !rewriteResult.modelError && (
+                      <p className="mt-2 text-xs text-slate-500">未生成改写建议</p>
+                    )}
+
+                    {rewriteResult && rewriteResult.suggestions.length > 0 && (
+                      <ul className="mt-2 space-y-2">
+                        {rewriteResult.suggestions.map((s, i) => (
+                          <li key={i} className="rounded-md border p-3">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-semibold text-[#7E67F6]">
+                                {REWRITE_CATEGORY_LABELS[s.category] ?? s.category}
+                              </span>
+                              {s.target && <span className="text-xs text-slate-400">{s.target}</span>}
+                              <div className="ml-auto flex items-center gap-1.5">
+                                {(s.category === "title" || s.category === "meta") && (
+                                  <Button size="sm" variant="outline" onClick={() => applyToOutline(s)}>
+                                    应用到大纲
+                                  </Button>
+                                )}
+                                <Button size="sm" variant="outline" onClick={() => copySuggestion(i, s.recommendation)}>
+                                  {rewriteCopiedIndex === i ? "已复制" : "复制"}
+                                </Button>
+                              </div>
+                            </div>
+                            {s.issue && <p className="mt-1 text-xs text-slate-500">问题:{s.issue}</p>}
+                            {s.current && (
+                              <p className="mt-1 text-xs text-slate-400 line-through decoration-red-300">当前:{s.current}</p>
+                            )}
+                            <p className="mt-1.5 rounded bg-muted px-2 py-1.5 text-sm font-medium text-slate-800 whitespace-pre-wrap">
+                              {s.recommendation}
+                            </p>
+                            {s.reason && <p className="mt-1 text-xs text-slate-500">原因:{s.reason}</p>}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 </div>
               )}
             </CardContent>

@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
+exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -70,6 +70,128 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], GenerateArticleDto.prototype, "keyword_id", void 0);
+class CompareModelDto {
+}
+exports.CompareModelDto = CompareModelDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], CompareModelDto.prototype, "provider", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], CompareModelDto.prototype, "model", void 0);
+class CompareArticleDto {
+}
+exports.CompareArticleDto = CompareArticleDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], CompareArticleDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], CompareArticleDto.prototype, "outline", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsArray)(),
+    __metadata("design:type", Array)
+], CompareArticleDto.prototype, "context_chunks", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], CompareArticleDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.ValidateNested)({ each: true }),
+    (0, class_transformer_1.Type)(() => CompareModelDto),
+    __metadata("design:type", Array)
+], CompareArticleDto.prototype, "models", void 0);
+class PickArticleDto {
+}
+exports.PickArticleDto = PickArticleDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], PickArticleDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], PickArticleDto.prototype, "outline", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], PickArticleDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], PickArticleDto.prototype, "provider", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], PickArticleDto.prototype, "model", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], PickArticleDto.prototype, "html", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], PickArticleDto.prototype, "seo", void 0);
+class GeoEnhanceDto {
+}
+exports.GeoEnhanceDto = GeoEnhanceDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], GeoEnhanceDto.prototype, "html", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], GeoEnhanceDto.prototype, "url", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], GeoEnhanceDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], GeoEnhanceDto.prototype, "provider", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], GeoEnhanceDto.prototype, "model", void 0);
+class RagIndexDto {
+}
+exports.RagIndexDto = RagIndexDto;
+__decorate([
+    (0, class_validator_1.IsArray)(),
+    (0, class_validator_1.IsString)({ each: true }),
+    (0, class_validator_1.ArrayNotEmpty)(),
+    __metadata("design:type", Array)
+], RagIndexDto.prototype, "urls", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RagIndexDto.prototype, "project_id", void 0);
 class UpdateArticleDto {
 }
 exports.UpdateArticleDto = UpdateArticleDto;
@@ -120,6 +242,21 @@ let ArticlesController = class ArticlesController {
     create(dto) {
         return this.articles.generateArticle(dto);
     }
+    compare(dto) {
+        return this.articles.compare(dto);
+    }
+    pick(dto) {
+        return this.articles.pick(dto);
+    }
+    geoEnhance(dto) {
+        return this.articles.geoEnhance(dto);
+    }
+    ragIndex(dto) {
+        return this.articles.ragIndex(dto);
+    }
+    ragList(projectId) {
+        return this.articles.ragList(projectId ? Number(projectId) : undefined);
+    }
     update(id, dto) {
         return this.articles.update(id, dto);
     }
@@ -168,6 +305,41 @@ __decorate([
     __metadata("design:paramtypes", [GenerateArticleDto]),
     __metadata("design:returntype", void 0)
 ], ArticlesController.prototype, "create", null);
+__decorate([
+    (0, common_1.Post)('compare'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [CompareArticleDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "compare", null);
+__decorate([
+    (0, common_1.Post)('pick'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [PickArticleDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "pick", null);
+__decorate([
+    (0, common_1.Post)('geo-enhance'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [GeoEnhanceDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "geoEnhance", null);
+__decorate([
+    (0, common_1.Post)('rag/index'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RagIndexDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "ragIndex", null);
+__decorate([
+    (0, common_1.Get)('rag/list'),
+    __param(0, (0, common_1.Query)('project_id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "ragList", null);
 __decorate([
     (0, common_1.Patch)(':id'),
     __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
