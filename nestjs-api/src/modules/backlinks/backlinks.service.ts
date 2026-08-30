@@ -106,38 +106,40 @@ export interface CreateBacklinkInput {
       return this.toClient(await this.backlinks.save(row))
     }
 
-    async batch(rows: CreateBacklinkInput[]) {
-      const created: unknown[] = []
-      const failed: Array<{ index: number; error: string }> = []
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i]
-        try {
-          if (!row?.source_url || !row?.target_url) throw new Error('缺少来源或目标 URL')
-          new URL(row.source_url)
-          new URL(row.target_url)
-          created.push(
-            await this.create({
-              source_url: row.source_url,
-              target_url: row.target_url,
-              referring_domain: row.referring_domain || undefined,
-              anchor_text: row.anchor_text || undefined,
-              status: row.status || 'live',
-              notes: row.notes || undefined,
-              project_id: row.project_id,
-            }),
-          )
-        } catch (e) {
-          failed.push({ index: i, error: e instanceof Error ? e.message : String(e) })
+async batch(rows: CreateBacklinkInput[], projectId?: number) {
+        const created: unknown[] = []
+        const failed: Array<{ index: number; error: string }> = []
+        for (let i = 0; i < rows.length; i++) {
+          const row = rows[i]
+          try {
+            if (!row?.source_url || !row?.target_url) throw new Error('缺少来源或目标 URL')
+            new URL(row.source_url)
+            new URL(row.target_url)
+            created.push(
+              await this.create({
+                source_url: row.source_url,
+                target_url: row.target_url,
+                referring_domain: row.referring_domain || undefined,
+                anchor_text: row.anchor_text || undefined,
+                status: row.status || 'live',
+                notes: row.notes || undefined,
+                project_id: row.project_id ?? projectId,
+              }),
+            )
+          } catch (e) {
+            failed.push({ index: i, error: e instanceof Error ? e.message : String(e) })
+          }
         }
+        return { created, failed, total: rows.length }
       }
-      return { created, failed, total: rows.length }
-    }
 
-    async check(ids?: number[]) {
-      const project = await this.projects.findOrCreateDefault()
-      const qb = this.backlinks.createQueryBuilder('b').where('b.project_id = :pid', { pid: project.id })
-      if (ids && ids.length > 0) qb.andWhere('b.id IN (:...ids)', { ids })
-      const rows = await qb.getMany()
+    async check(ids?: number[], projectId?: number) {
+     const project = projectId
+          ? await this.projects.findById(projectId)
+          : await this.projects.findOrCreateDefault()
+        const qb = this.backlinks.createQueryBuilder('b').where('b.project_id = :pid', { pid: project.id })
+        if (ids && ids.length > 0) qb.andWhere('b.id IN (:...ids)', { ids })
+        const rows = await qb.getMany()
       const results: Array<{ id: number; found: boolean; status: string; checkResult: string; error?: string }> = []
       for (const r of rows) {
         const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl)

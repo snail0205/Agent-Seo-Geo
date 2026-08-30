@@ -65,6 +65,11 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
     @ValidateNested({ each: true })
     @Type(() => BatchRowDto)
     rows: BatchRowDto[]
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    project_id?: number
   }
 
   export class CheckBacklinkDto {
@@ -73,6 +78,11 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
     @Type(() => Number)
     @IsInt({ each: true })
     ids?: number[]
+
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt()
+    project_id?: number
   }
 
   export class UpdateBacklinkDto {
@@ -124,12 +134,12 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
 
     @Post('batch')
     batch(@Body() dto: BatchCreateBacklinkDto) {
-      return this.backlinks.batch(dto.rows)
+      return this.backlinks.batch(dto.rows, dto.project_id)
     }
 
     @Post('check')
     check(@Body() dto: CheckBacklinkDto) {
-      return this.backlinks.check(dto.ids)
+      return this.backlinks.check(dto.ids, dto.project_id)
     }
 
     @Patch(':id')

@@ -27,6 +27,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
   import ModelConfigCenter from "@/pages/ModelConfigCenter"
   import ArticleLibrary from "@/pages/ArticleLibrary"
   import Backlinks from "@/pages/Backlinks"
+  import ProjectSelector from "@/components/ProjectSelector"
 
 
     interface NavItem {
@@ -120,6 +121,10 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
                   <span className="font-medium text-slate-400">AGENT</span>
                 </div>
               </div>
+
+              <div className="px-3">
+                  <ProjectSelector />
+                </div>
 
               <NavSection title="Overview" items={OVERVIEW_NAV} />
               <NavSection title="Manage" items={MANAGE_NAV} />

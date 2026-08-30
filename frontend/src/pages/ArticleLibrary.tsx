@@ -348,10 +348,21 @@ import { useCallback, useEffect, useState } from "react"
                         <p className="text-xs text-slate-400">发布时间</p>
                         <p className="font-medium">{fmtDate(selected.publishedAt)}</p>
                       </div>
-                      <div className="col-span-2">
-                        <p className="text-xs text-slate-400">发布链接</p>
-                        <p className="truncate font-medium">{selected.publishedUrl || "—"}</p>
-                      </div>
+                       <div className="col-span-2">
+                          <p className="text-xs text-slate-400">发布链接</p>
+                          {selected.publishedUrl ? (
+                            <a
+                              href={selected.publishedUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="block truncate font-medium text-[#7E67F6] hover:underline"
+                            >
+                              {selected.publishedUrl}
+                            </a>
+                          ) : (
+                            <p className="truncate font-medium">—</p>
+                          )}
+                        </div>
                     </>
                   )}
                 </div>
@@ -368,13 +379,14 @@ import { useCallback, useEffect, useState } from "react"
                 {editing ? (
                   <div className="space-y-3">
                     <label className="block text-sm">
-                      <span className="text-xs text-slate-400 uppercase">HTML 内容</span>
-                      <textarea
-                        value={editHtml}
-                        onChange={(e) => setEditHtml(e.target.value)}
-                        className="mt-1 min-h-[280px] w-full rounded-md border bg-white px-3 py-2 font-mono text-xs"
-                      />
-                    </label>
+                        <span className="text-xs text-slate-500">发布链接（可选，留空则使用站内地址 /blog/文章ID）</span>
+                        <Input
+                          className="mt-1 bg-white"
+                          value={publishUrl}
+                          onChange={(e) => setPublishUrl(e.target.value)}
+                          placeholder="留空自动使用站内地址，或填写你的外部链接"
+                        />
+                      </label>
                     <div className="flex justify-end gap-2">
                       <Button size="sm" variant="outline" onClick={() => setEditing(false)} disabled={busy}>
                         取消

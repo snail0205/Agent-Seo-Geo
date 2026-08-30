@@ -168,3 +168,19 @@ CREATE INDEX IF NOT EXISTS idx_backlinks_project ON backlinks(project_id);
 CREATE INDEX IF NOT EXISTS idx_backlinks_status  ON backlinks(status);
 ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
 ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS check_result    VARCHAR(32);
+
+ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS geo_score INT;
+
+  -- AI 引用监控（GEO 可见性：被 Perplexity / ChatGPT Search 等引用的记录）
+CREATE TABLE IF NOT EXISTS citations (
+      id          BIGSERIAL PRIMARY KEY,
+      project_id  BIGINT REFERENCES projects(id) ON DELETE CASCADE,
+      source      VARCHAR(32) NOT NULL,          -- perplexity | chatgpt | gemini | other
+      query       TEXT NOT NULL,
+      cited_url   VARCHAR(2048),
+      snippet     TEXT,
+      status      VARCHAR(32) DEFAULT 'visible', -- visible | missing
+      found_at    TIMESTAMPTZ DEFAULT now(),
+      created_at  TIMESTAMPTZ DEFAULT now()
+  );
+CREATE INDEX IF NOT EXISTS idx_citations_project ON citations(project_id);

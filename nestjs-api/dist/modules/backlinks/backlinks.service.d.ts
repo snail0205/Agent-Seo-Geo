@@ -62,7 +62,7 @@ export declare class BacklinksService {
         checkResult: string | null;
         createdAt: Date;
     }>;
-    batch(rows: CreateBacklinkInput[]): Promise<{
+    batch(rows: CreateBacklinkInput[], projectId?: number): Promise<{
         created: unknown[];
         failed: {
             index: number;
@@ -70,7 +70,7 @@ export declare class BacklinksService {
         }[];
         total: number;
     }>;
-    check(ids?: number[]): Promise<{
+    check(ids?: number[], projectId?: number): Promise<{
         id: number;
         found: boolean;
         status: string;

@@ -95,7 +95,7 @@ let BacklinksService = class BacklinksService {
         });
         return this.toClient(await this.backlinks.save(row));
     }
-    async batch(rows) {
+    async batch(rows, projectId) {
         const created = [];
         const failed = [];
         for (let i = 0; i < rows.length; i++) {
@@ -112,7 +112,7 @@ let BacklinksService = class BacklinksService {
                     anchor_text: row.anchor_text || undefined,
                     status: row.status || 'live',
                     notes: row.notes || undefined,
-                    project_id: row.project_id,
+                    project_id: row.project_id ?? projectId,
                 }));
             }
             catch (e) {
@@ -121,8 +121,10 @@ let BacklinksService = class BacklinksService {
         }
         return { created, failed, total: rows.length };
     }
-    async check(ids) {
-        const project = await this.projects.findOrCreateDefault();
+    async check(ids, projectId) {
+        const project = projectId
+            ? await this.projects.findById(projectId)
+            : await this.projects.findOrCreateDefault();
         const qb = this.backlinks.createQueryBuilder('b').where('b.project_id = :pid', { pid: project.id });
         if (ids && ids.length > 0)
             qb.andWhere('b.id IN (:...ids)', { ids });

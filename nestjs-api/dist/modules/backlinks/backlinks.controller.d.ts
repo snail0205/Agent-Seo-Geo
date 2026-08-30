@@ -18,9 +18,11 @@ export declare class BatchRowDto {
 }
 export declare class BatchCreateBacklinkDto {
     rows: BatchRowDto[];
+    project_id?: number;
 }
 export declare class CheckBacklinkDto {
     ids?: number[];
+    project_id?: number;
 }
 export declare class UpdateBacklinkDto {
     status?: string;

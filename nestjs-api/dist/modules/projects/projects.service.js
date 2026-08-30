@@ -38,6 +38,25 @@ let ProjectsService = class ProjectsService {
             throw new common_1.NotFoundException('项目不存在');
         return project;
     }
+    async update(id, dto) {
+        const project = await this.projects.findOne({ where: { id } });
+        if (!project)
+            throw new common_1.NotFoundException('项目不存在');
+        if (dto.name !== undefined)
+            project.name = dto.name;
+        if (dto.domain !== undefined)
+            project.domain = dto.domain || null;
+        if (dto.language !== undefined)
+            project.language = dto.language;
+        return this.projects.save(project);
+    }
+    async remove(id) {
+        const project = await this.projects.findOne({ where: { id } });
+        if (!project)
+            throw new common_1.NotFoundException('项目不存在');
+        await this.projects.remove(project);
+        return { id };
+    }
     async findOrCreateDefault(name = '默认项目') {
         const existing = await this.projects.findOne({ where: { name } });
         if (existing)

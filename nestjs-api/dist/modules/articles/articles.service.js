@@ -101,9 +101,11 @@ let ArticlesService = class ArticlesService {
     async publish(id, url) {
         const article = await this.findOne(id);
         this.assertTransition(article, '发布', 'published');
+        const base = (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
+        const publishedUrl = url?.trim() || `${base}/blog/${id}`;
         await this.articles.update(id, {
             status: 'published',
-            publishedUrl: url?.trim() || null,
+            publishedUrl,
             publishedAt: new Date(),
         });
         return this.findOne(id);

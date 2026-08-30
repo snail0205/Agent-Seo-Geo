@@ -105,15 +105,17 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       }
 
       async publish(id: number, url?: string) {
-        const article = await this.findOne(id)
-        this.assertTransition(article, '发布', 'published')
-        await this.articles.update(id, {
-          status: 'published',
-          publishedUrl: url?.trim() || null,
-          publishedAt: new Date(),
-        })
-        return this.findOne(id)
-      }
+          const article = await this.findOne(id)
+          this.assertTransition(article, '发布', 'published')
+          const base = (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
+          const publishedUrl = url?.trim() || `${base}/blog/${id}`
+          await this.articles.update(id, {
+            status: 'published',
+            publishedUrl,
+            publishedAt: new Date(),
+          })
+          return this.findOne(id)
+        }
 
       async generateOutline(dto: {
         keyword: string
@@ -602,7 +604,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             }
           }
 
-          async ragList(projectId?: number) {
+        async ragList(projectId?: number) {
             const project = projectId
               ? await this.projects.findById(projectId)
               : await this.projects.findOrCreateDefault()

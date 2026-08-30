@@ -98,6 +98,12 @@ __decorate([
     (0, class_transformer_1.Type)(() => BatchRowDto),
     __metadata("design:type", Array)
 ], BatchCreateBacklinkDto.prototype, "rows", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], BatchCreateBacklinkDto.prototype, "project_id", void 0);
 class CheckBacklinkDto {
 }
 exports.CheckBacklinkDto = CheckBacklinkDto;
@@ -108,6 +114,12 @@ __decorate([
     (0, class_validator_1.IsInt)({ each: true }),
     __metadata("design:type", Array)
 ], CheckBacklinkDto.prototype, "ids", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], CheckBacklinkDto.prototype, "project_id", void 0);
 class UpdateBacklinkDto {
 }
 exports.UpdateBacklinkDto = UpdateBacklinkDto;
@@ -145,10 +157,10 @@ let BacklinksController = class BacklinksController {
         return this.backlinks.create(dto);
     }
     batch(dto) {
-        return this.backlinks.batch(dto.rows);
+        return this.backlinks.batch(dto.rows, dto.project_id);
     }
     check(dto) {
-        return this.backlinks.check(dto.ids);
+        return this.backlinks.check(dto.ids, dto.project_id);
     }
     update(id, dto) {
         return this.backlinks.update(id, dto);
