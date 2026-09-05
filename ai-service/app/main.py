@@ -67,6 +67,15 @@ class ArticleRequest(BaseModel):
       context_chunks: list[dict] = Field(default_factory=list)
       provider: str | None = None
       model: str | None = None
+      staged: bool = False   # PRD 7.2: 分阶段逐段生成
+
+class StageRegenRequest(BaseModel):
+      keyword: str = Field(min_length=1)
+      outline: dict
+      stage_key: str = Field(min_length=1)
+      context_chunks: list[dict] = Field(default_factory=list)
+      provider: str | None = None
+      model: str | None = None
 
 
 class AuditRequest(BaseModel):
@@ -263,10 +272,35 @@ def generate_outline(body: OutlineRequest, request: Request):
 
 @app.post("/generate/article", dependencies=[Depends(require_internal_token)])
 def generate_article(body: ArticleRequest, request: Request):
+      if body.staged:
+            return resp_ok(request, _run(
+                lambda: content_service.generate_article_staged(
+                    keyword=body.keyword,
+                    outline=body.outline,
+                    context_chunks=body.context_chunks,
+                    provider=body.provider,
+                    model=body.model,
+                ),
+            ))
       return resp_ok(request, _run(
           lambda: content_service.generate_article(
               keyword=body.keyword,
               outline=body.outline,
+              context_chunks=body.context_chunks,
+              provider=body.provider,
+              model=body.model,
+          ),
+      ))
+
+
+@app.post("/generate/stage-regen", dependencies=[Depends(require_internal_token)])
+def stage_regen(body: StageRegenRequest, request: Request):
+      """单段重新生成(PRD 8.1):按 stage_key 重建 plan,只重写该段正文。"""
+      return resp_ok(request, _run(
+          lambda: content_service.generate_stage(
+              keyword=body.keyword,
+              outline=body.outline,
+              stage_key=body.stage_key,
               context_chunks=body.context_chunks,
               provider=body.provider,
               model=body.model,

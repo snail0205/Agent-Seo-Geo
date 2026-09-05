@@ -37,11 +37,30 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
     async generateArticle(
       keyword: string,
       outline: Record<string, unknown>,
-      contextChunks: RagChunk[] = [], 
+      contextChunks: RagChunk[] = [],
       provider?: string,
       model?: string,
+      staged = false,
     ): Promise<AiResponse> {
-      return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model })
+      return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model, staged })
+    }
+
+    async regenerateStage(dto: {
+      keyword: string
+      outline: Record<string, unknown>
+      stageKey: string
+      contextChunks?: RagChunk[]
+      provider?: string
+      model?: string
+    }): Promise<AiResponse> {
+      return this.post('/generate/stage-regen', {
+        keyword: dto.keyword,
+        outline: dto.outline,
+        stage_key: dto.stageKey,
+        context_chunks: dto.contextChunks ?? [],
+        provider: dto.provider,
+        model: dto.model,
+      })
     }
 
     async searchRag(projectId: number, query: string, topK = 6): Promise<AiResponse> {

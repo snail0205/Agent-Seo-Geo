@@ -1,7 +1,7 @@
 import json
 import logging
 from . import model_router
-from .errors import ApiError
+from .errors import ApiError, ModelNotFoundError, ModelUnavailableError
 import re
 from datetime import date
 from bs4 import BeautifulSoup
@@ -124,6 +124,206 @@ def generate_article(*, keyword: str, outline: dict, context_chunks: list[dict],
         "provider": result.provider,
         "latency_ms": result.latency_ms,
     }
+# ---------- 分阶段写作(PRD 7.2 P0 / 8.1):逐段独立生成 + 语义重试 + 失败降级 ----------
+_STAGED_SYSTEM = "你是资深 SEO 内容作者,按用户给定小节撰写结构清晰、GEO 友好的 HTML 正文片段,不要多余开场白。"
+_FAQ_HEADING_RE = re.compile(r"faq|frequently\s*asked|常见问题", re.I)
+
+
+def _build_stage_plan(outline: dict) -> list[dict]:
+    """把扁平 outline.sections 拆成分阶段 plan。纯函数,生成与单段重试共用保证 stage_key 稳定。
+    每个 h2 为一个 section 段;h2 前无归属的孤儿 h3 提升为独立 section;
+    outline 无 FAQ 类小节时末尾追加 faq 段;intro 始终在最前。
+    """
+    items = outline.get("sections") or []
+    groups: list[dict] = []
+    cur: dict | None = None
+    for it in items:
+        typ = it.get("type")
+        text = (it.get("text") or "").strip()
+        if not text:
+            continue
+        if typ == "h2":
+            if cur is not None:
+                groups.append(cur)
+            cur = {"heading": text, "suggestions": it.get("suggestions"), "children": []}
+        elif typ == "h3":
+            if cur is not None:
+                cur["children"].append({"text": text, "suggestions": it.get("suggestions")})
+            else:
+                groups.append({"heading": text, "suggestions": it.get("suggestions"), "children": []})
+        else:
+            if cur is not None:
+                groups.append(cur)
+                cur = None
+            groups.append({"heading": text, "suggestions": it.get("suggestions"), "children": []})
+    if cur is not None:
+        groups.append(cur)
+
+    plan: list[dict] = []
+    for i, g in enumerate(groups):
+        plan.append({"key": f"section-{i}", "kind": "section", **g})
+    if not any(_FAQ_HEADING_RE.search(s["heading"] or "") for s in plan):
+        plan.append({
+            "key": "faq", "kind": "faq", "heading": "常见问题 FAQ",
+            "suggestions": "针对目标关键词给出 2-4 个用户最常问的问题并直接作答",
+            "children": [],
+        })
+    plan.insert(0, {"key": "intro", "kind": "intro", "heading": "", "suggestions": "", "children": []})
+    return plan
+
+
+def _clean_fragment(html: str, *, heading: str | None = None, intro: bool = False) -> str:
+    """规范化单段模型输出:剥代码围栏 / 移除 h1 / 多余的 h2 降为 h3 / h4-h6 降为 h3。
+    intro 模式只保留紧跟 h1 的单个 <p>(供 audit answer-block 判定);section 模式保证以
+    确定性 <h2>{heading}</h2> 开头,使 fragment 可整段替换。
+    """
+    raw = re.sub(r"^```[a-zA-Z]*\s*", "", (html or "").strip())
+    raw = re.sub(r"```\s*$", "", raw).strip()
+    soup = BeautifulSoup(raw, "html.parser")
+    container = soup.body if soup.body is not None else soup
+
+    for t in soup.find_all("h1"):
+        t.unwrap()
+    for t in soup.find_all(["h4", "h5", "h6"]):
+        t.name = "h3"
+    h2s = soup.find_all("h2")
+    for t in h2s[1:]:
+        t.name = "h3"
+
+    if intro:
+        for t in soup.find_all(["h2", "h3"]):
+            t.unwrap()
+        first_p = soup.find("p")
+        if first_p is not None:
+            return str(first_p)
+        text = container.get_text(" ", strip=True)
+        if text:
+            p = soup.new_tag("p")
+            p.string = text[:400]
+            return str(p)
+        return "<p></p>"
+
+    if heading:
+        first_h2 = soup.find("h2")
+        if first_h2 is None:
+            first_h2 = soup.new_tag("h2")
+            first_h2.string = heading
+            container.insert(0, first_h2)
+        else:
+            if first_h2.get_text(" ", strip=True) != heading:
+                first_h2.clear()
+                first_h2.string = heading
+            container.insert(0, first_h2.extract())
+    return "".join(str(c) for c in container.contents).strip()
+
+
+def _frag_ok(frag_html: str, *, intro: bool = False) -> bool:
+    if not frag_html:
+        return False
+    text = BeautifulSoup(frag_html, "html.parser").get_text(" ", strip=True)
+    return len(text) >= (4 if intro else 40)
+
+
+def _stage_prompt(stage: dict, keyword: str, context_chunks: list[dict]) -> str:
+    rag = _rag_context(context_chunks)
+    kind = stage["kind"]
+    if kind == "intro":
+        return (
+            f"关键词: {keyword}\n参考资料: {rag}\n"
+            "请写文章开头的直接答案块:用 1-3 句话直接回答用户围绕该关键词最想知道的问题(中文不超过 60 字)。\n"
+            "只输出一个 <p> 段落,不要任何标题、不要列表、不要 markdown。"
+        )
+    heading = stage["heading"]
+    sug = stage.get("suggestions") or ""
+    children = stage.get("children") or []
+    child_lines = "\n".join(
+        f"- <h3>{c['text']}</h3>: {c.get('suggestions') or ''}" for c in children
+    ) or "(无子小节)"
+    is_faq = kind == "faq"
+    what = "常见问题 FAQ" if is_faq else "一个文章小节"
+    extra = (
+        "给 2-4 个问答,每个用 <details><summary>问题</summary><p>答案</p></details>,直接命中问答型查询。"
+        if is_faq
+        else "内容要 GEO 友好:可包含要点列表 <ul>/<li>,需要时用 <table> 对比;正文自然融入关键词与上述子小节要点。"
+    )
+    return (
+        f"关键词: {keyword}\n{what}标题: {heading}\n写作要点: {sug or '(无)'}\n子小节:\n{child_lines}\n参考资料: {rag}\n"
+        f"请撰写该{what}的正文 HTML,必须以 <h2>{heading}</h2> 开头,子小节用 <h3> 标题分隔对应段落。\n"
+        f"{extra}\n只输出该小节的 HTML 正文,不要 <h1>、不要 <html>/<head>/<body> 外壳、不要 markdown 代码块。"
+    )
+
+
+def generate_stage(*, keyword: str, outline: dict, stage_key: str, context_chunks: list[dict],
+                   provider: str | None = None, model: str | None = None) -> dict:
+    """生成/重试单个阶段。infra 错误由 model_router 已内部重试+回退,这里直接降级不再叠重试;
+    仅对「内容过短/为空」做一次语义重试(temperature 降低)。"""
+    stage = next((s for s in _build_stage_plan(outline) if s["key"] == stage_key), None)
+    if stage is None:
+        raise ApiError(f"未知分阶段 key: {stage_key}", status_code=400, code="bad_stage_key")
+    intro = stage["kind"] == "intro"
+    heading = stage["heading"] if not intro else ""
+    prompt = _stage_prompt(stage, keyword, context_chunks)
+    attempts = 2
+    for attempt in range(attempts):
+        try:
+            res = model_router.chat(
+                [
+                    {"role": "system", "content": _STAGED_SYSTEM},
+                    {"role": "user", "content": prompt},
+                ],
+                provider=provider,
+                model=model,
+                temperature=0.3 if attempt else 0.6,
+                max_tokens=1600,
+            )
+        except (ModelNotFoundError, ModelUnavailableError) as e:
+            return {"html": "", "status": "degraded", "error": str(e), "retries": attempt,
+                    "model": model, "provider": provider, "latency_ms": 0}
+        frag = _clean_fragment(res.content, heading=heading or None, intro=intro)
+        if _frag_ok(frag, intro=intro):
+            return {"html": frag, "status": "ok", "error": None, "retries": attempt,
+                    "model": res.model, "provider": res.provider, "latency_ms": res.latency_ms}
+        logger.warning("分阶段 '%s' 第 %s 次内容过短,降低温度重试", stage_key, attempt + 1)
+    return {"html": "", "status": "degraded", "error": "多次未返回有效正文", "retries": attempts,
+            "model": model, "provider": provider, "latency_ms": 0}
+
+
+def generate_article_staged(*, keyword: str, outline: dict, context_chunks: list[dict],
+                            provider: str | None = None, model: str | None = None) -> dict:
+    """按 plan 逐段生成并拼装全文。失败段降级(跳过并记入 degraded),全文不因单段失败丢弃。
+    返回 html 及各 fragment(含 html)供前端整段替换重拼。"""
+    plan = _build_stage_plan(outline)
+    title = (outline.get("title") or keyword or "").strip()
+    fragments: list[dict] = []
+    degraded: list[str] = []
+    last_ok = None
+    for st in plan:
+        r = generate_stage(keyword=keyword, outline=outline, stage_key=st["key"],
+                           context_chunks=context_chunks, provider=provider, model=model)
+        fragments.append({
+            "key": st["key"], "kind": st["kind"], "heading": st.get("heading", ""),
+            "status": r["status"], "retries": r["retries"], "html": r["html"],
+            "provider": r["provider"], "model": r["model"], "latency_ms": r["latency_ms"],
+        })
+        if r["status"] == "ok":
+            last_ok = r
+        else:
+            degraded.append(st["key"])
+    ok_frags = [f for f in fragments if f["html"]]
+    if not ok_frags:
+        raise ApiError("全部正文分阶段生成失败", status_code=502, code="staged_generation_failed")
+    body = "\n".join(f["html"] for f in fragments if f["html"])
+    html = (f"<h1>{title}</h1>\n" + body) if title else body
+    return {
+        "html": html,
+        "fragments": fragments,
+        "degraded": degraded,
+        "model": last_ok["model"] if last_ok else (model or None),
+        "provider": last_ok["provider"] if last_ok else provider,
+        "latency_ms": sum(f["latency_ms"] for f in fragments),
+    }
+
+
 _GEO_ENHANCE_SYSTEM = (
     "你是资深 GEO / SEO 编辑,根据文章正文与目标关键词,"
     "输出可直接回答用户问题的摘要或FAQ. 必须只输出一个JSON对象,不要解释文字"

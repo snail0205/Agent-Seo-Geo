@@ -14,6 +14,19 @@ export declare class GenerateArticleDto {
     }>;
     project_id?: number;
     keyword_id?: number;
+    staged?: boolean;
+}
+export declare class RegenerateStageDto {
+    keyword: string;
+    outline: Record<string, unknown>;
+    stage_key: string;
+    context_chunks?: Array<{
+        source_url: string;
+        chunk: string;
+    }>;
+    provider?: string;
+    model?: string;
+    project_id?: number;
 }
 export declare class CompareModelDto {
     provider: string;
@@ -98,6 +111,8 @@ export declare class ArticlesController {
             issues: import("../audits/audits.service").AuditIssue[];
             suggestions: string[];
         };
+        fragments: any;
+        degraded: any;
     }>;
     compare(dto: CompareArticleDto): Promise<{
         taskId: number;
@@ -140,6 +155,16 @@ export declare class ArticlesController {
             issues: any[];
             suggestions: string[];
         };
+    }>;
+    regenerateStage(dto: RegenerateStageDto): Promise<{
+        taskId: number;
+        html: string;
+        status: string;
+        retries: number;
+        error: string | null;
+        model: any;
+        provider: any;
+        latencyMs: number;
     }>;
     geoEnhance(dto: GeoEnhanceDto): Promise<{
         taskId: number;

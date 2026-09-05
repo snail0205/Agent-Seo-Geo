@@ -58,6 +58,7 @@ export declare class ArticlesService {
         context_chunks?: RagChunk[];
         project_id?: number;
         keyword_id?: number;
+        staged?: boolean;
     }): Promise<{
         taskId: number;
         pendingReview: boolean;
@@ -74,6 +75,26 @@ export declare class ArticlesService {
             issues: AuditIssue[];
             suggestions: string[];
         };
+        fragments: any;
+        degraded: any;
+    }>;
+    regenerateStage(dto: {
+        keyword: string;
+        outline: OutlineDraft;
+        stage_key: string;
+        context_chunks?: RagChunk[];
+        provider?: string;
+        model?: string;
+        project_id?: number;
+    }): Promise<{
+        taskId: number;
+        html: string;
+        status: string;
+        retries: number;
+        error: string | null;
+        model: any;
+        provider: any;
+        latencyMs: number;
     }>;
     compare(dto: {
         keyword: string;

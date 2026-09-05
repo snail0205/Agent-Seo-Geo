@@ -22,8 +22,18 @@ let AiClientService = class AiClientService {
     async generateOutline(keyword, intent, contextChunks = []) {
         return this.post('/generate/outline', { keyword, intent, context_chunks: contextChunks });
     }
-    async generateArticle(keyword, outline, contextChunks = [], provider, model) {
-        return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model });
+    async generateArticle(keyword, outline, contextChunks = [], provider, model, staged = false) {
+        return this.post('/generate/article', { keyword, outline, context_chunks: contextChunks, provider, model, staged });
+    }
+    async regenerateStage(dto) {
+        return this.post('/generate/stage-regen', {
+            keyword: dto.keyword,
+            outline: dto.outline,
+            stage_key: dto.stageKey,
+            context_chunks: dto.contextChunks ?? [],
+            provider: dto.provider,
+            model: dto.model,
+        });
     }
     async searchRag(projectId, query, topK = 6) {
         return this.post('/rag/search', { project_id: projectId, query, top_k: topK });

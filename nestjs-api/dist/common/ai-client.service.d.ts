@@ -21,7 +21,15 @@ export declare class AiClientService {
         intent?: string;
     }[]): Promise<AiResponse>;
     generateOutline(keyword: string, intent?: string, contextChunks?: RagChunk[]): Promise<AiResponse>;
-    generateArticle(keyword: string, outline: Record<string, unknown>, contextChunks?: RagChunk[], provider?: string, model?: string): Promise<AiResponse>;
+    generateArticle(keyword: string, outline: Record<string, unknown>, contextChunks?: RagChunk[], provider?: string, model?: string, staged?: boolean): Promise<AiResponse>;
+    regenerateStage(dto: {
+        keyword: string;
+        outline: Record<string, unknown>;
+        stageKey: string;
+        contextChunks?: RagChunk[];
+        provider?: string;
+        model?: string;
+    }): Promise<AiResponse>;
     searchRag(projectId: number, query: string, topK?: number): Promise<AiResponse>;
     indexRag(projectId: number, urls: string[]): Promise<AiResponse>;
     listRag(projectId: number): Promise<AiResponse>;

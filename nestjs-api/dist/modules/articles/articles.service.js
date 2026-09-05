@@ -185,7 +185,7 @@ let ArticlesService = class ArticlesService {
         }));
         try {
             const start = Date.now();
-            const res = await this.ai.generateArticle(dto.keyword, dto.outline, dto.context_chunks ?? []);
+            const res = await this.ai.generateArticle(dto.keyword, dto.outline, dto.context_chunks ?? [], undefined, undefined, dto.staged);
             const title = dto.outline.title || dto.keyword;
             const row = await this.articles.save(this.articles.create({
                 project,
@@ -214,6 +214,8 @@ let ArticlesService = class ArticlesService {
             }
             await this.articles.update(row.id, { seoScore: selfCheck.score });
             const pendingReview = selfCheck.score != null && selfCheck.score < 80;
+            const fragments = Array.isArray(res.data.fragments) ? res.data.fragments : null;
+            const degraded = Array.isArray(res.data.degraded) ? res.data.degraded : [];
             await this.tasks.update(task.id, {
                 status: pendingReview ? 'pending_review' : 'completed',
                 stage: pendingReview ? 'seo_check' : 'done',
@@ -223,6 +225,9 @@ let ArticlesService = class ArticlesService {
                     html_chars: res.data.html?.length ?? 0,
                     seo_score: selfCheck.score,
                     seo_issue_count: selfCheck.issues.length,
+                    staged: !!dto.staged,
+                    stage_count: fragments?.length ?? 0,
+                    degraded_stages: degraded,
                 },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
@@ -247,6 +252,68 @@ let ArticlesService = class ArticlesService {
                     issues: selfCheck.issues,
                     suggestions: selfCheck.suggestions,
                 },
+                fragments,
+                degraded,
+            };
+        }
+        catch (e) {
+            await this.tasks.update(task.id, {
+                status: 'failed',
+                stage: null,
+                errorMessage: e instanceof Error ? e.message : String(e),
+                finishedAt: new Date(),
+            });
+            throw e;
+        }
+    }
+    async regenerateStage(dto) {
+        const project = dto.project_id
+            ? await this.projects.findById(dto.project_id)
+            : await this.projects.findOrCreateDefault();
+        const task = await this.tasks.save(this.tasks.create({
+            taskType: 'article_stage_regen',
+            status: 'running',
+            stage: 'llm_call',
+            inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, project_id: project.id },
+            startedAt: new Date(),
+        }));
+        try {
+            const start = Date.now();
+            const res = await this.ai.regenerateStage({
+                keyword: dto.keyword,
+                outline: dto.outline,
+                stageKey: dto.stage_key,
+                contextChunks: dto.context_chunks ?? [],
+                provider: dto.provider,
+                model: dto.model,
+            });
+            const data = (res.data ?? {});
+            const ok = data.status === 'ok';
+            await this.tasks.update(task.id, {
+                status: 'completed',
+                stage: 'done',
+                outputJson: {
+                    stage_key: dto.stage_key,
+                    ok,
+                    retries: data.retries ?? 0,
+                    html_chars: data.html?.length ?? 0,
+                },
+                durationMs: Date.now() - start,
+                traceId: res.trace_id ?? null,
+                fallbackCount: res.data?.fallback_count ?? 0,
+                modelProvider: data.html ? res.data.provider ?? null : null,
+                modelName: data.html ? res.data.model ?? null : null,
+                finishedAt: new Date(),
+            });
+            return {
+                taskId: task.id,
+                html: data.html ?? '',
+                status: data.status ?? 'degraded',
+                retries: data.retries ?? 0,
+                error: ok ? null : (data.error ?? '重新生成失败'),
+                model: res.data.model ?? null,
+                provider: res.data.provider ?? null,
+                latencyMs: res.duration_ms ?? Date.now() - start,
             };
         }
         catch (e) {

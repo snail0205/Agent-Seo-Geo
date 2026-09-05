@@ -43,6 +43,40 @@ import { ArticlesService } from './articles.service'
       @Type(() => Number)
       @IsInt()
       keyword_id?: number
+
+      @IsOptional()
+      @Type(() => Boolean)
+      staged?: boolean
+    }
+
+    export class RegenerateStageDto {
+      @IsString()
+      @IsNotEmpty()
+      keyword: string
+
+      @IsObject()
+      outline: Record<string, unknown>
+
+      @IsString()
+      @IsNotEmpty()
+      stage_key: string
+
+      @IsOptional()
+      @IsArray()
+      context_chunks?: Array<{ source_url: string; chunk: string }>
+
+      @IsOptional()
+      @IsString()
+      provider?: string
+
+      @IsOptional()
+      @IsString()
+      model?: string
+
+      @IsOptional()
+      @Type(() => Number)
+      @IsInt()
+      project_id?: number
     }
     export class CompareModelDto {
         @IsString()
@@ -203,6 +237,11 @@ import { ArticlesService } from './articles.service'
       @Post('pick')
       pick(@Body() dto: PickArticleDto) {
         return this.articles.pick(dto)
+      }
+
+      @Post('regenerate-stage')
+      regenerateStage(@Body() dto: RegenerateStageDto) {
+        return this.articles.regenerateStage(dto)
       }
 
       @Post('geo-enhance')

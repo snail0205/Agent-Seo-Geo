@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
+exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -70,6 +70,49 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], GenerateArticleDto.prototype, "keyword_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    __metadata("design:type", Boolean)
+], GenerateArticleDto.prototype, "staged", void 0);
+class RegenerateStageDto {
+}
+exports.RegenerateStageDto = RegenerateStageDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], RegenerateStageDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsObject)(),
+    __metadata("design:type", Object)
+], RegenerateStageDto.prototype, "outline", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], RegenerateStageDto.prototype, "stage_key", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsArray)(),
+    __metadata("design:type", Array)
+], RegenerateStageDto.prototype, "context_chunks", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RegenerateStageDto.prototype, "provider", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RegenerateStageDto.prototype, "model", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RegenerateStageDto.prototype, "project_id", void 0);
 class CompareModelDto {
 }
 exports.CompareModelDto = CompareModelDto;
@@ -248,6 +291,9 @@ let ArticlesController = class ArticlesController {
     pick(dto) {
         return this.articles.pick(dto);
     }
+    regenerateStage(dto) {
+        return this.articles.regenerateStage(dto);
+    }
     geoEnhance(dto) {
         return this.articles.geoEnhance(dto);
     }
@@ -319,6 +365,13 @@ __decorate([
     __metadata("design:paramtypes", [PickArticleDto]),
     __metadata("design:returntype", void 0)
 ], ArticlesController.prototype, "pick", null);
+__decorate([
+    (0, common_1.Post)('regenerate-stage'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RegenerateStageDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "regenerateStage", null);
 __decorate([
     (0, common_1.Post)('geo-enhance'),
     __param(0, (0, common_1.Body)()),

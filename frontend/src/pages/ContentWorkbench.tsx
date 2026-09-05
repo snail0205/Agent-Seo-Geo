@@ -3,7 +3,7 @@
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-  import { ArrowDown, ArrowRight, ArrowUp, Check, Loader2, Plus, Scale, ShieldCheck, Sparkles, Trash2, Wand2, X } from "lucide-react"
+  import { ArrowDown, ArrowRight, ArrowUp, Check, Loader2, Plus, RefreshCw, Scale, ShieldCheck, Sparkles, Trash2, Wand2, X } from "lucide-react"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
   import { useProject } from "@/lib/project"
@@ -30,9 +30,23 @@
     latencyMs: number
   }
 
+  interface StageFragment {
+    key: string
+    kind: string
+    heading: string
+    status: "ok" | "degraded"
+    retries: number
+    html: string
+    provider?: string | null
+    model?: string | null
+    latency_ms?: number
+  }
+
   interface ArticleResult {
     taskId: number
     pendingReview: boolean
+    fragments?: StageFragment[] | null
+    degraded?: string[]
     article: {
       id: number
       title: string
@@ -211,6 +225,21 @@
     return "text-red-600"
   }
 
+  const STAGE_LABELS: Record<string, string> = {
+    intro: "引言 / 直接答案",
+    section: "正文小节",
+    faq: "常见问题 FAQ",
+  }
+
+  // 与后端 generate_article_staged 拼装规则保持一致,便于单段重生成后整篇重建
+  function rebuildArticleHtml(title: string, frags: StageFragment[]): string {
+    const body = frags
+      .map((f) => f.html)
+      .filter(Boolean)
+      .join("\n")
+    return title ? `<h1>${title}</h1>\n${body}` : body
+  }
+
   export default function ContentWorkbench() {
     const [searchParams] = useSearchParams()
     const [keyword, setKeyword] = useState(() => searchParams.get("keyword") ?? "")
@@ -246,6 +275,9 @@
     const [ragSources, setRagSources] = useState<RagSource[]>([])
     const [ragIndexing, setRagIndexing] = useState(false)
     const [ragMessage, setRagMessage] = useState<string | null>(null)
+    const [fragments, setFragments] = useState<StageFragment[] | null>(null)
+    const [regenKey, setRegenKey] = useState<string | null>(null)
+    const [fragNotice, setFragNotice] = useState<string | null>(null)
 
     // 从关键词研究页跳转过来时，按 URL 参数预填关键词与意图
     useEffect(() => {
@@ -312,6 +344,8 @@
       setAudit(null)
       setCompareResult(null)
       setGeoResult(null)
+      setFragments(null)
+      setFragNotice(null)
       setPreviewIndex(null)
       setError(null)
       try {
@@ -341,6 +375,8 @@
       setArticleLoading(true)
       setAudit(null)
       setGeoResult(null)
+      setFragments(null)
+      setFragNotice(null)
       setError(null)
       try {
         const data = await api<ArticleResult>("/api/articles", {
@@ -350,10 +386,12 @@
             outline: editableOutline,
             context_chunks: [],
             project_id: currentProjectId ?? outlineSource?.projectId,
+            staged: true,
           }),
         })
         setArticle(data.article)
         setAudit(data.seo)
+        setFragments(data.fragments && data.fragments.length > 0 ? data.fragments : null)
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
@@ -367,6 +405,53 @@
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
     }
+
+    async function handleRegenerateStage(keyToRun: string) {
+      if (!article || !editableOutline || !fragments || regenKey) return
+      const f = fragments.find((x) => x.key === keyToRun)
+      if (!f) return
+      setRegenKey(keyToRun)
+      setFragNotice(null)
+      const label = f.heading || STAGE_LABELS[f.kind] || f.key
+      try {
+        const data = await api<{
+          html: string
+          status: string
+          retries: number
+          error?: string | null
+          model?: string | null
+          provider?: string | null
+        }>("/api/articles/regenerate-stage", {
+          method: "POST",
+          body: JSON.stringify({
+            keyword: keyword.trim(),
+            outline: editableOutline,
+            stage_key: keyToRun,
+            project_id: currentProjectId ?? outlineSource?.projectId,
+          }),
+        })
+        if (data.status !== "ok" || !data.html) {
+          setFragNotice(`「${label}」重新生成失败:${data.error ?? "请重试"}(已保留原段落)`)
+          return
+        }
+        const next = fragments.map((x) =>
+          x.key === keyToRun ? { ...x, html: data.html, status: "ok" as const, retries: data.retries ?? 0 } : x,
+        )
+        setFragments(next)
+        const rebuilt = rebuildArticleHtml(editableOutline.title ?? "", next)
+        const updated = { ...article, html: rebuilt, model: data.model ?? article.model, provider: data.provider ?? article.provider }
+        setArticle(updated)
+        if (article.id) {
+          await api(`/api/articles/${article.id}`, { method: "PATCH", body: JSON.stringify({ content_html: rebuilt }) })
+        }
+        setFragNotice(`已重新生成「${label}」并同步草稿正文`)
+      } catch (e) {
+        setFragNotice(e instanceof Error ? e.message : String(e))
+      } finally {
+        setRegenKey(null)
+      }
+    }
+
     async function handleCompare() {
         if (!editableOutline || comparing) return
         const a = parseModel(modelA)
@@ -415,6 +500,8 @@
           setArticle({ ...data.article, latencyMs: c.latencyMs })
           setGeoResult(null)
           setAudit(data.seo)
+          setFragments(null)
+          setFragNotice(null)
         } catch (e) {
           setError(e instanceof Error ? e.message : String(e))
         } finally {
@@ -499,6 +586,8 @@
             setAudit(data.seo)
             setGeoResult(null)
             setShowEnhancedPreview(false)
+            setFragments(null)
+            setFragNotice(null)
           } catch (e) {
             setError(e instanceof Error ? e.message : String(e))
           } finally {
@@ -940,6 +1029,65 @@
                   className="w-full min-h-[420px] bg-white rounded"
                 />
               </div>
+
+              {fragments && fragments.length > 0 && !geoResult && (
+                <div className="rounded-md border p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <p className="flex items-center gap-1 text-sm font-medium text-slate-900">
+                      <RefreshCw className="size-4 text-[#7E67F6]" /> 分阶段写作明细
+                    </p>
+                    <span className="text-xs text-slate-400">每段独立生成,失败不影响整篇,可单独重新生成</span>
+                  </div>
+
+                  {fragNotice && (
+                    <p
+                      className={cn(
+                        "rounded-md px-3 py-2 text-xs ring-1",
+                        fragNotice.includes("失败") || fragNotice.includes("Error") || fragNotice.includes("错误")
+                          ? "bg-amber-50 text-amber-800 ring-amber-200/70"
+                          : "bg-green-50 text-green-700 ring-green-200/70",
+                      )}
+                    >
+                      {fragNotice}
+                    </p>
+                  )}
+
+                  <ul className="space-y-1.5">
+                    {fragments.map((f) => {
+                      const label = f.heading || STAGE_LABELS[f.kind] || f.key
+                      return (
+                        <li key={f.key} className="flex items-center gap-2 rounded-md border px-3 py-2 text-sm">
+                          <span className="flex-1 min-w-0 truncate" title={label}>
+                            {label}
+                          </span>
+                          {f.status === "degraded" && (
+                            <span className="rounded-md bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-600">生成失败</span>
+                          )}
+                          {f.retries > 0 && (
+                            <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+                              重试×{f.retries}
+                            </span>
+                          )}
+                          <span className="text-xs text-slate-400">{f.latency_ms ?? 0}ms</span>
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            onClick={() => handleRegenerateStage(f.key)}
+                            disabled={regenKey !== null}
+                          >
+                            {regenKey === f.key ? (
+                              <Loader2 className="mr-1 size-3 animate-spin" />
+                            ) : (
+                              <RefreshCw className="mr-1 size-3" />
+                            )}
+                            {regenKey === f.key ? "生成中…" : "重新生成"}
+                          </Button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                </div>
+              )}
               {geoResult && (
                   <div className="rounded-md border border-[#7E67F6]/30 p-4 space-y-3">
                     <div className="flex items-center justify-between gap-2">
