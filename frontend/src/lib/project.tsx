@@ -48,9 +48,15 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
       refresh()
     }, [refresh])
 
-    // 本地存储的 id 已不存在时清掉
+    // 本地存储的 id 已不存在时清掉;projects 为空说明列表尚未加载(或确无项目),
+    // 此时不能判定 id 失效,否则首次渲染(F5)会把合法 id 误清。
     useEffect(() => {
-      if (!loading && currentProjectId != null && !projects.some((p) => p.id === currentProjectId)) {
+      if (
+        projects.length > 0 &&
+        !loading &&
+        currentProjectId != null &&
+        !projects.some((p) => p.id === currentProjectId)
+      ) {
         setCurrentProjectIdState(null)
         localStorage.removeItem(STORAGE_KEY)
       }

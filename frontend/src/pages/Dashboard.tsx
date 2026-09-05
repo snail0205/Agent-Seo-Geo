@@ -27,6 +27,7 @@ import {
   import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
+  import { useProject } from "@/lib/project"
 
   interface TaskItem {
     id: number
@@ -182,6 +183,8 @@ import {
     const [loading, setLoading] = useState(true)
     const [error, setError] = useState<string | null>(null)
 
+    const { currentProjectId } = useProject()
+
     const [tasks, setTasks] = useState<TaskItem[]>([])
     const [keywords, setKeywords] = useState<KeywordItem[]>([])
     const [articles, setArticles] = useState<ArticleItem[]>([])
@@ -192,11 +195,12 @@ import {
       setLoading(true)
       setError(null)
       try {
+        const q = currentProjectId ? `?project_id=${currentProjectId}` : ""
         const [t, k, a, au, c] = await Promise.all([
           api<TaskItem[]>("/api/tasks"),
-          api<KeywordItem[]>("/api/keywords"),
-          api<ArticleItem[]>("/api/articles"),
-          api<AuditItem[]>("/api/audits"),
+          api<KeywordItem[]>(`/api/keywords${q}`),
+          api<ArticleItem[]>(`/api/articles${q}`),
+          api<AuditItem[]>(`/api/audits${q}`),
           api<ModelConfigItem[]>("/api/model-configs"),
         ])
         setTasks(t)
@@ -213,7 +217,8 @@ import {
 
     useEffect(() => {
       load()
-    }, [])
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentProjectId])
 
     const stats = useMemo(() => {
       const completed = tasks.filter((t) => t.status === "completed").length

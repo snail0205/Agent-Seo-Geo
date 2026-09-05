@@ -5,6 +5,7 @@ import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Loader2, Wand2 } from "lucide-react"
 import { api } from "@/lib/api"
+import { useProject } from "@/lib/project"
 
 interface AuditIssue {
     type: string
@@ -92,6 +93,8 @@ function scoreColor(score: number) {
     const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null)
     const [rewriteCopiedIndex, setRewriteCopiedIndex] = useState<number | null>(null)
 
+    const { currentProjectId } = useProject()
+
     async function handleAudit() {
       if (loading) return
       const u = url.trim()
@@ -105,7 +108,12 @@ function scoreColor(score: number) {
       try {
         const data = await api<AuditResult>("/api/audits", {
           method: "POST",
-          body: JSON.stringify({ url: u || undefined, keyword: k || undefined, html: html.trim() }),
+          body: JSON.stringify({
+            url: u || undefined,
+            keyword: k || undefined,
+            html: html.trim(),
+            project_id: currentProjectId ?? undefined,
+          }),
         })
         setResult(data)
       } catch (e) {

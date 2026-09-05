@@ -4,6 +4,7 @@ import { useEffect, useState } from "react"
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
   import { ExternalLink, Loader2, Plus, RefreshCw, Scan, Search, Trash2, Upload } from "lucide-react"
   import { api } from "@/lib/api"
+  import { useProject } from "@/lib/project"
 
   interface BacklinkRow {
     id: number
@@ -103,18 +104,21 @@ import { useEffect, useState } from "react"
     const [checking, setChecking] = useState(false)
     const [checkMsg, setCheckMsg] = useState<string | null>(null)
 
+    const { currentProjectId } = useProject()
+
     async function load() {
       setLoading(true)
       setError(null)
       try {
         const params = new URLSearchParams()
+        if (currentProjectId) params.set("project_id", String(currentProjectId))
         if (statusFilter) params.set("status", statusFilter)
         if (domainFilter.trim()) params.set("domain", domainFilter.trim())
         if (q.trim()) params.set("q", q.trim())
         const qs = params.toString()
         const [list, st] = await Promise.all([
           api<BacklinkRow[]>(`/api/backlinks${qs ? `?${qs}` : ""}`),
-          api<BacklinkStats>("/api/backlinks/stats"),
+          api<BacklinkStats>(`/api/backlinks/stats${currentProjectId ? `?project_id=${currentProjectId}` : ""}`),
         ])
         setRows(list)
         setStats(st)
@@ -128,7 +132,7 @@ import { useEffect, useState } from "react"
     useEffect(() => {
       load()
       // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [])
+    }, [currentProjectId])
 
     async function handleSubmit() {
       if (submitting) return
@@ -150,6 +154,7 @@ import { useEffect, useState } from "react"
             anchor_text: form.anchor_text.trim() || undefined,
             status: form.status,
             notes: form.notes.trim() || undefined,
+            project_id: currentProjectId ?? undefined,
           }),
         })
         setForm({ source_url: "", target_url: "", referring_domain: "", anchor_text: "", status: "live", notes: "" })
@@ -208,7 +213,7 @@ import { useEffect, useState } from "react"
       try {
         const res = await api<{ created: unknown[]; failed: Array<{ index: number; error: string }> }>(
           "/api/backlinks/batch",
-          { method: "POST", body: JSON.stringify({ rows }) },
+          { method: "POST", body: JSON.stringify({ rows, project_id: currentProjectId ?? undefined }) },
         )
         const errors = parseErrors.concat(res.failed.map((f) => `第 ${f.index + 1} 行: ${f.error}`))
         setBatchResult({ created: res.created.length, failed: res.failed.length + parseErrors.length, errors })
@@ -228,7 +233,7 @@ import { useEffect, useState } from "react"
       try {
         const res = await api<Array<{ id: number; status: string; checkResult: string; error?: string }>>(
           "/api/backlinks/check",
-          { method: "POST", body: JSON.stringify({ ids }) },
+          { method: "POST", body: JSON.stringify({ ids, project_id: currentProjectId ?? undefined }) },
         )
         const found = res.filter((r) => r.checkResult === "found").length
         const notFound = res.filter((r) => r.checkResult === "not_found").length

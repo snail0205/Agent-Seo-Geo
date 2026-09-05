@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react"
   } from "lucide-react"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
+  import { useProject } from "@/lib/project"
 
   interface ArticleRow {
     id: number
@@ -81,18 +82,20 @@ import { useCallback, useEffect, useState } from "react"
     const [editTitle, setEditTitle] = useState("")
     const [editHtml, setEditHtml] = useState("")
 
+    const { currentProjectId } = useProject()
+
     const load = useCallback(async () => {
       setLoading(true)
       setError(null)
       try {
-        const list = await api<ArticleRow[]>("/api/articles")
+        const list = await api<ArticleRow[]>(`/api/articles${currentProjectId ? `?project_id=${currentProjectId}` : ""}`)
         setArticles(list)
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
         setLoading(false)
       }
-    }, [])
+    }, [currentProjectId])
 
     useEffect(() => {
       load()
@@ -120,7 +123,7 @@ import { useCallback, useEffect, useState } from "react"
       setActionError(null)
       try {
         await act()
-        const list = await api<ArticleRow[]>("/api/articles")
+        const list = await api<ArticleRow[]>(`/api/articles${currentProjectId ? `?project_id=${currentProjectId}` : ""}`)
         setArticles(list)
         setSelected((cur) => (cur ? list.find((a) => a.id === cur.id) ?? null : null))
         setConfirming(null)

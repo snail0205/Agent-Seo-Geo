@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react"
-import { useSearchParams } from "react-router-dom"
-import { Button } from "@/components/ui/button"
-import { Input } from "@/components/ui/input"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { ArrowDown, ArrowRight, ArrowUp, Check, Loader2, Plus, Scale, ShieldCheck, Sparkles, Trash2, Wand2, X } from "lucide-react"
-import { cn } from "@/lib/utils"
-import { api } from "@/lib/api"
+  import { useEffect, useState } from "react"
+  import { useSearchParams } from "react-router-dom"
+  import { Button } from "@/components/ui/button"
+  import { Input } from "@/components/ui/input"
+  import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
+  import { ArrowDown, ArrowRight, ArrowUp, Check, Loader2, Plus, Scale, ShieldCheck, Sparkles, Trash2, Wand2, X } from "lucide-react"
+  import { cn } from "@/lib/utils"
+  import { api } from "@/lib/api"
+  import { useProject } from "@/lib/project"
 
   interface EditableSection {
     type: string
@@ -216,6 +217,8 @@ import { api } from "@/lib/api"
     const [intent, setIntent] = useState(() => searchParams.get("intent") ?? "")
     const [withRag, setWithRag] = useState(true)
 
+    const { currentProjectId } = useProject()
+
     const [outlineSource, setOutlineSource] = useState<OutlineResult | null>(null)
     const [editableOutline, setEditableOutline] = useState<EditableOutline | null>(null)
     const [article, setArticle] = useState<ArticleResult["article"] | null>(null)
@@ -314,7 +317,7 @@ import { api } from "@/lib/api"
       try {
         const data = await api<OutlineResult>("/api/articles/outline", {
           method: "POST",
-          body: JSON.stringify({ keyword: k, intent: intent || undefined, with_rag: withRag }),
+          body: JSON.stringify({ keyword: k, intent: intent || undefined, with_rag: withRag, project_id: currentProjectId ?? undefined }),
         })
         setOutlineSource(data)
         setEditableOutline({
@@ -346,7 +349,7 @@ import { api } from "@/lib/api"
             keyword: keyword.trim(),
             outline: editableOutline,
             context_chunks: [],
-            project_id: outlineSource?.projectId,
+            project_id: currentProjectId ?? outlineSource?.projectId,
           }),
         })
         setArticle(data.article)
@@ -380,7 +383,7 @@ import { api } from "@/lib/api"
               keyword: keyword.trim(),
               outline: editableOutline,
               context_chunks: [],
-              project_id: outlineSource?.projectId,
+              project_id: currentProjectId ?? outlineSource?.projectId,
               models: [a, b],
             }),
           })
@@ -402,7 +405,7 @@ import { api } from "@/lib/api"
             body: JSON.stringify({
               keyword: keyword.trim(),
               outline: editableOutline,
-              project_id: outlineSource?.projectId,
+              project_id: currentProjectId ?? outlineSource?.projectId,
               provider: c.provider,
               model: c.model,
               html: c.html,
@@ -485,7 +488,7 @@ import { api } from "@/lib/api"
               body: JSON.stringify({
                 keyword: keyword.trim(),
                 outline: editableOutline,
-                project_id: outlineSource?.projectId,
+                project_id: currentProjectId ?? outlineSource?.projectId,
                 provider: article?.provider ?? geoResult.provider,
                 model: article?.model ?? geoResult.model,
                 html: geoResult.html,
@@ -506,7 +509,7 @@ import { api } from "@/lib/api"
       async function loadRagSources() {
           try {
             const data = await api<{ projectId: number; totalChunks: number; sources: RagSource[] }>(
-              "/api/articles/rag/list",
+              `/api/articles/rag/list${currentProjectId ? `?project_id=${currentProjectId}` : ""}`,
             )
             setRagSources(data.sources)
           } catch {
@@ -524,7 +527,7 @@ import { api } from "@/lib/api"
               method: "POST",
               body: JSON.stringify({
                 urls,
-                project_id: outlineSource?.projectId,
+                project_id: currentProjectId ?? outlineSource?.projectId,
               }),
             })
             const failedTxt = data.failed.length > 0 ? `;失败:${data.failed.map((f) => f.url).join(", ")}` : ""
@@ -541,7 +544,7 @@ import { api } from "@/lib/api"
       useEffect(() => {
           loadRagSources()
           // eslint-disable-next-line react-hooks/exhaustive-deps
-      }, [])
+      }, [currentProjectId])
 
     return (
       <div className="space-y-6">
