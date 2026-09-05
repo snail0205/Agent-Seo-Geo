@@ -1,3 +1,4 @@
+import contextvars
 import logging
 import time
 from dataclasses import dataclass, field
@@ -47,6 +48,23 @@ def _coalesce(*values):
         if v is not None:
             return v
     return None
+
+
+#单请求内的模型回退观测(contextvars 隔离并发请求)
+_fallback_info: contextvars.ContextVar[dict] = contextvars.ContextVar("model_fallback_info", default={})
+
+
+def _record_fallback(from_provider: str, to_provider: str, to_model: str) -> None:
+    info = dict(_fallback_info.get())
+    info["count"] = info.get("count", 0) + 1
+    info["from"] = from_provider
+    info["to"] = to_provider
+    info["to_model"] = to_model
+    _fallback_info.set(info)
+
+
+def fallback_info() -> dict:
+    return dict(_fallback_info.get())
 
 
 #模型配置解析
@@ -110,6 +128,36 @@ def _with_retry(fn, *, retries: int):
                 raise ModelUnavailableError(f"模型连接异常，重试 {retries} 次后仍失败: {e}") from e
             logger.warning("瞬时错误，第 %s/%s 次重试: %s", attempt + 1, retries, e)
             time.sleep(0.5)
+
+# ---------- 回退(PRD 8.3: Ollama 不可用时切换外部 LLM Provider) ----------
+def _try_fallback(capability: str, primary_provider: str, call_fn) -> tuple | None:
+    """主模型失败后尝试切换到兜底 Provider;成功返回 (content, provider, model),否则返回 None。
+    仅对 ollama 本地推理层启用,避免外部 Provider 自身失败时无限回退。
+    """
+    fb_provider = settings.fallback_llm_provider
+    if primary_provider != "ollama" or not fb_provider:
+        return None
+    try:
+        fb_cfg = get_default_model(capability, provider=fb_provider)
+    except DbUnavailableError:
+        logger.warning("回退查询跳过:数据库不可用(primary=%s)", primary_provider)
+        return None
+    if not fb_cfg:
+        logger.warning("兜底 Provider %s 未配置 %s 模型,保持原始错误", fb_provider, capability)
+        return None
+    fb_model = fb_cfg["model_name"]
+    try:
+        content = _with_retry(lambda: call_fn(fb_cfg), retries=settings.llm_max_retries)
+    except (ModelNotFoundError, ModelUnavailableError, httpx.HTTPError) as e:
+        logger.warning("回退模型 %s/%s 调用失败,放弃回退: %s", fb_provider, fb_model, e)
+        return None
+    except Exception as e:
+        logger.warning("回退模型 %s/%s 意外失败,放弃回退: %s", fb_provider, fb_model, e)
+        return None
+    logger.warning("模型回退 %s → %s/%s", primary_provider, fb_provider, fb_model)
+    _record_fallback(primary_provider, fb_provider, fb_model)
+    return content, fb_provider, fb_model
+
 
 # ---------- Provider 实际调用 ----------
 def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens) -> str:
@@ -221,22 +269,45 @@ def chat(
       temperature = _coalesce(temperature, cfg.get("temperature"), settings.default_chat_temperature)
       max_tokens = _coalesce(max_tokens, cfg.get("max_tokens"), settings.default_chat_max_tokens)
 
+      def fb_call(fb_cfg):
+          return _call_chat(fb_cfg, fb_cfg["model_name"], messages, temperature, max_tokens)
+
       start = time.perf_counter()
       try:
           content = _with_retry(
               lambda: _call_chat(cfg, model_name, messages, temperature, max_tokens),
               retries=settings.llm_max_retries,
           )
-      except (ModelNotFoundError, ModelUnavailableError):
-          raise
+      except ModelNotFoundError:
+          fb = _try_fallback("chat", provider_name, fb_call)
+          if fb is None:
+              raise
+          content, provider_name, model_name = fb
+      except ModelUnavailableError:
+          fb = _try_fallback("chat", provider_name, fb_call)
+          if fb is None:
+              raise
+          content, provider_name, model_name = fb
       except httpx.HTTPStatusError as e:
-          if e.response.status_code == 404:
-              raise ModelNotFoundError(MODEL_MISSING_HINT.format(model=model_name))
-          raise ModelUnavailableError(f"模型调用失败 HTTP {e.response.status_code}: {e.response.text[:300]}") from e
+          err = (
+              ModelNotFoundError(MODEL_MISSING_HINT.format(model=model_name))
+              if e.response.status_code == 404
+              else ModelUnavailableError(f"模型调用失败 HTTP {e.response.status_code}: {e.response.text[:300]}")
+          )
+          fb = _try_fallback("chat", provider_name, fb_call)
+          if fb is None:
+              raise err from e
+          content, provider_name, model_name = fb
       except httpx.HTTPError as e:
-          raise ModelUnavailableError(f"模型调用失败: {e}") from e
+          fb = _try_fallback("chat", provider_name, fb_call)
+          if fb is None:
+              raise ModelUnavailableError(f"模型调用失败: {e}") from e
+          content, provider_name, model_name = fb
       except Exception as e:
-          raise ModelUnavailableError(f"模型调用失败: {e}") from e
+          fb = _try_fallback("chat", provider_name, fb_call)
+          if fb is None:
+              raise ModelUnavailableError(f"模型调用失败: {e}") from e
+          content, provider_name, model_name = fb
 
       latency_ms = int((time.perf_counter() - start) * 1000)
       return ChatResult(content=content, provider=provider_name, model=model_name, latency_ms=latency_ms)
@@ -252,22 +323,45 @@ def embed(
       provider_name = cfg["provider"]
       model_name = cfg["model_name"]
 
+      def fb_call(fb_cfg):
+          return _call_embed(fb_cfg, fb_cfg["model_name"], texts)
+
       start = time.perf_counter()
       try:
           embeddings = _with_retry(
               lambda: _call_embed(cfg, model_name, texts),
               retries=settings.llm_max_retries,
           )
-      except (ModelNotFoundError, ModelUnavailableError):
-          raise
+      except ModelNotFoundError:
+          fb = _try_fallback("embed", provider_name, fb_call)
+          if fb is None:
+              raise
+          embeddings, provider_name, model_name = fb
+      except ModelUnavailableError:
+          fb = _try_fallback("embed", provider_name, fb_call)
+          if fb is None:
+              raise
+          embeddings, provider_name, model_name = fb
       except httpx.HTTPStatusError as e:
-          if e.response.status_code == 404:
-              raise ModelNotFoundError(MODEL_MISSING_HINT.format(model=model_name))
-          raise ModelUnavailableError(f"embedding 调用失败 HTTP {e.response.status_code}: {e.response.text[:300]}") from e
+          err = (
+              ModelNotFoundError(MODEL_MISSING_HINT.format(model=model_name))
+              if e.response.status_code == 404
+              else ModelUnavailableError(f"embedding 调用失败 HTTP {e.response.status_code}: {e.response.text[:300]}")
+          )
+          fb = _try_fallback("embed", provider_name, fb_call)
+          if fb is None:
+              raise err from e
+          embeddings, provider_name, model_name = fb
       except httpx.HTTPError as e:
-          raise ModelUnavailableError(f"embedding 调用失败: {e}") from e
+          fb = _try_fallback("embed", provider_name, fb_call)
+          if fb is None:
+              raise ModelUnavailableError(f"embedding 调用失败: {e}") from e
+          embeddings, provider_name, model_name = fb
       except Exception as e:
-          raise ModelUnavailableError(f"embedding 调用失败: {e}") from e
+          fb = _try_fallback("embed", provider_name, fb_call)
+          if fb is None:
+              raise ModelUnavailableError(f"embedding 调用失败: {e}") from e
+          embeddings, provider_name, model_name = fb
 
       latency_ms = int((time.perf_counter() - start) * 1000)
       dim = len(embeddings[0]) if embeddings else 0

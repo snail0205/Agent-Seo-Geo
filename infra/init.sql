@@ -120,11 +120,13 @@ CREATE TABLE IF NOT EXISTS ai_tasks (
     model_provider  VARCHAR(32),
     model_name      VARCHAR(128),
     duration_ms     INT,
+    fallback_count  INT NOT NULL DEFAULT 0,   -- PRD 11: 模型回退次数(Ollama→外部 Provider)
     created_at      TIMESTAMPTZ DEFAULT now(),
     started_at      TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ
 );
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_status ON ai_tasks(status);
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS fallback_count INT NOT NULL DEFAULT 0;
 
 -- 模型配置中心（不硬编码模型参数）
 CREATE TABLE IF NOT EXISTS model_configs (

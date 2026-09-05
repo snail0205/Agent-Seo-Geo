@@ -49,6 +49,7 @@ export declare class AiTask {
     modelProvider: string | null;
     modelName: string | null;
     durationMs: number | null;
+    fallbackCount: number;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;

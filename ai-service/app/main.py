@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from . import audit_service, content_service, keyword_service, model_router, rag_service, task
+from . import audit_service, content_service, keyword_service, model_router, rag_service
 from .config import settings
 from .db import close_pool, init_pool
 from .errors import ApiError
@@ -163,35 +163,20 @@ async def unhandled_error_handler(request: Request, exc: Exception):
       return JSONResponse(status_code=500, content=resp_error(request, "服务内部错误", "internal_error"))
 
 
-# ---------- 任务可观测性 ----------
-def _run_task(request: Request, task_type: str, project_id: int | None, input_summary: dict, fn):
-      """记录 ai_tasks 可观测性并执行任务;数据库不可用时不影响主流程。"""
-      task_id = task.create_task(
-          task_type,
-          project_id=project_id,
-          trace_id=request.state.trace_id,
-          input_json=input_summary,
-      )
-      start = time.perf_counter()
-      try:
-          data = fn()
-      except Exception as e:
-          task.update_task(
-              task_id,
-              status="failed",
-              error_message=str(e),
-              duration_ms=int((time.perf_counter() - start) * 1000),
-          )
-          raise
-      task.update_task(
-          task_id,
-          status="completed",
-          stage="done",
-          output_json=data,
-          model_provider=data.get("provider"),
-          model_name=data.get("model"),
-          duration_ms=int((time.perf_counter() - start) * 1000),
-      )
+# ---------- 任务执行(ai_tasks 由 NestJS 网关统一写入,避免重复落库) ----------
+def _run(fn):
+      """执行 AI 任务。任务可观测性记录归 NestJS 网关;此处仅在响应中合并
+      模型回退观测信息(PRD 11: 回退次数 / 回退来源与去向)。"""
+      data = fn()
+      info = model_router.fallback_info()
+      if info.get("count"):
+          data = {
+              **data,
+              "fallback_count": info["count"],
+              "fallback_from": info.get("from"),
+              "fallback_to": info.get("to"),
+              "fallback_to_model": info.get("to_model"),
+          }
       return data
 
 
@@ -232,11 +217,7 @@ def models_embed(body: EmbedRequest, request: Request):
 
 @app.post("/keywords/expand", dependencies=[Depends(require_internal_token)])
 def keywords_expand(body: KeywordExpandRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "keyword_research",
-          None,
-          {"seed": body.seed, "count": body.count},
+      return resp_ok(request, _run(
           lambda: keyword_service.expand(seed=body.seed, count=body.count),
       ))
 
@@ -246,33 +227,21 @@ def keywords_analyze(body: KeywordAnalyzeRequest, request: Request):
             {"keyword": str(k.get("keyword")), "intent": k.get("intent")}
             for k in body.keywords if k.get("keyword")
         ]
-      return resp_ok(request, _run_task(
-            request,
-            "keyword_analyze",
-            None,
-            {"keyword_count": len(items)},
+      return resp_ok(request, _run(
             lambda: keyword_service.analyze(keywords=items),
         ))
 
 
 @app.post("/rag/index", dependencies=[Depends(require_internal_token)])
 def rag_index(body: RagIndexRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "rag_index",
-          body.project_id,
-          {"project_id": body.project_id, "urls": body.urls},
+      return resp_ok(request, _run(
           lambda: rag_service.index_urls(project_id=body.project_id, urls=body.urls),
       ))
 
 
 @app.post("/rag/search", dependencies=[Depends(require_internal_token)])
 def rag_search(body: RagSearchRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "rag_search",
-          body.project_id,
-          {"project_id": body.project_id, "query": body.query, "top_k": body.top_k},
+      return resp_ok(request, _run(
           lambda: rag_service.search(project_id=body.project_id, query=body.query, top_k=body.top_k),
       ))
 
@@ -283,11 +252,7 @@ def rag_list(project_id: int, request: Request):
 
 @app.post("/generate/outline", dependencies=[Depends(require_internal_token)])
 def generate_outline(body: OutlineRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "outline_generate",
-          None,
-          {"keyword": body.keyword, "intent": body.intent, "context_chunks": len(body.context_chunks)},
+      return resp_ok(request, _run(
           lambda: content_service.generate_outline(
               keyword=body.keyword,
               intent=body.intent,
@@ -298,12 +263,7 @@ def generate_outline(body: OutlineRequest, request: Request):
 
 @app.post("/generate/article", dependencies=[Depends(require_internal_token)])
 def generate_article(body: ArticleRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "article_generate",
-          None,
-          {"keyword": body.keyword, "sections": len(body.outline.get("sections", [])),
-           "context_chunks": len(body.context_chunks), "provider": body.provider, "model": body.model,}, 
+      return resp_ok(request, _run(
           lambda: content_service.generate_article(
               keyword=body.keyword,
               outline=body.outline,
@@ -316,22 +276,14 @@ def generate_article(body: ArticleRequest, request: Request):
 
 @app.post("/audit/page", dependencies=[Depends(require_internal_token)])
 def audit_page(body: AuditRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "page_audit",
-          None,
-          {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html)},
+      return resp_ok(request, _run(
           lambda: audit_service.audit_html(html=body.html, url=body.url, keyword=body.keyword),
       ))
 
 
 @app.post("/audit/rewrite", dependencies=[Depends(require_internal_token)])
 def audit_rewrite(body: RewriteRequest, request: Request):
-      return resp_ok(request, _run_task(
-          request,
-          "audit_rewrite",
-          None,
-          {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html)},
+      return resp_ok(request, _run(
           lambda: audit_service.generate_rewrite_suggestions(
               html=body.html,
               url=body.url,
@@ -341,12 +293,7 @@ def audit_rewrite(body: RewriteRequest, request: Request):
 
 @app.post("/generate/geo-enhance", dependencies=[Depends(require_internal_token)])
 def geo_enhance(body: GeoEnhanceRequest, request: Request):
-        return resp_ok(request, _run_task(
-            request,
-            "geo_enhance",
-            None,
-            {"url": body.url, "keyword": body.keyword, "html_chars": len(body.html),
-             "provider": body.provider, "model": body.model},
+        return resp_ok(request, _run(
             lambda: content_service.enhance_geo(
                 html=body.html,
                 url=body.url,

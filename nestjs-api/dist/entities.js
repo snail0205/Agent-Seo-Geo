@@ -229,6 +229,10 @@ __decorate([
     __metadata("design:type", Object)
 ], AiTask.prototype, "durationMs", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'fallback_count', type: 'int', default: 0 }),
+    __metadata("design:type", Number)
+], AiTask.prototype, "fallbackCount", void 0);
+__decorate([
     (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
     __metadata("design:type", Date)
 ], AiTask.prototype, "createdAt", void 0);

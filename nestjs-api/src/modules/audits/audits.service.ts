@@ -111,6 +111,8 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           stage: 'done',
           outputJson: { report_id: row.id, score, issue_count: issues.length },
           durationMs: Date.now() - start,
+          traceId: res.trace_id ?? null,
+          fallbackCount: res.data?.fallback_count ?? 0,
           finishedAt: new Date(),
         })
 
@@ -171,6 +173,8 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
             model_error: data.model_error ?? null,
           } as any,
           durationMs: Date.now() - start,
+          traceId: res.trace_id ?? null,
+          fallbackCount: res.data?.fallback_count ?? 0,
           modelProvider: data.provider ?? null,
           modelName: data.model ?? null,
           finishedAt: new Date(),

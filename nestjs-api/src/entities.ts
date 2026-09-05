@@ -170,6 +170,9 @@
       @Column({ name: 'duration_ms', type: 'int', nullable: true })
       durationMs: number | null
 
+      @Column({ name: 'fallback_count', type: 'int', default: 0 })
+      fallbackCount: number
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
 

@@ -28,6 +28,7 @@ interface Task {
     modelProvider: string | null
     modelName: string | null
     durationMs: number | null
+    fallbackCount: number
     createdAt: string
     startedAt: string | null
     finishedAt: string | null
@@ -313,6 +314,11 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                             </td>
                             <td className="px-3 py-2.5 text-slate-500">
                               {t.modelName ? `${t.modelProvider ?? ""}/${t.modelName}` : "—"}
+                              {t.fallbackCount > 0 && (
+                                <span className="ml-1.5 rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-700">
+                                  回退×{t.fallbackCount}
+                                </span>
+                              )}
                             </td>
                             <td className="px-3 py-2.5 font-mono text-slate-500">{fmtDuration(t.durationMs)}</td>
                             <td className="px-3 py-2.5 text-slate-500">{fmtTime(t.createdAt)}</td>
