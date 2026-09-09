@@ -159,6 +159,14 @@
         failed: Array<{ url: string; error: string }>
   }
 
+  interface RagIndexTextResult {
+        taskId: number
+        projectId: number
+        sourceName: string
+        chunks: number
+        failed: Array<{ source_name: string; error: string }>
+  }
+
   const INTENTS = [
     { value: "", label: "自动判断" },
     { value: "informational", label: "信息型" },
@@ -272,9 +280,14 @@
     const [savingEnhanced, setSavingEnhanced] = useState(false)
     const [showEnhancedPreview, setShowEnhancedPreview] = useState(false)
     const [ragUrls, setRagUrls] = useState("")
+    const [ragTextName, setRagTextName] = useState("")
+    const [ragText, setRagText] = useState("")
     const [ragSources, setRagSources] = useState<RagSource[]>([])
     const [ragIndexing, setRagIndexing] = useState(false)
+    const [ragIndexingText, setRagIndexingText] = useState(false)
     const [ragMessage, setRagMessage] = useState<string | null>(null)
+    const [ragDeletingUrl, setRagDeletingUrl] = useState<string | null>(null)
+    const [ragClearing, setRagClearing] = useState(false)
     const [fragments, setFragments] = useState<StageFragment[] | null>(null)
     const [regenKey, setRegenKey] = useState<string | null>(null)
     const [fragNotice, setFragNotice] = useState<string | null>(null)
@@ -384,7 +397,7 @@
           body: JSON.stringify({
             keyword: keyword.trim(),
             outline: editableOutline,
-            context_chunks: [],
+            with_rag: withRag,
             project_id: currentProjectId ?? outlineSource?.projectId,
             staged: true,
           }),
@@ -427,6 +440,7 @@
             keyword: keyword.trim(),
             outline: editableOutline,
             stage_key: keyToRun,
+            with_rag: withRag,
             project_id: currentProjectId ?? outlineSource?.projectId,
           }),
         })
@@ -467,7 +481,7 @@
             body: JSON.stringify({
               keyword: keyword.trim(),
               outline: editableOutline,
-              context_chunks: [],
+              with_rag: withRag,
               project_id: currentProjectId ?? outlineSource?.projectId,
               models: [a, b],
             }),
@@ -630,6 +644,78 @@
           }
       }
 
+      async function handleRagIndexText() {
+          const name = ragTextName.trim()
+          const body = ragText.trim()
+          if (!name || body.length < 20 || ragIndexingText) return
+          setRagIndexingText(true)
+          setRagMessage(null)
+          try {
+            const data = await api<RagIndexTextResult>("/api/articles/rag/index-text", {
+              method: "POST",
+              body: JSON.stringify({
+                source_name: name,
+                text: body,
+                project_id: currentProjectId ?? outlineSource?.projectId,
+              }),
+            })
+            const failedTxt = data.failed.length > 0 ? `;失败:${data.failed.map((f) => f.error).join(", ")}` : ""
+            setRagMessage(`文本素材「${data.sourceName}」已入库,共 ${data.chunks} 个分块${failedTxt}`)
+            setRagTextName("")
+            setRagText("")
+            await loadRagSources()
+          } catch (e) {
+            setRagMessage(e instanceof Error ? e.message : String(e))
+          } finally {
+            setRagIndexingText(false)
+          }
+      }
+
+      async function handleRagDeleteSource(sourceUrl: string) {
+          if (ragDeletingUrl) return
+          const src = ragSources.find((x) => x.source_url === sourceUrl)
+          if (!window.confirm(`删除素材源「${sourceUrl}」及其 ${src?.chunk_count ?? 0} 个分块?此操作不可恢复`)) return
+          setRagDeletingUrl(sourceUrl)
+          setRagMessage(null)
+          try {
+            await api(`/api/articles/rag/delete-source`, {
+              method: "POST",
+              body: JSON.stringify({
+                source_url: sourceUrl,
+                project_id: currentProjectId ?? outlineSource?.projectId,
+              }),
+            })
+            setRagMessage(`已删除素材源 ${sourceUrl}`)
+            await loadRagSources()
+          } catch (e) {
+            setRagMessage(e instanceof Error ? e.message : String(e))
+          } finally {
+            setRagDeletingUrl(null)
+          }
+      }
+
+      async function handleRagClear() {
+          if (ragClearing || ragSources.length === 0) return
+          const total = ragSources.reduce((n, s) => n + s.chunk_count, 0)
+          if (!window.confirm(`清空当前项目全部 RAG 素材?共 ${total} 个分块,不可恢复`)) return
+          setRagClearing(true)
+          setRagMessage(null)
+          try {
+            await api(`/api/articles/rag/clear`, {
+              method: "POST",
+              body: JSON.stringify({
+                project_id: currentProjectId ?? outlineSource?.projectId,
+              }),
+            })
+            setRagMessage(`已清空 ${total} 个分块`)
+            setRagSources([])
+          } catch (e) {
+            setRagMessage(e instanceof Error ? e.message : String(e))
+          } finally {
+            setRagClearing(false)
+          }
+      }
+
       useEffect(() => {
           loadRagSources()
           // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -697,7 +783,7 @@
             <CardHeader>
               <CardTitle>RAG 素材管理</CardTitle>
               <CardDescription>
-                粘贴需要引用的网页 URL(每行一个),入库后生成大纲/正文时会先检索这些素材
+                录入网页 URL 或文本素材,勾选上方「参考 RAG 素材」后,生成大纲/正文/对比/逐段重生成都会先检索这些素材并注入参考资料
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-3">
@@ -716,18 +802,73 @@
                 <Button variant="outline" size="sm" onClick={loadRagSources}>
                   刷新
                 </Button>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  className="text-red-600 hover:border-red-200 hover:bg-red-50"
+                  onClick={handleRagClear}
+                  disabled={ragClearing || ragSources.length === 0}
+                >
+                  {ragClearing ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Trash2 className="mr-1 size-3.5" />}
+                  清空全部
+                </Button>
                 <span className="text-xs text-muted-foreground">
                   共 {ragSources.reduce((n, s) => n + s.chunk_count, 0)} 个分块
                 </span>
+              </div>
+              <div className="rounded-md border bg-muted/40 p-3 space-y-2">
+                <p className="text-xs text-muted-foreground">
+                  或粘贴文本素材(整段说明/笔记),适合无法抓取的页面 —— 需填来源名,会以「来源名: 片段」作为参考资料引用
+                </p>
+                <div className="flex gap-2">
+                  <Input
+                    value={ragTextName}
+                    onChange={(e) => setRagTextName(e.target.value)}
+                    placeholder="来源名,如：产品官方规格说明"
+                    className="max-w-xs"
+                  />
+                  <Button
+                    onClick={handleRagIndexText}
+                    disabled={ragIndexingText || !ragTextName.trim() || ragText.trim().length < 20}
+                    variant="secondary"
+                    size="sm"
+                  >
+                    {ragIndexingText ? <Loader2 className="mr-1 size-4 animate-spin" /> : <Plus className="mr-1 size-4" />}
+                    {ragIndexingText ? "入库中…" : "入库文本"}
+                  </Button>
+                </div>
+                <textarea
+                  value={ragText}
+                  onChange={(e) => setRagText(e.target.value)}
+                  placeholder={"粘贴需要引用的文本内容(至少 20 字)…"}
+                  rows={2}
+                  className="w-full rounded-md border bg-background px-3 py-2 text-sm"
+                />
               </div>
               {ragMessage && <p className="text-xs text-[#7E67F6]">{ragMessage}</p>}
               {ragSources.length > 0 && (
                 <ul className="space-y-1.5">
                   {ragSources.map((s) => (
-                    <li key={s.source_url} className="flex items-center justify-between gap-2 rounded-md border px-3 py-2 text-xs">
+                    <li key={s.source_url} className="flex items-center justify-between gap-2 rounded-md border px-3 py-1.5 text-xs">
                       <span className="truncate text-slate-600" title={s.source_url}>{s.source_url}</span>
-                      <span className="shrink-0 rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 font-semibold text-[#7E67F6]">
-                        {s.chunk_count} 块
+                      <span className="flex shrink-0 items-center gap-1">
+                        <span className="rounded-md bg-[#7E67F6]/10 px-1.5 py-0.5 font-semibold text-[#7E67F6]">
+                          {s.chunk_count} 块
+                        </span>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          className="text-slate-400 hover:bg-red-50 hover:text-red-600"
+                          title={`删除素材源 ${s.source_url}`}
+                          disabled={ragClearing || ragDeletingUrl !== null}
+                          onClick={() => handleRagDeleteSource(s.source_url)}
+                        >
+                          {ragDeletingUrl === s.source_url ? (
+                            <Loader2 className="size-3.5 animate-spin" />
+                          ) : (
+                            <Trash2 className="size-3.5" />
+                          )}
+                        </Button>
                       </span>
                     </li>
                   ))}

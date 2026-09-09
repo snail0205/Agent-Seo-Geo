@@ -32,7 +32,10 @@ export declare class AiClientService {
     }): Promise<AiResponse>;
     searchRag(projectId: number, query: string, topK?: number): Promise<AiResponse>;
     indexRag(projectId: number, urls: string[]): Promise<AiResponse>;
+    indexRagText(projectId: number, sourceName: string, text: string): Promise<AiResponse>;
     listRag(projectId: number): Promise<AiResponse>;
+    deleteRagSource(projectId: number, sourceUrl: string): Promise<AiResponse>;
+    clearRagSources(projectId: number): Promise<AiResponse>;
     auditPage(dto: {
         html: string;
         url?: string;

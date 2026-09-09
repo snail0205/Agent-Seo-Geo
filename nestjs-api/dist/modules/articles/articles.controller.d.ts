@@ -15,6 +15,7 @@ export declare class GenerateArticleDto {
     project_id?: number;
     keyword_id?: number;
     staged?: boolean;
+    with_rag?: boolean;
 }
 export declare class RegenerateStageDto {
     keyword: string;
@@ -26,6 +27,7 @@ export declare class RegenerateStageDto {
     }>;
     provider?: string;
     model?: string;
+    with_rag?: boolean;
     project_id?: number;
 }
 export declare class CompareModelDto {
@@ -39,6 +41,7 @@ export declare class CompareArticleDto {
         source_url: string;
         chunk: string;
     }>;
+    with_rag?: boolean;
     project_id?: number;
     models: CompareModelDto[];
 }
@@ -68,6 +71,18 @@ export declare class GeoEnhanceDto {
 }
 export declare class RagIndexDto {
     urls: string[];
+    project_id?: number;
+}
+export declare class RagIndexTextDto {
+    source_name: string;
+    text: string;
+    project_id?: number;
+}
+export declare class RagSourceDeleteDto {
+    source_url: string;
+    project_id?: number;
+}
+export declare class RagClearDto {
     project_id?: number;
 }
 export declare class UpdateArticleDto {
@@ -200,6 +215,27 @@ export declare class ArticlesController {
         }[];
         model: string | null;
         provider: string | null;
+    }>;
+    ragIndexText(dto: RagIndexTextDto): Promise<{
+        taskId: number;
+        projectId: number;
+        sourceName: string;
+        chunks: number;
+        failed: {
+            source_name: string;
+            error: string;
+        }[];
+        model: string | null;
+        provider: string | null;
+    }>;
+    ragDeleteSource(dto: RagSourceDeleteDto): Promise<{
+        projectId: number;
+        sourceUrl: string;
+        deleted: number;
+    }>;
+    ragClear(dto: RagClearDto): Promise<{
+        projectId: number;
+        deleted: number;
     }>;
     ragList(projectId?: string): Promise<{
         projectId: number;

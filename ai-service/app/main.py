@@ -55,6 +55,21 @@ class RagSearchRequest(BaseModel):
       top_k: int = 5
 
 
+class RagIndexTextRequest(BaseModel):
+      project_id: int
+      source_name: str = Field(min_length=1, max_length=200)
+      text: str = Field(min_length=20)
+
+
+class RagDeleteSourceRequest(BaseModel):
+      project_id: int
+      source_url: str = Field(min_length=1, max_length=2048)
+
+
+class RagClearRequest(BaseModel):
+      project_id: int
+
+
 class OutlineRequest(BaseModel):
       keyword: str = Field(min_length=1)
       intent: str | None = None
@@ -245,6 +260,34 @@ def keywords_analyze(body: KeywordAnalyzeRequest, request: Request):
 def rag_index(body: RagIndexRequest, request: Request):
       return resp_ok(request, _run(
           lambda: rag_service.index_urls(project_id=body.project_id, urls=body.urls),
+      ))
+
+
+@app.post("/rag/index-text", dependencies=[Depends(require_internal_token)])
+def rag_index_text(body: RagIndexTextRequest, request: Request):
+      return resp_ok(request, _run(
+          lambda: rag_service.index_text(
+              project_id=body.project_id,
+              source_name=body.source_name,
+              text=body.text,
+          ),
+      ))
+
+
+@app.post("/rag/delete-source", dependencies=[Depends(require_internal_token)])
+def rag_delete_source(body: RagDeleteSourceRequest, request: Request):
+      return resp_ok(request, _run(
+          lambda: rag_service.delete_source(
+              project_id=body.project_id,
+              source_url=body.source_url,
+          ),
+      ))
+
+
+@app.post("/rag/clear", dependencies=[Depends(require_internal_token)])
+def rag_clear(body: RagClearRequest, request: Request):
+      return resp_ok(request, _run(
+          lambda: rag_service.clear_sources(project_id=body.project_id),
       ))
 
 

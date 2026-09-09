@@ -12,7 +12,7 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
+exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagClearDto = exports.RagSourceDeleteDto = exports.RagIndexTextDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -75,6 +75,11 @@ __decorate([
     (0, class_transformer_1.Type)(() => Boolean),
     __metadata("design:type", Boolean)
 ], GenerateArticleDto.prototype, "staged", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    __metadata("design:type", Boolean)
+], GenerateArticleDto.prototype, "with_rag", void 0);
 class RegenerateStageDto {
 }
 exports.RegenerateStageDto = RegenerateStageDto;
@@ -107,6 +112,11 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], RegenerateStageDto.prototype, "model", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    __metadata("design:type", Boolean)
+], RegenerateStageDto.prototype, "with_rag", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_transformer_1.Type)(() => Number),
@@ -143,6 +153,11 @@ __decorate([
     (0, class_validator_1.IsArray)(),
     __metadata("design:type", Array)
 ], CompareArticleDto.prototype, "context_chunks", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    __metadata("design:type", Boolean)
+], CompareArticleDto.prototype, "with_rag", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_transformer_1.Type)(() => Number),
@@ -235,6 +250,48 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RagIndexDto.prototype, "project_id", void 0);
+class RagIndexTextDto {
+}
+exports.RagIndexTextDto = RagIndexTextDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], RagIndexTextDto.prototype, "source_name", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], RagIndexTextDto.prototype, "text", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RagIndexTextDto.prototype, "project_id", void 0);
+class RagSourceDeleteDto {
+}
+exports.RagSourceDeleteDto = RagSourceDeleteDto;
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    __metadata("design:type", String)
+], RagSourceDeleteDto.prototype, "source_url", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RagSourceDeleteDto.prototype, "project_id", void 0);
+class RagClearDto {
+}
+exports.RagClearDto = RagClearDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RagClearDto.prototype, "project_id", void 0);
 class UpdateArticleDto {
 }
 exports.UpdateArticleDto = UpdateArticleDto;
@@ -299,6 +356,15 @@ let ArticlesController = class ArticlesController {
     }
     ragIndex(dto) {
         return this.articles.ragIndex(dto);
+    }
+    ragIndexText(dto) {
+        return this.articles.ragIndexText(dto);
+    }
+    ragDeleteSource(dto) {
+        return this.articles.ragDeleteSource(dto);
+    }
+    ragClear(dto) {
+        return this.articles.ragClear(dto.project_id);
     }
     ragList(projectId) {
         return this.articles.ragList(projectId ? Number(projectId) : undefined);
@@ -386,6 +452,27 @@ __decorate([
     __metadata("design:paramtypes", [RagIndexDto]),
     __metadata("design:returntype", void 0)
 ], ArticlesController.prototype, "ragIndex", null);
+__decorate([
+    (0, common_1.Post)('rag/index-text'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RagIndexTextDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "ragIndexText", null);
+__decorate([
+    (0, common_1.Post)('rag/delete-source'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RagSourceDeleteDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "ragDeleteSource", null);
+__decorate([
+    (0, common_1.Post)('rag/clear'),
+    __param(0, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [RagClearDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "ragClear", null);
 __decorate([
     (0, common_1.Get)('rag/list'),
     __param(0, (0, common_1.Query)('project_id')),

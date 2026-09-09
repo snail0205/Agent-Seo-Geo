@@ -226,13 +226,13 @@ import { useEffect, useState } from "react"
             <CardHeader>
               <CardTitle>种子词扩展</CardTitle>
               <CardDescription>
-                输入产品核心词，AI 将生成长尾词/疑问词/比较词，并自动聚类与评分
+                输入产品核心词,AI 将生成长尾词/疑问词/比较词,并自动聚类与评分
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
               <div className="flex gap-3">
                 <Input
-                  placeholder="输入种子关键词,如：best running shoes"
+                  placeholder="输入种子关键词,如:best running shoes"
                   value={seedKeyword}
                   onChange={(e) => setSeedKeyword(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") handleExpand() }}
@@ -263,7 +263,7 @@ import { useEffect, useState } from "react"
             <CardHeader>
               <CardTitle>已存关键词聚类评分</CardTitle>
               <CardDescription>
-                对已保存的关键词重新聚类与评分，无需再次扩展
+                对已保存的关键词重新聚类与评分,无需再次扩展
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">

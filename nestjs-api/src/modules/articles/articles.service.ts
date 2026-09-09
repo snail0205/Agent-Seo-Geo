@@ -190,10 +190,24 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         }
       }
 
+      private async searchRagChunks(project: { id: number }, query: string) {
+        // 检索失败不阻断正文生成:素材库空/embed 失败都返回 0 条,正文按降级常识撰写
+        try {
+          const rag = await this.ai.searchRag(project.id, query, 6)
+          const chunks = ((rag.data?.results ?? []) as Array<{ source_url?: string; chunk?: string }>)
+            .map((r) => ({ source_url: r.source_url ?? '', chunk: r.chunk ?? '' }))
+            .filter((c) => c.chunk.length > 0)
+          return { chunks, count: chunks.length }
+        } catch {
+          return { chunks: [], count: 0 }
+        }
+      }
+
        async generateArticle(dto: {
           keyword: string
           outline: OutlineDraft
           context_chunks?: RagChunk[]
+          with_rag?: boolean
           project_id?: number
           keyword_id?: number
           staged?: boolean
@@ -206,15 +220,24 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             this.tasks.create({
               taskType: 'article_generate',
               status: 'running',
-              stage: 'llm_call',
-              inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, project_id: project.id },
+              stage: dto.with_rag ? 'rag_search' : 'llm_call',
+              inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, with_rag: !!dto.with_rag, project_id: project.id },
               startedAt: new Date(),
             }),
           )
 
           try {
             const start = Date.now()
-            const res = await this.ai.generateArticle(dto.keyword, dto.outline, dto.context_chunks ?? [], undefined, undefined, dto.staged)
+            // with_rag 且未显式传入素材时,按 keyword 检索素材库注入正文 prompt
+            let contextChunks = (dto.context_chunks ?? []).slice()
+            let ragChunks = contextChunks.length
+            if (dto.with_rag && contextChunks.length === 0) {
+              const r = await this.searchRagChunks(project, dto.keyword)
+              contextChunks = r.chunks
+              ragChunks = r.count
+              await this.tasks.update(task.id, { stage: 'llm_call' })
+            }
+            const res = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, undefined, undefined, dto.staged)
             const title = (dto.outline.title as string) || dto.keyword
 
             const row = await this.articles.save(
@@ -266,6 +289,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 staged: !!dto.staged,
                 stage_count: fragments?.length ?? 0,
                 degraded_stages: degraded,
+                rag_chunks: ragChunks,
               } as any,
               durationMs: Date.now() - start,
               traceId: res.trace_id ?? null,
@@ -310,6 +334,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           outline: OutlineDraft
           stage_key: string
           context_chunks?: RagChunk[]
+          with_rag?: boolean
           provider?: string
           model?: string
           project_id?: number
@@ -322,19 +347,27 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             this.tasks.create({
               taskType: 'article_stage_regen',
               status: 'running',
-              stage: 'llm_call',
-              inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, project_id: project.id },
+              stage: dto.with_rag ? 'rag_search' : 'llm_call',
+              inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, with_rag: !!dto.with_rag, project_id: project.id },
               startedAt: new Date(),
             }),
           )
 
           try {
             const start = Date.now()
+            let contextChunks = (dto.context_chunks ?? []).slice()
+            let ragChunks = contextChunks.length
+            if (dto.with_rag && contextChunks.length === 0) {
+              const r = await this.searchRagChunks(project, dto.keyword)
+              contextChunks = r.chunks
+              ragChunks = r.count
+              await this.tasks.update(task.id, { stage: 'llm_call' })
+            }
             const res = await this.ai.regenerateStage({
               keyword: dto.keyword,
               outline: dto.outline,
               stageKey: dto.stage_key,
-              contextChunks: dto.context_chunks ?? [],
+              contextChunks,
               provider: dto.provider,
               model: dto.model,
             })
@@ -349,6 +382,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 ok,
                 retries: data.retries ?? 0,
                 html_chars: data.html?.length ?? 0,
+                rag_chunks: ragChunks,
               } as any,
               durationMs: Date.now() - start,
               traceId: res.trace_id ?? null,
@@ -383,13 +417,14 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           keyword: string
           outline: OutlineDraft
           context_chunks?: RagChunk[]
+          with_rag?: boolean
           project_id?: number
           models: Array<{ provider: string; model: string }>
         }) {
           const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault()
-          
+
           const task = await this.tasks.save(
             this.tasks.create({
               taskType: 'article_compare',
@@ -398,6 +433,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               inputJson: {
                 keyword: dto.keyword,
                 sections: dto.outline.sections?.length ?? 0,
+                with_rag: !!dto.with_rag,
                 models: dto.models,
                 project_id: project.id,
               },
@@ -406,6 +442,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           )
           try {
             const start = Date.now()
+            // 对比前统一检索一次素材,让 A/B 两模型在同一份 RAG 上下文中生成
+            const contextChunks = dto.with_rag && (!dto.context_chunks || dto.context_chunks.length === 0)
+              ? (await this.searchRagChunks(project, dto.keyword)).chunks
+              : (dto.context_chunks ?? [])
             const results: Array<{
               provider: string
               model: string
@@ -422,7 +462,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 
             for (const m of dto.models) {
               try {
-                const gen = await this.ai.generateArticle(dto.keyword, dto.outline, dto.context_chunks ?? [], m.provider, m.model)
+                const gen = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, m.provider, m.model)
                 const html = (gen.data?.html ?? '') as string
                 const audit = await this.ai.auditPage({ html, keyword: dto.keyword })
                 const data = (audit.data ?? {}) as {
@@ -483,6 +523,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                   latency_ms: r.latencyMs,
                 })),
                 best_index: bestIndex,
+                rag_chunks: contextChunks.length,
               } as any,
               durationMs: Date.now() - start,
               finishedAt: new Date(),
@@ -695,6 +736,65 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             }
           }
 
+        async ragIndexText(dto: { source_name: string; text: string; project_id?: number }) {
+            const project = dto.project_id
+              ? await this.projects.findById(dto.project_id)
+              : await this.projects.findOrCreateDefault()
+
+            const task = await this.tasks.save(
+              this.tasks.create({
+                taskType: 'rag_index',
+                status: 'running',
+                stage: 'embed',
+                inputJson: { project_id: project.id, source_name: dto.source_name, text_len: dto.text.length },
+                startedAt: new Date(),
+              }),
+            )
+            try {
+              const start = Date.now()
+              const res = await this.ai.indexRagText(project.id, dto.source_name, dto.text)
+              const data = (res.data ?? {}) as {
+                source_name?: string
+                chunks?: number
+                failed?: Array<{ source_name: string; error: string }>
+                model?: string | null
+                provider?: string | null
+              }
+              await this.tasks.update(task.id, {
+                status: 'completed',
+                stage: 'done',
+                outputJson: {
+                  source_name: data.source_name ?? dto.source_name,
+                  chunks: data.chunks ?? 0,
+                  failed: data.failed ?? [],
+                } as any,
+                durationMs: Date.now() - start,
+                traceId: res.trace_id ?? null,
+                fallbackCount: res.data?.fallback_count ?? 0,
+                modelProvider: data.provider ?? null,
+                modelName: data.model ?? null,
+                finishedAt: new Date(),
+              })
+              return {
+                taskId: task.id,
+                projectId: project.id,
+                sourceName: data.source_name ?? dto.source_name,
+                chunks: data.chunks ?? 0,
+                failed: data.failed ?? [],
+                model: data.model ?? null,
+                provider: data.provider ?? null,
+              }
+            } catch (e) {
+              await this.tasks.update(task.id, {
+                status: 'failed',
+                stage: null,
+                errorMessage: e instanceof Error ? e.message : String(e),
+                finishedAt: new Date(),
+              })
+              throw e
+            }
+          }
+
         async ragList(projectId?: number) {
             const project = projectId
               ? await this.projects.findById(projectId)
@@ -713,6 +813,31 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               projectId: project.id,
               totalChunks: data.total_chunks ?? 0,
               sources: data.sources ?? [],
+            }
+          }
+
+        async ragDeleteSource(dto: { source_url: string; project_id?: number }) {
+            const project = dto.project_id
+              ? await this.projects.findById(dto.project_id)
+              : await this.projects.findOrCreateDefault()
+            const res = await this.ai.deleteRagSource(project.id, dto.source_url)
+            const data = (res.data ?? {}) as { deleted?: number }
+            return {
+              projectId: project.id,
+              sourceUrl: dto.source_url,
+              deleted: data.deleted ?? 0,
+            }
+          }
+
+        async ragClear(projectId?: number) {
+            const project = projectId
+              ? await this.projects.findById(projectId)
+              : await this.projects.findOrCreateDefault()
+            const res = await this.ai.clearRagSources(project.id)
+            const data = (res.data ?? {}) as { deleted?: number }
+            return {
+              projectId: project.id,
+              deleted: data.deleted ?? 0,
             }
           }
 

@@ -41,8 +41,17 @@ let AiClientService = class AiClientService {
     async indexRag(projectId, urls) {
         return this.post('/rag/index', { project_id: projectId, urls });
     }
+    async indexRagText(projectId, sourceName, text) {
+        return this.post('/rag/index-text', { project_id: projectId, source_name: sourceName, text });
+    }
     async listRag(projectId) {
         return this.get('/rag/list', { project_id: projectId });
+    }
+    async deleteRagSource(projectId, sourceUrl) {
+        return this.post('/rag/delete-source', { project_id: projectId, source_url: sourceUrl });
+    }
+    async clearRagSources(projectId) {
+        return this.post('/rag/clear', { project_id: projectId });
     }
     async auditPage(dto) {
         return this.post('/audit/page', { html: dto.html, url: dto.url, keyword: dto.keyword });

@@ -52,10 +52,12 @@ export declare class ArticlesService {
         provider: any;
         latencyMs: number;
     }>;
+    private searchRagChunks;
     generateArticle(dto: {
         keyword: string;
         outline: OutlineDraft;
         context_chunks?: RagChunk[];
+        with_rag?: boolean;
         project_id?: number;
         keyword_id?: number;
         staged?: boolean;
@@ -83,6 +85,7 @@ export declare class ArticlesService {
         outline: OutlineDraft;
         stage_key: string;
         context_chunks?: RagChunk[];
+        with_rag?: boolean;
         provider?: string;
         model?: string;
         project_id?: number;
@@ -100,6 +103,7 @@ export declare class ArticlesService {
         keyword: string;
         outline: OutlineDraft;
         context_chunks?: RagChunk[];
+        with_rag?: boolean;
         project_id?: number;
         models: Array<{
             provider: string;
@@ -207,6 +211,22 @@ export declare class ArticlesService {
         model: string | null;
         provider: string | null;
     }>;
+    ragIndexText(dto: {
+        source_name: string;
+        text: string;
+        project_id?: number;
+    }): Promise<{
+        taskId: number;
+        projectId: number;
+        sourceName: string;
+        chunks: number;
+        failed: {
+            source_name: string;
+            error: string;
+        }[];
+        model: string | null;
+        provider: string | null;
+    }>;
     ragList(projectId?: number): Promise<{
         projectId: number;
         totalChunks: number;
@@ -216,6 +236,18 @@ export declare class ArticlesService {
             first_indexed_at?: string | null;
             last_indexed_at?: string | null;
         }[];
+    }>;
+    ragDeleteSource(dto: {
+        source_url: string;
+        project_id?: number;
+    }): Promise<{
+        projectId: number;
+        sourceUrl: string;
+        deleted: number;
+    }>;
+    ragClear(projectId?: number): Promise<{
+        projectId: number;
+        deleted: number;
     }>;
 }
 export {};

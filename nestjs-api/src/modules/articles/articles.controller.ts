@@ -47,6 +47,10 @@ import { ArticlesService } from './articles.service'
       @IsOptional()
       @Type(() => Boolean)
       staged?: boolean
+
+      @IsOptional()
+      @Type(() => Boolean)
+      with_rag?: boolean
     }
 
     export class RegenerateStageDto {
@@ -74,6 +78,10 @@ import { ArticlesService } from './articles.service'
       model?: string
 
       @IsOptional()
+      @Type(() => Boolean)
+      with_rag?: boolean
+
+      @IsOptional()
       @Type(() => Number)
       @IsInt()
       project_id?: number
@@ -99,6 +107,10 @@ import { ArticlesService } from './articles.service'
         @IsOptional()
         @IsArray()
         context_chunks?: Array<{ source_url: string; chunk: string }>
+
+        @IsOptional()
+        @Type(() => Boolean)
+        with_rag?: boolean
 
         @IsOptional()
         @Type(() => Number)
@@ -179,6 +191,39 @@ import { ArticlesService } from './articles.service'
         project_id?: number
       }
 
+    export class RagIndexTextDto {
+        @IsString()
+        @IsNotEmpty()
+        source_name: string
+
+        @IsString()
+        @IsNotEmpty()
+        text: string
+
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+      }
+
+    export class RagSourceDeleteDto {
+        @IsString()
+        @IsNotEmpty()
+        source_url: string
+
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+      }
+
+    export class RagClearDto {
+        @IsOptional()
+        @Type(() => Number)
+        @IsInt()
+        project_id?: number
+      }
+
 
     export class UpdateArticleDto {
       @IsOptional()
@@ -252,6 +297,21 @@ import { ArticlesService } from './articles.service'
       @Post('rag/index')
       ragIndex(@Body() dto: RagIndexDto) {
         return this.articles.ragIndex(dto)
+      }
+
+      @Post('rag/index-text')
+      ragIndexText(@Body() dto: RagIndexTextDto) {
+        return this.articles.ragIndexText(dto)
+      }
+
+      @Post('rag/delete-source')
+      ragDeleteSource(@Body() dto: RagSourceDeleteDto) {
+        return this.articles.ragDeleteSource(dto)
+      }
+
+      @Post('rag/clear')
+      ragClear(@Body() dto: RagClearDto) {
+        return this.articles.ragClear(dto.project_id)
       }
 
       @Get('rag/list')

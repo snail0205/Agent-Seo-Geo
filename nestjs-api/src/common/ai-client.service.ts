@@ -71,8 +71,20 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
       return this.post('/rag/index', { project_id: projectId, urls })
     }
 
+    async indexRagText(projectId: number, sourceName: string, text: string): Promise<AiResponse> {
+      return this.post('/rag/index-text', { project_id: projectId, source_name: sourceName, text })
+    }
+
     async listRag(projectId: number):Promise<AiResponse> {
       return this.get('/rag/list', { project_id: projectId })
+    }
+
+    async deleteRagSource(projectId: number, sourceUrl: string): Promise<AiResponse> {
+      return this.post('/rag/delete-source', { project_id: projectId, source_url: sourceUrl })
+    }
+
+    async clearRagSources(projectId: number): Promise<AiResponse> {
+      return this.post('/rag/clear', { project_id: projectId })
     }
 
     async auditPage(dto: { html: string; url?: string; keyword?: string }): Promise<AiResponse> {
