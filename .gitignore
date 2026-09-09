@@ -9,3 +9,7 @@ __pycache__/
 *.pyc
 .venv/
 !.env.example
+
+# Runtime logs & scratch artifacts
+*.log
+expand_nopid.json
