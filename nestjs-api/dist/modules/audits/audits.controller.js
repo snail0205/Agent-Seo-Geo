@@ -59,12 +59,21 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], RewriteAuditDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], RewriteAuditDto.prototype, "project_id", void 0);
 let AuditsController = class AuditsController {
     constructor(audits) {
         this.audits = audits;
     }
     list(projectId) {
         return this.audits.list(projectId ? Number(projectId) : undefined);
+    }
+    geoSummary(projectId) {
+        return this.audits.geoSummary(projectId ? Number(projectId) : undefined);
     }
     findOne(id) {
         return this.audits.findOne(id);
@@ -84,6 +93,13 @@ __decorate([
     __metadata("design:paramtypes", [String]),
     __metadata("design:returntype", void 0)
 ], AuditsController.prototype, "list", null);
+__decorate([
+    (0, common_1.Get)('geo-summary'),
+    __param(0, (0, common_1.Query)('project_id')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String]),
+    __metadata("design:returntype", void 0)
+], AuditsController.prototype, "geoSummary", null);
 __decorate([
     (0, common_1.Get)(':id'),
     __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),

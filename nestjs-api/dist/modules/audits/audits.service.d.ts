@@ -16,6 +16,15 @@ export interface RewriteSuggestion {
     recommendation: string;
     reason: string;
 }
+export interface GeoCheck {
+    label: string;
+    ok: boolean;
+    detail: string;
+}
+export interface GeoReport {
+    score: number;
+    checks: GeoCheck[];
+}
 export declare class AuditsService {
     private readonly reports;
     private readonly tasks;
@@ -34,6 +43,7 @@ export declare class AuditsService {
         reportId: number;
         url: string | null;
         score: number;
+        geo: GeoReport | null;
         categoryScores: Record<string, number>;
         issues: AuditIssue[];
         suggestions: string[];
@@ -43,6 +53,7 @@ export declare class AuditsService {
         html?: string;
         url?: string;
         keyword?: string;
+        project_id?: number;
     }): Promise<{
         taskId: number;
         suggestions: RewriteSuggestion[];
@@ -52,6 +63,32 @@ export declare class AuditsService {
         modelError: string | null;
         auditScore: number | null;
         issueCount: number;
+    }>;
+    geoSummary(projectId?: number): Promise<{
+        totalAudits: number;
+        avgGeoScore: number;
+        best: number | null;
+        worst: number | null;
+        coverage: number;
+        checks: {
+            label: string;
+            passed: number;
+            total: number;
+            rate: number;
+        }[];
+        trend: {
+            date: string;
+            avgScore: number | null;
+            count: number;
+        }[];
+        recent: {
+            id: number;
+            url: string | null;
+            seoScore: number;
+            geoScore: number;
+            checks: GeoCheck[];
+            createdAt: Date;
+        }[];
     }>;
     private fetchHtml;
 }

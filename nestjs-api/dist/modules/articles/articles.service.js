@@ -507,11 +507,14 @@ let ArticlesService = class ArticlesService {
         };
     }
     async geoEnhance(dto) {
+        const project = dto.project_id
+            ? await this.projects.findById(dto.project_id)
+            : await this.projects.findOrCreateDefault();
         const task = await this.tasks.save(this.tasks.create({
             taskType: 'geo_enhance',
             status: 'running',
             stage: 'llm_call',
-            inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null },
+            inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null, project_id: project.id },
             startedAt: new Date(),
         }));
         try {

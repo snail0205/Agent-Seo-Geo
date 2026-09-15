@@ -21,6 +21,8 @@ const tasks_module_1 = require("./modules/tasks/tasks.module");
 const audits_module_1 = require("./modules/audits/audits.module");
 const model_configs_module_1 = require("./modules/model-config/model-configs.module");
 const backlins_module_1 = require("./modules/backlinks/backlins.module");
+const citations_module_1 = require("./modules/citations/citations.module");
+const reports_module_1 = require("./modules/reports/reports.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -44,6 +46,8 @@ exports.AppModule = AppModule = __decorate([
             audits_module_1.AuditsModule,
             model_configs_module_1.ModelConfigsModule,
             backlins_module_1.BacklinksModule,
+            citations_module_1.CitationsModule,
+            reports_module_1.ReportsModule,
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: dev_auth_guard_1.DevAuthGuard },

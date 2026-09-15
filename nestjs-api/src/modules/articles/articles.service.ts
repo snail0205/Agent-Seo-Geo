@@ -615,13 +615,17 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           }
         }
 
-        async geoEnhance(dto: { html: string; url?: string; keyword?: string; provider?: string; model?: string }) {
+        async geoEnhance(dto: { html: string; url?: string; keyword?: string; provider?: string; model?: string; project_id?: number }) {
+          const project = dto.project_id
+            ? await this.projects.findById(dto.project_id)
+            : await this.projects.findOrCreateDefault()
+
           const task = await this.tasks.save(
             this.tasks.create({
               taskType: 'geo_enhance',
               status: 'running',
               stage: 'llm_call',
-              inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null },
+              inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null, project_id: project.id },
               startedAt: new Date(),
             }),
           )

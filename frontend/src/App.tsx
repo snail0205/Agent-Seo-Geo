@@ -27,6 +27,9 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
   import ModelConfigCenter from "@/pages/ModelConfigCenter"
   import ArticleLibrary from "@/pages/ArticleLibrary"
   import Backlinks from "@/pages/Backlinks"
+  import GeoPerformance from "@/pages/GeoPerformance"
+  import Citations from "@/pages/Citations"
+  import Reports from "@/pages/Reports"
   import ProjectSelector from "@/components/ProjectSelector"
 
 
@@ -166,6 +169,9 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
                 <Route path="/tasks" element={<TaskCenter />} />
                 <Route path="/model-config" element={<ModelConfigCenter />} />
                 <Route path="/backlinks" element={<Backlinks />} />
+                <Route path="/geo" element={<GeoPerformance />} />
+                <Route path="/citations" element={<Citations />} />
+                <Route path="/reports" element={<Reports />} />
                 <Route path="*" element={<Placeholder />} />
               </Routes>
             </main>

@@ -23,17 +23,22 @@ export class RunAuditDto {
   }
 
   export class RewriteAuditDto {
-    @IsOptional()
-    @IsString()
-    html?: string
+      @IsOptional()
+      @IsString()
+      html?: string
 
-    @IsOptional()
-    @IsString()
-    url?: string
+      @IsOptional()
+      @IsString()
+      url?: string
 
-    @IsOptional()
-    @IsString()
-    keyword?: string
+      @IsOptional()
+      @IsString()
+      keyword?: string
+
+      @IsOptional()
+      @Type(() => Number)
+      @IsInt()
+      project_id?: number
   }
 
 @Controller('audits')
@@ -43,6 +48,11 @@ export class RunAuditDto {
     @Get()
     list(@Query('project_id') projectId?: string) {
       return this.audits.list(projectId ? Number(projectId) : undefined)
+    }
+
+    @Get('geo-summary')
+    geoSummary(@Query('project_id') projectId?: string) {
+      return this.audits.geoSummary(projectId ? Number(projectId) : undefined)
     }
 
     @Get(':id')

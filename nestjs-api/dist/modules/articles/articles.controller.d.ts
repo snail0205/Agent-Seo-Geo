@@ -68,6 +68,7 @@ export declare class GeoEnhanceDto {
     keyword?: string;
     provider?: string;
     model?: string;
+    project_id?: number;
 }
 export declare class RagIndexDto {
     urls: string[];

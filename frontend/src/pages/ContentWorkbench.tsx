@@ -535,6 +535,7 @@
               html: article.html,
               url: undefined,
               keyword: keyword.trim() || undefined,
+              project_id: currentProjectId ?? outlineSource?.projectId,
             }),
           })
           setRewriteResult(data)
@@ -569,6 +570,7 @@
                 keyword: keyword.trim() || undefined,
                 provider: article?.provider || undefined,
                 model: article?.model || undefined,
+                project_id: currentProjectId ?? outlineSource?.projectId,
               }),
             })
             setGeoResult(data)

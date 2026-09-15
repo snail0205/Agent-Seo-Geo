@@ -204,6 +204,9 @@
       @Column({ type: 'int', default: 0 })
       score: number
 
+      @Column({ name: 'geo_score', type: 'int', nullable: true })
+      geoScore: number | null
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }
@@ -289,6 +292,37 @@
 
       @Column({ name: 'check_result', type: 'varchar', length: 32, nullable: true })
       checkResult: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    @Entity('citations')
+    export class Citation {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @ManyToOne(() => Project, { onDelete: 'CASCADE', nullable: true })
+      @JoinColumn({ name: 'project_id' })
+      project: Project | null
+
+      @Column({ length: 32 })
+      source: string
+
+      @Column({ type: 'text' })
+      query: string
+
+      @Column({ name: 'cited_url', type: 'varchar', length: 2048, nullable: true })
+      citedUrl: string | null
+
+      @Column({ type: 'text', nullable: true })
+      snippet: string | null
+
+      @Column({ length: 32, default: 'visible' })
+      status: string
+
+      @Column({ name: 'found_at', type: 'timestamptz', nullable: true })
+      foundAt: Date | null
 
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date

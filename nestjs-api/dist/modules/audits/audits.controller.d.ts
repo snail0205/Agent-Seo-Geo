@@ -9,17 +9,45 @@ export declare class RewriteAuditDto {
     html?: string;
     url?: string;
     keyword?: string;
+    project_id?: number;
 }
 export declare class AuditsController {
     private readonly audits;
     constructor(audits: AuditsService);
     list(projectId?: string): Promise<import("../../entities").AuditReport[]>;
+    geoSummary(projectId?: string): Promise<{
+        totalAudits: number;
+        avgGeoScore: number;
+        best: number | null;
+        worst: number | null;
+        coverage: number;
+        checks: {
+            label: string;
+            passed: number;
+            total: number;
+            rate: number;
+        }[];
+        trend: {
+            date: string;
+            avgScore: number | null;
+            count: number;
+        }[];
+        recent: {
+            id: number;
+            url: string | null;
+            seoScore: number;
+            geoScore: number;
+            checks: import("./audits.service").GeoCheck[];
+            createdAt: Date;
+        }[];
+    }>;
     findOne(id: number): Promise<import("../../entities").AuditReport>;
     run(dto: RunAuditDto): Promise<{
         taskId: number;
         reportId: number;
         url: string | null;
         score: number;
+        geo: import("./audits.service").GeoReport | null;
         categoryScores: Record<string, number>;
         issues: import("./audits.service").AuditIssue[];
         suggestions: string[];

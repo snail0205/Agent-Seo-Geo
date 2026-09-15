@@ -137,7 +137,12 @@ function scoreColor(score: number) {
       try {
         const data = await api<RewriteResult>("/api/audits/rewrite", {
           method: "POST",
-          body: JSON.stringify({ url: u || undefined, keyword: k || undefined, html: html.trim() }),
+          body: JSON.stringify({
+            url: u || undefined,
+            keyword: k || undefined,
+            html: html.trim(),
+            project_id: currentProjectId ?? undefined,
+          }),
         })
         setRewriteResult(data)
       } catch (e) {

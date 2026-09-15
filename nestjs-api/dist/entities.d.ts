@@ -61,6 +61,7 @@ export declare class AuditReport {
     auditType: string;
     resultJson: Record<string, unknown> | null;
     score: number;
+    geoScore: number | null;
     createdAt: Date;
 }
 export declare class ModelConfig {
@@ -89,5 +90,16 @@ export declare class Backlink {
     notes: string | null;
     lastCheckedAt: Date | null;
     checkResult: string | null;
+    createdAt: Date;
+}
+export declare class Citation {
+    id: number;
+    project: Project | null;
+    source: string;
+    query: string;
+    citedUrl: string | null;
+    snippet: string | null;
+    status: string;
+    foundAt: Date | null;
     createdAt: Date;
 }

@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Citation = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -276,6 +276,10 @@ __decorate([
     __metadata("design:type", Number)
 ], AuditReport.prototype, "score", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'geo_score', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], AuditReport.prototype, "geoScore", void 0);
+__decorate([
     (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
     __metadata("design:type", Date)
 ], AuditReport.prototype, "createdAt", void 0);
@@ -398,4 +402,47 @@ __decorate([
 exports.Backlink = Backlink = __decorate([
     (0, typeorm_1.Entity)('backlinks')
 ], Backlink);
+let Citation = class Citation {
+};
+exports.Citation = Citation;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], Citation.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Project, { onDelete: 'CASCADE', nullable: true }),
+    (0, typeorm_1.JoinColumn)({ name: 'project_id' }),
+    __metadata("design:type", Object)
+], Citation.prototype, "project", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32 }),
+    __metadata("design:type", String)
+], Citation.prototype, "source", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'text' }),
+    __metadata("design:type", String)
+], Citation.prototype, "query", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'cited_url', type: 'varchar', length: 2048, nullable: true }),
+    __metadata("design:type", Object)
+], Citation.prototype, "citedUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Citation.prototype, "snippet", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32, default: 'visible' }),
+    __metadata("design:type", String)
+], Citation.prototype, "status", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'found_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Citation.prototype, "foundAt", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Citation.prototype, "createdAt", void 0);
+exports.Citation = Citation = __decorate([
+    (0, typeorm_1.Entity)('citations')
+], Citation);
 //# sourceMappingURL=entities.js.map

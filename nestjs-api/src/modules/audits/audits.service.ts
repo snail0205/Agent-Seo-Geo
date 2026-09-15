@@ -21,6 +21,25 @@ export interface RewriteSuggestion {
     reason: string
 }
 
+export interface GeoCheck {
+    label: string
+    ok: boolean
+    detail: string
+}
+
+export interface GeoReport {
+    score: number
+    checks: GeoCheck[]
+}
+
+const GEO_LABELS = [
+    'answer_block',
+    'list_structure',
+    'table_structure',
+    'faq_structure',
+    'schema_jsonld',
+]
+
 const WEIGHTS: Record<string, number> = {
     h1: 15,
     hierarchy: 15,
@@ -92,24 +111,31 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
       try {
         const start = Date.now()
         const res = await this.ai.auditPage({ html, url: dto.url, keyword: dto.keyword })
-        const audit = (res.data ?? {}) as { score?: number; issues?: AuditIssue[]; suggestions?: string[] }
+        const audit = (res.data ?? {}) as {
+          score?: number
+          issues?: AuditIssue[]
+          suggestions?: string[]
+          geo?: GeoReport | null
+        }
         const issues = audit.issues ?? []
         const score = audit.score ?? 0
+        const geo = audit.geo ?? null
 
         const row = await this.reports.save(
           this.reports.create({
             project,
             url: dto.url ?? null,
             auditType: 'page',
-            resultJson: { issues, suggestions: audit.suggestions ?? [] },
+            resultJson: { issues, suggestions: audit.suggestions ?? [], geo },
             score,
+            geoScore: geo?.score ?? null,
           }),
         )
 
         await this.tasks.update(task.id, {
           status: 'completed',
           stage: 'done',
-          outputJson: { report_id: row.id, score, issue_count: issues.length },
+          outputJson: { report_id: row.id, score, geo_score: geo?.score ?? null, issue_count: issues.length } as any,
           durationMs: Date.now() - start,
           traceId: res.trace_id ?? null,
           fallbackCount: res.data?.fallback_count ?? 0,
@@ -121,6 +147,7 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           reportId: row.id,
           url: dto.url ?? null,
           score,
+          geo,
           categoryScores: categoryScores(issues),
           issues,
           suggestions: audit.suggestions ?? [],
@@ -137,19 +164,23 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
       }
     }
 
-    async rewrite(dto: { html?: string; url?: string; keyword?: string }) {
-      const html = dto.html?.trim() || (dto.url ? await this.fetchHtml(dto.url) : '')
-      if (!html) throw new BadRequestException('请提供 HTML 或可访问的 URL')
+    async rewrite(dto: { html?: string; url?: string; keyword?: string; project_id?: number }) {
+        const html = dto.html?.trim() || (dto.url ? await this.fetchHtml(dto.url) : '')
+        if (!html) throw new BadRequestException('请提供 HTML 或可访问的 URL')
 
-      const task = await this.tasks.save(
-        this.tasks.create({
-          taskType: 'audit_rewrite',
-          status: 'running',
-          stage: 'llm_call',
-          inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length },
-          startedAt: new Date(),
-        }),
-      )
+        const project = dto.project_id
+          ? await this.projects.findById(dto.project_id)
+          : await this.projects.findOrCreateDefault()
+
+        const task = await this.tasks.save(
+          this.tasks.create({
+            taskType: 'audit_rewrite',
+            status: 'running',
+            stage: 'llm_call',
+            inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
+            startedAt: new Date(),
+          }),
+        )
       try {
         const start = Date.now()
         const res = await this.ai.rewriteSuggestions({ html, url: dto.url, keyword: dto.keyword })
@@ -198,6 +229,81 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           finishedAt: new Date(),
         })
         throw e
+      }
+    }
+
+    async geoSummary(projectId?: number) {
+      const where = projectId ? { project: { id: projectId } } : {}
+      const reports = await this.reports.find({
+        where,
+        order: { id: 'DESC' },
+        take: 200,
+      })
+
+      // 只统计带 geo 的报告(旧数据无 geo,不参与聚合,避免污染均值)
+      const items: { report: AuditReport; geo: GeoReport }[] = []
+      for (const r of reports) {
+        const geo = (r.resultJson?.geo ?? null) as GeoReport | null
+        if (geo && Array.isArray(geo.checks)) items.push({ report: r, geo })
+      }
+
+      const scores = items.map((i) => i.geo.score)
+
+      const checks = GEO_LABELS.map((label) => {
+        let total = 0
+        let passed = 0
+        for (const { geo } of items) {
+          const c = geo.checks.find((x) => x.label === label)
+          if (!c) continue
+          total += 1
+          if (c.ok) passed += 1
+        }
+        return { label, passed, total, rate: total ? Math.round((100 * passed) / total) : 0 }
+      })
+      const coverage = checks.length
+        ? Math.round(checks.reduce((s, c) => s + c.rate, 0) / checks.length)
+        : 0
+
+      const days = 14
+      const now = new Date()
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
+      const buckets: { date: string; sum: number; count: number }[] = []
+      for (let i = days - 1; i >= 0; i--) {
+        const d = new Date(today.getFullYear(), today.getMonth(), today.getDate() - i)
+        buckets.push({ date: `${d.getMonth() + 1}/${d.getDate()}`, sum: 0, count: 0 })
+      }
+      for (const { report, geo } of items) {
+        const d = new Date(report.createdAt)
+        const day = new Date(d.getFullYear(), d.getMonth(), d.getDate())
+        const idx = Math.round((today.getTime() - day.getTime()) / 86400000)
+        if (idx >= 0 && idx < days) {
+          const b = buckets[days - 1 - idx]
+          b.sum += geo.score
+          b.count += 1
+        }
+      }
+      const trend = buckets.map((b) => ({
+        date: b.date,
+        avgScore: b.count ? Math.round(b.sum / b.count) : null,
+        count: b.count,
+      }))
+
+      return {
+        totalAudits: items.length,
+        avgGeoScore: scores.length ? Math.round(scores.reduce((a, b) => a + b, 0) / scores.length) : 0,
+        best: scores.length ? Math.max(...scores) : null,
+        worst: scores.length ? Math.min(...scores) : null,
+        coverage,
+        checks,
+        trend,
+        recent: items.slice(0, 10).map(({ report, geo }) => ({
+          id: report.id,
+          url: report.url,
+          seoScore: report.score,
+          geoScore: geo.score,
+          checks: geo.checks,
+          createdAt: report.createdAt,
+        })),
       }
     }
 

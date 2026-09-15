@@ -173,6 +173,7 @@ export declare class ArticlesService {
         keyword?: string;
         provider?: string;
         model?: string;
+        project_id?: number;
     }): Promise<{
         taskId: number;
         html: string;

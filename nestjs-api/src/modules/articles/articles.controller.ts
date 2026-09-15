@@ -158,26 +158,31 @@ import { ArticlesService } from './articles.service'
     }
 
     export class GeoEnhanceDto {
-        @IsString()
-        @IsNotEmpty()
-        html: string
+          @IsString()
+          @IsNotEmpty()
+          html: string
 
-        @IsOptional()
-        @IsString()
-        url?: string
+          @IsOptional()
+          @IsString()
+          url?: string
 
-        @IsOptional()
-        @IsString()
-        keyword?: string
+          @IsOptional()
+          @IsString()
+          keyword?: string
 
-        @IsOptional()
-        @IsString()
-        provider?: string
+          @IsOptional()
+          @IsString()
+          provider?: string
 
-        @IsOptional()
-        @IsString()
-        model?: string
-    }
+          @IsOptional()
+          @IsString()
+          model?: string
+
+          @IsOptional()
+          @Type(() => Number)
+          @IsInt()
+          project_id?: number
+      }
 
     export class RagIndexDto {
         @IsArray()

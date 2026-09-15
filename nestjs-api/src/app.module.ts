@@ -12,6 +12,8 @@ import { TasksModule } from './modules/tasks/tasks.module'
 import { AuditsModule } from './modules/audits/audits.module'
 import { ModelConfigsModule } from './modules/model-config/model-configs.module'
 import { BacklinksModule } from './modules/backlinks/backlins.module'
+import { CitationsModule } from './modules/citations/citations.module'
+import { ReportsModule } from './modules/reports/reports.module'
 
   @Module({
       imports: [
@@ -32,6 +34,8 @@ import { BacklinksModule } from './modules/backlinks/backlins.module'
         AuditsModule,
         ModelConfigsModule,
         BacklinksModule,
+        CitationsModule,
+        ReportsModule,
       ],
       providers: [
         { provide: APP_GUARD, useClass: DevAuthGuard },
