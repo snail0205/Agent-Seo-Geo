@@ -11,13 +11,14 @@ const common_1 = require("@nestjs/common");
 const app_module_1 = require("../app.module");
 const articles_module_1 = require("../modules/articles/articles.module");
 const keywords_module_1 = require("../modules/keywords/keywords.module");
+const serp_module_1 = require("../modules/serp/serp.module");
 const worker_service_1 = require("./worker.service");
 let WorkerModule = class WorkerModule {
 };
 exports.WorkerModule = WorkerModule;
 exports.WorkerModule = WorkerModule = __decorate([
     (0, common_1.Module)({
-        imports: [app_module_1.AppModule, articles_module_1.ArticlesModule, keywords_module_1.KeywordsModule],
+        imports: [app_module_1.AppModule, articles_module_1.ArticlesModule, keywords_module_1.KeywordsModule, serp_module_1.SerpModule],
         providers: [worker_service_1.WorkerService],
         exports: [worker_service_1.WorkerService],
     })

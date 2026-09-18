@@ -1,6 +1,7 @@
 import { Repository } from 'typeorm';
 import { AiTask } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
 export interface SerpResult {
     position: number;
@@ -26,6 +27,7 @@ export declare class SerpService {
     private readonly tasks;
     private readonly ai;
     private readonly projects;
-    constructor(tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
-    search(query: string, limit: number, projectId?: number): Promise<SerpSearchResult>;
+    private readonly progress;
+    constructor(tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
+    search(query: string, limit: number, projectId?: number, taskId?: number): Promise<SerpSearchResult>;
 }

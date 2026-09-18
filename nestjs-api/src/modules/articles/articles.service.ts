@@ -686,22 +686,23 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           }
         }
 
-        async ragIndex(dto: { urls: string[]; project_id?: number }) {
+        async ragIndex(dto: { urls: string[]; project_id?: number; task_id?: number }) {
             const project = dto.project_id
               ? await this.projects.findById(dto.project_id)
               : await this.projects.findOrCreateDefault()
 
-            const task = await this.tasks.save(
-              this.tasks.create({
-                taskType: 'rag_index',
-                status: 'running',
-                stage: 'crawl',
-                inputJson: { project_id: project.id, urls: dto.urls },
-                startedAt: new Date(),
-              }),
-            )
+            const task = dto.task_id
+              ? { id: dto.task_id }
+              : await this.progress.createRunning({
+                  taskType: 'rag_index',
+                  stage: 'crawl',
+                  inputJson: { project_id: project.id, urls: dto.urls },
+                })
             try {
               const start = Date.now()
+              // 抓取+清洗+分块+向量化在 ai-service 内一次完成,网关侧只能给出粗粒度阶段,
+              // 不假造中间百分比(进度是给人看的,掺假数字比没有更糟)
+              await this.progress.stage(task.id, 'crawl', 10, `抓取并切分 ${dto.urls.length} 个页面`)
               const res = await this.ai.indexRag(project.id, dto.urls)
               const data = (res.data ?? {}) as {
                 urls?: number
@@ -711,22 +712,25 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 model?: string | null
                 provider?: string | null
               }
-              await this.tasks.update(task.id, {
-                status: 'completed',
-                stage: 'done',
-                outputJson: {
-                  urls: data.urls ?? 0,
-                  indexed_urls: data.indexed_urls ?? 0,
-                  chunks: data.chunks ?? 0,
-                  failed: data.failed ?? [],
-                } as any,
-                durationMs: Date.now() - start,
-                traceId: res.trace_id ?? null,
-                fallbackCount: res.data?.fallback_count ?? 0,
-                modelProvider: data.provider ?? null,
-                modelName: data.model ?? null,
-                finishedAt: new Date(),
-              })
+              await this.progress.finish(
+                task.id,
+                {
+                  status: 'completed',
+                  stage: 'done',
+                  outputJson: {
+                    urls: data.urls ?? 0,
+                    indexed_urls: data.indexed_urls ?? 0,
+                    chunks: data.chunks ?? 0,
+                    failed: data.failed ?? [],
+                  } as any,
+                  durationMs: Date.now() - start,
+                  traceId: res.trace_id ?? null,
+                  fallbackCount: res.data?.fallback_count ?? 0,
+                  modelProvider: data.provider ?? null,
+                  modelName: data.model ?? null,
+                },
+                `入库 ${data.chunks ?? 0} 个分块(成功 ${data.indexed_urls ?? 0} 个页面)`,
+              )
               return {
                 taskId: task.id,
                 projectId: project.id,
@@ -738,32 +742,26 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 provider: data.provider ?? null,
               }
             } catch (e) {
-              await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-              })
+              await this.progress.fail(task.id, e)
               throw e
             }
           }
 
-        async ragIndexText(dto: { source_name: string; text: string; project_id?: number }) {
+        async ragIndexText(dto: { source_name: string; text: string; project_id?: number; task_id?: number }) {
             const project = dto.project_id
               ? await this.projects.findById(dto.project_id)
               : await this.projects.findOrCreateDefault()
 
-            const task = await this.tasks.save(
-              this.tasks.create({
-                taskType: 'rag_index',
-                status: 'running',
-                stage: 'embed',
-                inputJson: { project_id: project.id, source_name: dto.source_name, text_len: dto.text.length },
-                startedAt: new Date(),
-              }),
-            )
+            const task = dto.task_id
+              ? { id: dto.task_id }
+              : await this.progress.createRunning({
+                  taskType: 'rag_index',
+                  stage: 'embed',
+                  inputJson: { project_id: project.id, source_name: dto.source_name, text_len: dto.text.length },
+                })
             try {
               const start = Date.now()
+              await this.progress.stage(task.id, 'embed', 10, `向量化素材「${dto.source_name}」`)
               const res = await this.ai.indexRagText(project.id, dto.source_name, dto.text)
               const data = (res.data ?? {}) as {
                 source_name?: string
@@ -772,21 +770,24 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 model?: string | null
                 provider?: string | null
               }
-              await this.tasks.update(task.id, {
-                status: 'completed',
-                stage: 'done',
-                outputJson: {
-                  source_name: data.source_name ?? dto.source_name,
-                  chunks: data.chunks ?? 0,
-                  failed: data.failed ?? [],
-                } as any,
-                durationMs: Date.now() - start,
-                traceId: res.trace_id ?? null,
-                fallbackCount: res.data?.fallback_count ?? 0,
-                modelProvider: data.provider ?? null,
-                modelName: data.model ?? null,
-                finishedAt: new Date(),
-              })
+              await this.progress.finish(
+                task.id,
+                {
+                  status: 'completed',
+                  stage: 'done',
+                  outputJson: {
+                    source_name: data.source_name ?? dto.source_name,
+                    chunks: data.chunks ?? 0,
+                    failed: data.failed ?? [],
+                  } as any,
+                  durationMs: Date.now() - start,
+                  traceId: res.trace_id ?? null,
+                  fallbackCount: res.data?.fallback_count ?? 0,
+                  modelProvider: data.provider ?? null,
+                  modelName: data.model ?? null,
+                },
+                `素材「${data.source_name ?? dto.source_name}」已入库 ${data.chunks ?? 0} 个分块`,
+              )
               return {
                 taskId: task.id,
                 projectId: project.id,
@@ -797,12 +798,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 provider: data.provider ?? null,
               }
             } catch (e) {
-              await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-              })
+              await this.progress.fail(task.id, e)
               throw e
             }
           }

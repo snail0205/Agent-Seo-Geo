@@ -37,9 +37,15 @@ export class QueueService implements OnModuleDestroy {
   private readonly logger = new Logger(QueueService.name)
   private readonly url = process.env.REDIS_URL || 'redis://localhost:6379'
 
-  /** 命令连接(BRPOPLPUSH 等阻塞命令需 maxRetriesPerRequest: null,单独一条连接) */
+  /** 命令连接(非阻塞命令共用一条) */
   private cmd: Redis | null = null
-  private blocking: Redis | null = null
+  /**
+   * 阻塞连接:每个并发槽一条,不能共用。
+   * 共用时 ioredis 会把第二条 BRPOPLPUSH 排在客户端缓冲区里,服务端任意时刻
+   * 只有一条命令真正阻塞,任务必须等到当前 5s 阻塞窗口超时才被领取 —— 实测
+   * 入队到开始稳定延迟 5.0~5.2 秒(见 commit 里的验证数据)。
+   */
+  private readonly blocking = new Map<string, Redis>()
   private sub: Redis | null = null
 
   private readonly listeners = new Map<number, Set<Listener>>()
@@ -48,20 +54,39 @@ export class QueueService implements OnModuleDestroy {
 
   // ---------- 连接管理 ----------
 
-  private client(kind: 'cmd' | 'blocking'): Redis {
-    const existing = kind === 'cmd' ? this.cmd : this.blocking
-    if (existing) return existing
+  private client(kind: 'cmd'): Redis {
+    if (this.cmd && kind === 'cmd') return this.cmd
     const conn = new Redis(this.url, {
-      maxRetriesPerRequest: kind === 'blocking' ? null : 2,
+      maxRetriesPerRequest: 2,
       // 连接建立前发出的命令先入队(启动瞬间必然发生),否则直接抛
       // "Stream isn't writeable and enableOfflineQueue options is false"
       enableOfflineQueue: true,
-      // cmd 连接加命令超时:Redis 真挂掉时接口要在秒级失败,而不是挂到 socket 超时;
-      // blocking 连接绝不能设(BRPOPLPUSH 本来就是长阻塞)
-      commandTimeout: kind === 'blocking' ? undefined : 3000,
+      // 命令超时:Redis 真挂掉时接口要在秒级失败,而不是挂到 socket 超时
+      commandTimeout: 3000,
       lazyConnect: false,
       retryStrategy: (times) => Math.min(times * 200, 3000),
     })
+    this.attach(conn)
+    this.cmd = conn
+    return conn
+  }
+
+  private blockingClient(slot: string): Redis {
+    const existing = this.blocking.get(slot)
+    if (existing) return existing
+    const conn = new Redis(this.url, {
+      // 阻塞命令的规范要求:不能因超时重试而打断 BRPOPLPUSH
+      maxRetriesPerRequest: null,
+      enableOfflineQueue: true,
+      lazyConnect: false,
+      retryStrategy: (times) => Math.min(times * 200, 3000),
+    })
+    this.attach(conn)
+    this.blocking.set(slot, conn)
+    return conn
+  }
+
+  private attach(conn: Redis): void {
     conn.on('error', (e) => {
       if (!this.loggedDown) {
         this.loggedDown = true
@@ -71,9 +96,6 @@ export class QueueService implements OnModuleDestroy {
     conn.on('ready', () => {
       this.loggedDown = false
     })
-    if (kind === 'cmd') this.cmd = conn
-    else this.blocking = conn
-    return conn
   }
 
   // ---------- 生产者 ----------
@@ -93,7 +115,7 @@ export class QueueService implements OnModuleDestroy {
    * 超时返回 null,让 worker 循环得以检查退出信号。
    */
   async claim(workerId: string, timeoutSeconds = 5): Promise<number | null> {
-    const conn = this.client('blocking')
+    const conn = this.blockingClient(workerId)
     const raw = await conn.brpoplpush(PENDING_KEY, processingKey(workerId), timeoutSeconds)
     if (!raw) return null
     const taskId = Number(raw)
@@ -300,12 +322,13 @@ export class QueueService implements OnModuleDestroy {
   }
 
   async onModuleDestroy(): Promise<void> {
-    const conns = [this.cmd, this.blocking, this.sub].filter(Boolean) as Redis[]
+    const conns = [this.cmd, ...this.blocking.values(), this.sub].filter(Boolean) as Redis[]
     await Promise.all(
+      // quit 会等阻塞命令返回,最长等一个 timeout;失败则强制断开
       conns.map((c) => c.quit().catch(() => c.disconnect())),
     )
     this.cmd = null
-    this.blocking = null
+    this.blocking.clear()
     this.sub = null
     this.subReady = null
   }

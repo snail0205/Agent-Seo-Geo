@@ -3,6 +3,7 @@ import { QueueService } from '../common/queue.service'
 import { TaskProgressService } from '../common/task-progress.service'
 import { ArticlesService } from '../modules/articles/articles.service'
 import { KeywordsService } from '../modules/keywords/keywords.service'
+import { SerpService } from '../modules/serp/serp.service'
 
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled']
 
@@ -35,6 +36,7 @@ export class WorkerService implements OnModuleDestroy {
     private readonly progress: TaskProgressService,
     private readonly articles: ArticlesService,
     private readonly keywords: KeywordsService,
+    private readonly serp: SerpService,
   ) {}
 
   async start(): Promise<void> {
@@ -150,6 +152,37 @@ export class WorkerService implements OnModuleDestroy {
         await this.keywords.expand(
           String(payload.seed ?? ''),
           Number(payload.count ?? 10),
+          payload.project_id ? Number(payload.project_id) : undefined,
+          taskId,
+        )
+        return
+      case 'rag_index': {
+        // 同一类型支持两种入参:urls(抓页面入库)或 source_name + text(文本素材入库)
+        const urls = Array.isArray(payload.urls) ? (payload.urls as string[]) : []
+        if (urls.length > 0) {
+          await this.articles.ragIndex({
+            urls,
+            project_id: payload.project_id ? Number(payload.project_id) : undefined,
+            task_id: taskId,
+          })
+          return
+        }
+        const text = typeof payload.text === 'string' ? payload.text : ''
+        if (text.trim().length > 0) {
+          await this.articles.ragIndexText({
+            source_name: String(payload.source_name ?? 'untitled'),
+            text,
+            project_id: payload.project_id ? Number(payload.project_id) : undefined,
+            task_id: taskId,
+          })
+          return
+        }
+        throw new Error('rag_index 需要 payload.urls 或 payload.source_name + payload.text')
+      }
+      case 'serp_search':
+        await this.serp.search(
+          String(payload.query ?? ''),
+          Number(payload.limit ?? 10),
           payload.project_id ? Number(payload.project_id) : undefined,
           taskId,
         )

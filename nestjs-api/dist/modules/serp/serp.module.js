@@ -22,6 +22,7 @@ exports.SerpModule = SerpModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.AiTask]), projects_module_1.ProjectsModule],
         controllers: [serp_controller_1.SerpController],
         providers: [serp_service_1.SerpService, ai_client_service_1.AiClientService],
+        exports: [serp_service_1.SerpService],
     })
 ], SerpModule);
 //# sourceMappingURL=serp.module.js.map

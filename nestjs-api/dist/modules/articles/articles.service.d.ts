@@ -203,6 +203,7 @@ export declare class ArticlesService {
     ragIndex(dto: {
         urls: string[];
         project_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         projectId: number;
@@ -220,6 +221,7 @@ export declare class ArticlesService {
         source_name: string;
         text: string;
         project_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         projectId: number;

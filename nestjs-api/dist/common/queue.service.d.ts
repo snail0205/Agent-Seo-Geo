@@ -12,12 +12,14 @@ export declare class QueueService implements OnModuleDestroy {
     private readonly logger;
     private readonly url;
     private cmd;
-    private blocking;
+    private readonly blocking;
     private sub;
     private readonly listeners;
     private subReady;
     private loggedDown;
     private client;
+    private blockingClient;
+    private attach;
     enqueue(taskId: number): Promise<number>;
     claim(workerId: string, timeoutSeconds?: number): Promise<number | null>;
     ack(workerId: string, taskId: number): Promise<void>;

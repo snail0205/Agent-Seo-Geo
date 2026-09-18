@@ -23,23 +23,41 @@ let QueueService = QueueService_1 = class QueueService {
         this.logger = new common_1.Logger(QueueService_1.name);
         this.url = process.env.REDIS_URL || 'redis://localhost:6379';
         this.cmd = null;
-        this.blocking = null;
+        this.blocking = new Map();
         this.sub = null;
         this.listeners = new Map();
         this.subReady = null;
         this.loggedDown = false;
     }
     client(kind) {
-        const existing = kind === 'cmd' ? this.cmd : this.blocking;
-        if (existing)
-            return existing;
+        if (this.cmd && kind === 'cmd')
+            return this.cmd;
         const conn = new ioredis_1.Redis(this.url, {
-            maxRetriesPerRequest: kind === 'blocking' ? null : 2,
+            maxRetriesPerRequest: 2,
             enableOfflineQueue: true,
-            commandTimeout: kind === 'blocking' ? undefined : 3000,
+            commandTimeout: 3000,
             lazyConnect: false,
             retryStrategy: (times) => Math.min(times * 200, 3000),
         });
+        this.attach(conn);
+        this.cmd = conn;
+        return conn;
+    }
+    blockingClient(slot) {
+        const existing = this.blocking.get(slot);
+        if (existing)
+            return existing;
+        const conn = new ioredis_1.Redis(this.url, {
+            maxRetriesPerRequest: null,
+            enableOfflineQueue: true,
+            lazyConnect: false,
+            retryStrategy: (times) => Math.min(times * 200, 3000),
+        });
+        this.attach(conn);
+        this.blocking.set(slot, conn);
+        return conn;
+    }
+    attach(conn) {
         conn.on('error', (e) => {
             if (!this.loggedDown) {
                 this.loggedDown = true;
@@ -49,11 +67,6 @@ let QueueService = QueueService_1 = class QueueService {
         conn.on('ready', () => {
             this.loggedDown = false;
         });
-        if (kind === 'cmd')
-            this.cmd = conn;
-        else
-            this.blocking = conn;
-        return conn;
     }
     async enqueue(taskId) {
         const conn = this.client('cmd');
@@ -62,7 +75,7 @@ let QueueService = QueueService_1 = class QueueService {
         return depth;
     }
     async claim(workerId, timeoutSeconds = 5) {
-        const conn = this.client('blocking');
+        const conn = this.blockingClient(workerId);
         const raw = await conn.brpoplpush(PENDING_KEY, processingKey(workerId), timeoutSeconds);
         if (!raw)
             return null;
@@ -226,10 +239,10 @@ let QueueService = QueueService_1 = class QueueService {
         return { pending, processing, workers, replicas };
     }
     async onModuleDestroy() {
-        const conns = [this.cmd, this.blocking, this.sub].filter(Boolean);
+        const conns = [this.cmd, ...this.blocking.values(), this.sub].filter(Boolean);
         await Promise.all(conns.map((c) => c.quit().catch(() => c.disconnect())));
         this.cmd = null;
-        this.blocking = null;
+        this.blocking.clear();
         this.sub = null;
         this.subReady = null;
     }

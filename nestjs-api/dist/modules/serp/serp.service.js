@@ -18,30 +18,33 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const projects_service_1 = require("../projects/projects.service");
 let SerpService = class SerpService {
-    constructor(tasks, ai, projects) {
+    constructor(tasks, ai, projects, progress) {
         this.tasks = tasks;
         this.ai = ai;
         this.projects = projects;
+        this.progress = progress;
     }
-    async search(query, limit, projectId) {
+    async search(query, limit, projectId, taskId) {
         const project = projectId
             ? await this.projects.findById(projectId)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'serp_search',
-            status: 'running',
-            stage: 'fetching',
-            inputJson: { query, limit, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = taskId
+            ? { id: taskId }
+            : await this.progress.createRunning({
+                taskType: 'serp_search',
+                stage: 'fetching',
+                inputJson: { query, limit, project_id: project.id },
+            });
         const start = Date.now();
         try {
+            await this.progress.stage(task.id, 'fetching', 20, `检索 SERP:${query}`);
             const res = await this.ai.searchSerp(query, limit);
             const data = (res.data ?? {});
             const durationMs = res.duration_ms ?? Date.now() - start;
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -51,8 +54,9 @@ let SerpService = class SerpService {
                 },
                 durationMs,
                 traceId: res.trace_id ?? null,
-                finishedAt: new Date(),
-            });
+            }, data.serp_status === 'unavailable'
+                ? `SearXNG 不可用,已降级(0 条结果)`
+                : `得到 ${data.count ?? 0} 条结果`);
             return {
                 taskId: task.id,
                 projectId: project.id,
@@ -68,14 +72,7 @@ let SerpService = class SerpService {
             };
         }
         catch (e) {
-            const message = e instanceof Error ? e.message : String(e);
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: message,
-                durationMs: Date.now() - start,
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e, { durationMs: Date.now() - start });
             throw e;
         }
     }
@@ -86,6 +83,7 @@ exports.SerpService = SerpService = __decorate([
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.AiTask)),
     __metadata("design:paramtypes", [typeorm_2.Repository,
         ai_client_service_1.AiClientService,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], SerpService);
 //# sourceMappingURL=serp.service.js.map

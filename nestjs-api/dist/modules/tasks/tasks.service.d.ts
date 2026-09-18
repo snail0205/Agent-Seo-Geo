@@ -99,7 +99,7 @@ export declare class TasksService {
         } | null;
         queueError: string | null;
         supportedTypes: {
-            type: "article_generate" | "outline_generate" | "keyword_expand";
+            type: "article_generate" | "outline_generate" | "keyword_expand" | "rag_index" | "serp_search";
             label: string;
         }[];
     }>;

@@ -560,18 +560,19 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'rag_index',
-            status: 'running',
-            stage: 'crawl',
-            inputJson: { project_id: project.id, urls: dto.urls },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'rag_index',
+                stage: 'crawl',
+                inputJson: { project_id: project.id, urls: dto.urls },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'crawl', 10, `抓取并切分 ${dto.urls.length} 个页面`);
             const res = await this.ai.indexRag(project.id, dto.urls);
             const data = (res.data ?? {});
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -585,8 +586,7 @@ let ArticlesService = class ArticlesService {
                 fallbackCount: res.data?.fallback_count ?? 0,
                 modelProvider: data.provider ?? null,
                 modelName: data.model ?? null,
-                finishedAt: new Date(),
-            });
+            }, `入库 ${data.chunks ?? 0} 个分块(成功 ${data.indexed_urls ?? 0} 个页面)`);
             return {
                 taskId: task.id,
                 projectId: project.id,
@@ -599,12 +599,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -612,18 +607,19 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'rag_index',
-            status: 'running',
-            stage: 'embed',
-            inputJson: { project_id: project.id, source_name: dto.source_name, text_len: dto.text.length },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'rag_index',
+                stage: 'embed',
+                inputJson: { project_id: project.id, source_name: dto.source_name, text_len: dto.text.length },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'embed', 10, `向量化素材「${dto.source_name}」`);
             const res = await this.ai.indexRagText(project.id, dto.source_name, dto.text);
             const data = (res.data ?? {});
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -636,8 +632,7 @@ let ArticlesService = class ArticlesService {
                 fallbackCount: res.data?.fallback_count ?? 0,
                 modelProvider: data.provider ?? null,
                 modelName: data.model ?? null,
-                finishedAt: new Date(),
-            });
+            }, `素材「${data.source_name ?? dto.source_name}」已入库 ${data.chunks ?? 0} 个分块`);
             return {
                 taskId: task.id,
                 projectId: project.id,
@@ -649,12 +644,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }

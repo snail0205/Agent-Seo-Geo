@@ -3,11 +3,13 @@ import { QueueService } from '../common/queue.service';
 import { TaskProgressService } from '../common/task-progress.service';
 import { ArticlesService } from '../modules/articles/articles.service';
 import { KeywordsService } from '../modules/keywords/keywords.service';
+import { SerpService } from '../modules/serp/serp.service';
 export declare class WorkerService implements OnModuleDestroy {
     private readonly queue;
     private readonly progress;
     private readonly articles;
     private readonly keywords;
+    private readonly serp;
     private readonly logger;
     private readonly workerId;
     private readonly concurrency;
@@ -17,7 +19,7 @@ export declare class WorkerService implements OnModuleDestroy {
     private running;
     private slots;
     private sweeper;
-    constructor(queue: QueueService, progress: TaskProgressService, articles: ArticlesService, keywords: KeywordsService);
+    constructor(queue: QueueService, progress: TaskProgressService, articles: ArticlesService, keywords: KeywordsService, serp: SerpService);
     start(): Promise<void>;
     stop(): Promise<void>;
     onModuleDestroy(): Promise<void>;

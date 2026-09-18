@@ -16,14 +16,16 @@ const queue_service_1 = require("../common/queue.service");
 const task_progress_service_1 = require("../common/task-progress.service");
 const articles_service_1 = require("../modules/articles/articles.service");
 const keywords_service_1 = require("../modules/keywords/keywords.service");
+const serp_service_1 = require("../modules/serp/serp.service");
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let WorkerService = WorkerService_1 = class WorkerService {
-    constructor(queue, progress, articles, keywords) {
+    constructor(queue, progress, articles, keywords, serp) {
         this.queue = queue;
         this.progress = progress;
         this.articles = articles;
         this.keywords = keywords;
+        this.serp = serp;
         this.logger = new common_1.Logger(WorkerService_1.name);
         this.workerId = process.env.WORKER_ID || 'worker-1';
         this.concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2));
@@ -129,6 +131,31 @@ let WorkerService = WorkerService_1 = class WorkerService {
             case 'keyword_expand':
                 await this.keywords.expand(String(payload.seed ?? ''), Number(payload.count ?? 10), payload.project_id ? Number(payload.project_id) : undefined, taskId);
                 return;
+            case 'rag_index': {
+                const urls = Array.isArray(payload.urls) ? payload.urls : [];
+                if (urls.length > 0) {
+                    await this.articles.ragIndex({
+                        urls,
+                        project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                        task_id: taskId,
+                    });
+                    return;
+                }
+                const text = typeof payload.text === 'string' ? payload.text : '';
+                if (text.trim().length > 0) {
+                    await this.articles.ragIndexText({
+                        source_name: String(payload.source_name ?? 'untitled'),
+                        text,
+                        project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                        task_id: taskId,
+                    });
+                    return;
+                }
+                throw new Error('rag_index 需要 payload.urls 或 payload.source_name + payload.text');
+            }
+            case 'serp_search':
+                await this.serp.search(String(payload.query ?? ''), Number(payload.limit ?? 10), payload.project_id ? Number(payload.project_id) : undefined, taskId);
+                return;
             default:
                 throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`);
         }
@@ -140,6 +167,7 @@ exports.WorkerService = WorkerService = WorkerService_1 = __decorate([
     __metadata("design:paramtypes", [queue_service_1.QueueService,
         task_progress_service_1.TaskProgressService,
         articles_service_1.ArticlesService,
-        keywords_service_1.KeywordsService])
+        keywords_service_1.KeywordsService,
+        serp_service_1.SerpService])
 ], WorkerService);
 //# sourceMappingURL=worker.service.js.map
