@@ -501,6 +501,8 @@
             stage_key: keyToRun,
             with_rag: withRag,
             project_id: currentProjectId ?? outlineSource?.projectId,
+            // 带 article_id 后端才能把这次重写记到具体文章上(PRD 2.2 人工修改比例埋点)
+            article_id: article.id,
           }),
         })
         if (data.status !== "ok" || !data.html) {

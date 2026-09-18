@@ -19,7 +19,7 @@ exports.ReportsModule = ReportsModule;
 exports.ReportsModule = ReportsModule = __decorate([
     (0, common_1.Module)({
         imports: [
-            typeorm_1.TypeOrmModule.forFeature([entities_1.Article, entities_1.Keyword, entities_1.AuditReport, entities_1.Citation, entities_1.Backlink, entities_1.AiTask]),
+            typeorm_1.TypeOrmModule.forFeature([entities_1.Article, entities_1.Keyword, entities_1.AuditReport, entities_1.Citation, entities_1.Backlink, entities_1.AiTask, entities_1.ArticleRevision]),
             projects_module_1.ProjectsModule,
         ],
         controllers: [reports_controller_1.ReportsController],

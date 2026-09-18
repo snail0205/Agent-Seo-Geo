@@ -203,6 +203,56 @@
       finishedAt: Date | null
     }
 
+    /**
+     * 人工改写留痕。
+     *
+     * PRD 2.2 把「人工修改比例 <30%」定义为「以正文段落改写比例衡量」,而这需要
+     * 事件级数据才能算:只靠 articles 表看不出哪一段被人工重写过。这里记录三类事件:
+     * - stage_regen  : 人工针对某个章节重新生成(可定位到 stage_key → 段落)
+     * - manual_html   : 人工直接提交整篇正文(无法定位段落,单独统计)
+     * - status_reject: 审核驳回(意味着要返工,作为返工信号单独统计)
+     */
+    @Entity('article_revisions')
+    export class ArticleRevision {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'article_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      articleId: number
+
+      @Column({
+        name: 'project_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+          to: (v: number | null) => v,
+          from: (v: string | number | null) => (v == null ? null : Number(v)),
+        },
+      })
+      projectId: number | null
+
+      /** stage_regen | manual_html | status_reject */
+      @Column({ length: 32 })
+      kind: string
+
+      @Column({ name: 'stage_key', type: 'varchar', length: 128, nullable: true })
+      stageKey: string | null
+
+      /** human | system */
+      @Column({ length: 16, default: 'human' })
+      source: string
+
+      @Column({ type: 'text', nullable: true })
+      notes: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
     @Entity('audit_reports')
     export class AuditReport{
       @PrimaryGeneratedColumn()

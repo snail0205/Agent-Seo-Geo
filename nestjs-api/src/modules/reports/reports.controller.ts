@@ -13,6 +13,15 @@ export class ReportsController {
     )
   }
 
+  /** PRD 2.2 成功指标:六项目标值实测与通过/未通过判定 */
+  @Get('kpi')
+  kpi(@Query('project_id') projectId?: string, @Query('days') days?: string) {
+    return this.reports.kpi(
+      projectId ? Number(projectId) : undefined,
+      days ? Number(days) : undefined,
+    )
+  }
+
   @Get('export')
   export(
     @Query('project_id') projectId?: string,

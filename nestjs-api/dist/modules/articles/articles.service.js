@@ -28,12 +28,28 @@ const REVIEW_FLOW = {
     published: [],
 };
 let ArticlesService = class ArticlesService {
-    constructor(articles, tasks, ai, projects, progress) {
+    constructor(articles, tasks, revisions, ai, projects, progress) {
         this.articles = articles;
         this.tasks = tasks;
+        this.revisions = revisions;
         this.ai = ai;
         this.projects = projects;
         this.progress = progress;
+    }
+    async recordRevision(input) {
+        try {
+            await this.revisions.save(this.revisions.create({
+                articleId: input.articleId,
+                projectId: input.projectId ?? null,
+                kind: input.kind,
+                stageKey: input.stageKey ?? null,
+                source: 'human',
+                notes: input.notes ?? null,
+            }));
+        }
+        catch (e) {
+            console.warn(`人工改写埋点写入失败 article=${input.articleId}: ${e}`);
+        }
     }
     list(projectId) {
         const where = projectId ? { project: { id: projectId } } : {};
@@ -54,11 +70,20 @@ let ArticlesService = class ArticlesService {
         const article = await this.findOne(id);
         if (dto.title !== undefined)
             article.title = dto.title;
+        const htmlChanged = dto.content_html !== undefined && dto.content_html !== article.contentHtml;
         if (dto.content_html !== undefined)
             article.contentHtml = dto.content_html;
         if (dto.review_notes !== undefined)
             article.reviewNotes = dto.review_notes;
         await this.articles.save(article);
+        if (htmlChanged) {
+            await this.recordRevision({
+                articleId: id,
+                projectId: article.project?.id ?? null,
+                kind: 'manual_html',
+                notes: '人工提交整篇正文',
+            });
+        }
         return this.findOne(id);
     }
     async remove(id) {
@@ -97,6 +122,12 @@ let ArticlesService = class ArticlesService {
             status: 'rejected',
             reviewNotes: note.trim(),
             reviewedAt: new Date(),
+        });
+        await this.recordRevision({
+            articleId: id,
+            projectId: article.project?.id ?? null,
+            kind: 'status_reject',
+            notes: note.trim(),
         });
         return this.findOne(id);
     }
@@ -332,6 +363,15 @@ let ArticlesService = class ArticlesService {
                 modelName: data.html ? res.data.model ?? null : null,
                 finishedAt: new Date(),
             });
+            if (ok && dto.article_id) {
+                await this.recordRevision({
+                    articleId: dto.article_id,
+                    projectId: project.id,
+                    kind: 'stage_regen',
+                    stageKey: dto.stage_key,
+                    notes: `人工重写章节 ${dto.stage_key}`,
+                });
+            }
             return {
                 taskId: task.id,
                 html: data.html ?? '',
@@ -689,7 +729,9 @@ exports.ArticlesService = ArticlesService = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.Article)),
     __param(1, (0, typeorm_1.InjectRepository)(entities_1.AiTask)),
+    __param(2, (0, typeorm_1.InjectRepository)(entities_1.ArticleRevision)),
     __metadata("design:paramtypes", [typeorm_2.Repository,
+        typeorm_2.Repository,
         typeorm_2.Repository,
         ai_client_service_1.AiClientService,
         projects_service_1.ProjectsService,

@@ -29,6 +29,7 @@ export declare class RegenerateStageDto {
     model?: string;
     with_rag?: boolean;
     project_id?: number;
+    article_id?: number;
 }
 export declare class CompareModelDto {
     provider: string;

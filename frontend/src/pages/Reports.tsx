@@ -171,10 +171,58 @@ function Stat({ label, value, valueClass }: { label: string; value: string | num
   )
 }
 
+type KpiStatus = "pass" | "fail" | "insufficient_data"
+
+interface KpiMetric {
+  key: string
+  name: string
+  target: string
+  actual: number | null
+  unit: "ms" | "percent"
+  status: KpiStatus
+  samples: number
+  basis: string
+  details: Record<string, unknown>
+}
+
+interface KpiReport {
+  generatedAt: string
+  days: number | null
+  project: { id: number; name: string } | null
+  overall: {
+    total: number
+    pass: number
+    fail: number
+    insufficient: number
+    verdict: "pass" | "fail" | "incomplete"
+  }
+  metrics: KpiMetric[]
+}
+
+const KPI_STATUS_META: Record<KpiStatus, { label: string; badge: string }> = {
+  pass: { label: "通过", badge: "bg-emerald-50 text-emerald-700 ring-emerald-200/70" },
+  fail: { label: "未通过", badge: "bg-red-50 text-red-700 ring-red-200/70" },
+  // 「没数据」既不是通过也不是失败:不能让它悄悄算成达标
+  insufficient_data: { label: "数据不足", badge: "bg-slate-100 text-slate-500 ring-slate-200/70" },
+}
+
+const KPI_VERDICT_META: Record<KpiReport["overall"]["verdict"], { label: string; badge: string }> = {
+  pass: { label: "全部达标", badge: "bg-emerald-50 text-emerald-700 ring-emerald-200/70" },
+  fail: { label: "存在未达标项", badge: "bg-red-50 text-red-700 ring-red-200/70" },
+  incomplete: { label: "样本不足", badge: "bg-amber-50 text-amber-700 ring-amber-200/70" },
+}
+
+function fmtKpiValue(m: KpiMetric): string {
+  if (m.actual == null) return "—"
+  if (m.unit === "percent") return `${m.actual}%`
+  return m.actual < 1000 ? `${m.actual}ms` : `${(m.actual / 1000).toFixed(1)}s`
+}
+
 export default function Reports() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [summary, setSummary] = useState<ReportSummary | null>(null)
+  const [kpi, setKpi] = useState<KpiReport | null>(null)
   const [days, setDays] = useState<number | null>(null)
   const [exporting, setExporting] = useState<string | null>(null)
 
@@ -187,7 +235,13 @@ export default function Reports() {
       const q = new URLSearchParams()
       if (currentProjectId) q.set("project_id", String(currentProjectId))
       if (days) q.set("days", String(days))
-      setSummary(await api<ReportSummary>(`/api/reports/overview?${q.toString()}`))
+      // 成功指标与总览一起取:两者口径必须来自同一时刻,否则用户会看到"任务数不一样"
+      const [s, k] = await Promise.all([
+        api<ReportSummary>(`/api/reports/overview?${q.toString()}`),
+        api<KpiReport>(`/api/reports/kpi?${q.toString()}`),
+      ])
+      setSummary(s)
+      setKpi(k)
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
     } finally {
@@ -343,6 +397,51 @@ export default function Reports() {
           </button>
         </div>
       </div>
+
+      {kpi && (
+        <Card className="ring-slate-900/5">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle>MVP 成功指标(PRD 2.2)</CardTitle>
+            <span
+              className={cn(
+                "rounded-full px-2.5 py-1 text-[12px] font-medium ring-1",
+                KPI_VERDICT_META[kpi.overall.verdict].badge,
+              )}
+            >
+              {KPI_VERDICT_META[kpi.overall.verdict].label} · 通过 {kpi.overall.pass}/{kpi.overall.total}
+              {kpi.overall.insufficient > 0 ? ` · 数据不足 ${kpi.overall.insufficient}` : ""}
+            </span>
+          </CardHeader>
+          <CardContent className="space-y-2">
+            {kpi.metrics.map((m) => (
+              <div key={m.key} className="rounded-lg border border-slate-100 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-slate-700">{m.name}</span>
+                  <span className="flex items-center gap-2 text-[12px]">
+                    <span className="text-slate-400">目标 {m.target}</span>
+                    <span className="font-mono tabular-nums text-slate-900">{fmtKpiValue(m)}</span>
+                    <span
+                      className={cn(
+                        "rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1",
+                        KPI_STATUS_META[m.status].badge,
+                      )}
+                    >
+                      {KPI_STATUS_META[m.status].label}
+                    </span>
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">{m.basis}</p>
+                {typeof m.details.tailNote === "string" && (
+                  <p className="mt-1 text-[11px] font-medium text-amber-600">提示:{m.details.tailNote}</p>
+                )}
+                {typeof m.details.lengthNote === "string" && (
+                  <p className="mt-1 text-[11px] text-slate-400">{m.details.lengthNote}</p>
+                )}
+              </div>
+            ))}
+          </CardContent>
+        </Card>
+      )}
 
       {error && (
         <p className="rounded-lg bg-red-50 px-3 py-2 text-sm text-red-600 ring-1 ring-red-100">加载失败: {error}</p>

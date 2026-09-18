@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -267,6 +267,56 @@ __decorate([
 exports.AiTask = AiTask = __decorate([
     (0, typeorm_1.Entity)('ai_tasks')
 ], AiTask);
+let ArticleRevision = class ArticleRevision {
+};
+exports.ArticleRevision = ArticleRevision;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], ArticleRevision.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'article_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], ArticleRevision.prototype, "articleId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'project_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+            to: (v) => v,
+            from: (v) => (v == null ? null : Number(v)),
+        },
+    }),
+    __metadata("design:type", Object)
+], ArticleRevision.prototype, "projectId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32 }),
+    __metadata("design:type", String)
+], ArticleRevision.prototype, "kind", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'stage_key', type: 'varchar', length: 128, nullable: true }),
+    __metadata("design:type", Object)
+], ArticleRevision.prototype, "stageKey", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 16, default: 'human' }),
+    __metadata("design:type", String)
+], ArticleRevision.prototype, "source", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], ArticleRevision.prototype, "notes", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], ArticleRevision.prototype, "createdAt", void 0);
+exports.ArticleRevision = ArticleRevision = __decorate([
+    (0, typeorm_1.Entity)('article_revisions')
+], ArticleRevision);
 let AuditReport = class AuditReport {
 };
 exports.AuditReport = AuditReport;

@@ -1,0 +1,137 @@
+services:
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: seogeo-postgres
+    restart: unless-stopped
+    ports:
+      - "5433:5432"            # host 5433 避开原生 PostgreSQL 5432
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-seogeo}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./infra/init.sql:/docker-entrypoint-initdb.d/001-init.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-seogeo}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  redis:
+    image: redis:7-alpine
+    container_name: seogeo-redis
+    restart: unless-stopped
+    ports:
+      - "6380:6379"            # host 6380 避开原生 Redis 6379
+    volumes:
+      - redisdata:/data
+    command: ["redis-server", "--appendonly", "yes"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    # 说明：Redis 为 PRD 8 异步任务队列预留；队列尚未实现，暂未被业务服务消费。
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: seogeo-ollama
+    restart: unless-stopped
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollamadata:/root/.ollama
+
+  searxng:
+    image: searxng/searxng:latest
+    container_name: seogeo-searxng
+    restart: unless-stopped
+    ports:
+      - "8888:8080"            # host 8888 避开已占用的 8080;ai-service 走 SEARXNG_BASE_URL 访问
+    volumes:
+      # 只读挂载单个配置文件:容器自建的 uwsgi.ini 等留在容器层,不污染仓库
+      - ./infra/searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_BASE_URL: http://localhost:8888/
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- 'http://localhost:8080/search?q=ping&format=json' >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 20s
+
+  ai-service:
+    build: ./ai-service
+    container_name: seogeo-ai-service
+    restart: unless-stopped
+    ports:
+      - "8000:8000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-seogeo}
+      OLLAMA_BASE_URL: http://ollama:11434
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
+      DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-qwen3.5:0.8b}
+      DEFAULT_EMBED_MODEL: ${DEFAULT_EMBED_MODEL:-nomic-embed-text}
+      FALLBACK_LLM_PROVIDER: ${FALLBACK_LLM_PROVIDER:-openai}   # PRD 8.3 Ollama 不可用时兜底
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ollama:
+        condition: service_started
+
+  nestjs-api:
+    build: ./nestjs-api
+    container_name: seogeo-nestjs-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-seogeo}
+      AI_SERVICE_URL: http://ai-service:8000
+      REDIS_URL: redis://redis:6379
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
+      DEV_AUTH_TOKEN: ${DEV_AUTH_TOKEN:-dev-frontend-token}
+      PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5200}   # 站内发布公开 URL 前缀
+      PORT: 3000
+    depends_on:
+      postgres:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+
+  frontend:
+    build: ./frontend
+    container_name: seogeo-frontend
+    restart: unless-stopped
+    ports:
+      - "5200:80"              # nginx 静态托管 + /api、/blog 反代 NestJS
+    depends_on:
+      - nestjs-api
+
+  # 异步任务 worker(PRD 4/11):与 API 同镜像,但只跑 worker 进程、不监听端口,
+  # 因此长耗时生成不会占用 API 的请求线程;可用 --scale worker=3 独立扩容。
+  worker:
+    build: ./nestjs-api
+    command: ["node", "dist/worker.js"]
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-seogeo}
+      REDIS_URL: redis://redis:6379
+      AI_SERVICE_URL: http://ai-service:8000
+      INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
+      WORKER_ID: ${WORKER_ID:-worker-1}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
+      WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-2}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      ai-service:
+        condition: service_started
+
+volumes:
+  pgdata:
+  redisdata:
+  ollamadata:

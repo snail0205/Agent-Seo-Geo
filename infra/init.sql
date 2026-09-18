@@ -216,3 +216,19 @@ ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS stages_json JSONB;   -- [{stage, a
 ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS attempts    INT NOT NULL DEFAULT 0;
 ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS updated_at  TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_ai_tasks_created ON ai_tasks(created_at DESC);
+
+-- 人工改写留痕(PRD 2.2「人工修改比例」以正文段落改写比例衡量,需要事件级数据)
+-- kind: stage_regen(章节重写,可定位段落) | manual_html(整篇正文提交) | status_reject(审核驳回)
+CREATE TABLE IF NOT EXISTS article_revisions (
+    id         BIGSERIAL PRIMARY KEY,
+    article_id BIGINT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    project_id BIGINT,
+    kind       VARCHAR(32) NOT NULL,
+    stage_key  VARCHAR(128),
+    source     VARCHAR(16) DEFAULT 'human',
+    notes      TEXT,
+    created_at TIMESTAMPTZ DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_article_revisions_article ON article_revisions(article_id);
+CREATE INDEX IF NOT EXISTS idx_article_revisions_project ON article_revisions(project_id);
+

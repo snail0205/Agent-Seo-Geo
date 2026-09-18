@@ -64,6 +64,16 @@ export declare class AiTask {
     startedAt: Date | null;
     finishedAt: Date | null;
 }
+export declare class ArticleRevision {
+    id: number;
+    articleId: number;
+    projectId: number | null;
+    kind: string;
+    stageKey: string | null;
+    source: string;
+    notes: string | null;
+    createdAt: Date;
+}
 export declare class AuditReport {
     id: number;
     project: Project;

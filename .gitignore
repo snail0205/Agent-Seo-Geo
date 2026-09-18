@@ -3,7 +3,8 @@
 .env.*
 
 # Infra config & docs kept out of VCS
-docker-compose.yml
+# docker-compose.yml 已纳入版本管理:它定义了 worker 服务(PRD 12.1),
+# 不入库的话从仓库克隆出来根本起不了异步任务。凭据全部走环境变量,无硬编码密钥。
 PRD.md
 __pycache__/
 *.pyc
@@ -16,3 +17,6 @@ expand_nopid.json
 
 # npm 缓存:受限环境下全局缓存目录不可写,安装时指到工作区内
 .npm-cache/
+
+# 前端验证用的临时产物(headless Chrome 截图/DOM/独立 profile)
+.tmp-shot/

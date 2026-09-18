@@ -1,5 +1,5 @@
 import { Repository } from 'typeorm';
-import { AiTask, Article, AuditReport, Backlink, Citation, Keyword } from '../../entities';
+import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, Keyword } from '../../entities';
 import { ProjectsService } from '../projects/projects.service';
 export declare const REPORT_FORMATS: readonly ["json", "markdown", "csv"];
 export type ReportFormat = (typeof REPORT_FORMATS)[number];
@@ -101,6 +101,36 @@ export interface ReportSummary {
         }>;
     };
 }
+export type KpiStatus = 'pass' | 'fail' | 'insufficient_data';
+export interface KpiMetric {
+    key: string;
+    name: string;
+    target: string;
+    comparator: 'lt' | 'gte';
+    threshold: number;
+    unit: 'ms' | 'percent';
+    actual: number | null;
+    status: KpiStatus;
+    samples: number;
+    basis: string;
+    details: Record<string, unknown>;
+}
+export interface KpiReport {
+    generatedAt: string;
+    days: number | null;
+    project: {
+        id: number;
+        name: string;
+    } | null;
+    overall: {
+        total: number;
+        pass: number;
+        fail: number;
+        insufficient: number;
+        verdict: 'pass' | 'fail' | 'incomplete';
+    };
+    metrics: KpiMetric[];
+}
 export declare class ReportsService {
     private readonly articles;
     private readonly keywords;
@@ -108,11 +138,16 @@ export declare class ReportsService {
     private readonly citations;
     private readonly backlinks;
     private readonly tasks;
+    private readonly revisions;
     private readonly projects;
-    constructor(articles: Repository<Article>, keywords: Repository<Keyword>, audits: Repository<AuditReport>, citations: Repository<Citation>, backlinks: Repository<Backlink>, tasks: Repository<AiTask>, projects: ProjectsService);
+    constructor(articles: Repository<Article>, keywords: Repository<Keyword>, audits: Repository<AuditReport>, citations: Repository<Citation>, backlinks: Repository<Backlink>, tasks: Repository<AiTask>, revisions: Repository<ArticleRevision>, projects: ProjectsService);
     private sinceDate;
     private countBy;
     summary(projectId?: number, days?: number): Promise<ReportSummary>;
+    kpi(projectId?: number, days?: number): Promise<KpiReport>;
+    private timingMetric;
+    private seoPassMetric;
+    private humanEditMetric;
     export(projectId: number | undefined, format: string, days?: number): Promise<{
         filename: string;
         contentType: string;

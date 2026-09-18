@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
   import { InjectRepository } from '@nestjs/typeorm'
   import { Repository } from 'typeorm'
-  import { AiTask, Article } from '../../entities'
+  import { AiTask, Article, ArticleRevision } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
   import { TaskProgressService } from '../../common/task-progress.service'
   import { ProjectsService } from '../projects/projects.service'
@@ -33,10 +33,38 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       constructor(
         @InjectRepository(Article) private readonly articles: Repository<Article>,
         @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
+        @InjectRepository(ArticleRevision) private readonly revisions: Repository<ArticleRevision>,
         private readonly ai: AiClientService,
         private readonly projects: ProjectsService,
         private readonly progress: TaskProgressService,
       ) {}
+
+      /**
+       * 记录一次人工改写事件(PRD 2.2「人工修改比例」的埋点)。
+       * 埋点失败不能影响主流程 —— 指标是观测,不是业务依赖。
+       */
+      private async recordRevision(input: {
+        articleId: number
+        projectId?: number | null
+        kind: 'stage_regen' | 'manual_html' | 'status_reject'
+        stageKey?: string | null
+        notes?: string | null
+      }): Promise<void> {
+        try {
+          await this.revisions.save(
+            this.revisions.create({
+              articleId: input.articleId,
+              projectId: input.projectId ?? null,
+              kind: input.kind,
+              stageKey: input.stageKey ?? null,
+              source: 'human',
+              notes: input.notes ?? null,
+            }),
+          )
+        } catch (e) {
+          console.warn(`人工改写埋点写入失败 article=${input.articleId}: ${e}`)
+        }
+      }
 
       list(projectId?: number) {
         const where = projectId ? { project: { id: projectId } } : {}
@@ -57,9 +85,20 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       async update(id: number, dto: { title?: string; content_html?: string; review_notes?: string }) {
         const article = await this.findOne(id)
         if (dto.title !== undefined) article.title = dto.title
+        const htmlChanged = dto.content_html !== undefined && dto.content_html !== article.contentHtml
         if (dto.content_html !== undefined) article.contentHtml = dto.content_html
         if (dto.review_notes !== undefined) article.reviewNotes = dto.review_notes
         await this.articles.save(article)
+        // 只有正文真的被改过才留痕:前端保存时会整篇回传,不做内容比对会把「保存」
+        // 全记成人工改写,直接污染 PRD 2.2 的人工修改比例
+        if (htmlChanged) {
+          await this.recordRevision({
+            articleId: id,
+            projectId: article.project?.id ?? null,
+            kind: 'manual_html',
+            notes: '人工提交整篇正文',
+          })
+        }
         return this.findOne(id)
       }
 
@@ -102,6 +141,13 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           status: 'rejected',
           reviewNotes: note.trim(),
           reviewedAt: new Date(),
+        })
+        // 驳回意味着要返工,是人工干预信号(单独统计,不计入段落改写比例)
+        await this.recordRevision({
+          articleId: id,
+          projectId: article.project?.id ?? null,
+          kind: 'status_reject',
+          notes: note.trim(),
         })
         return this.findOne(id)
       }
@@ -346,6 +392,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           provider?: string
           model?: string
           project_id?: number
+          // 人工改写埋点用:PRD 2.2 需要知道「哪篇文章的哪一段」被重写了
+          article_id?: number
         }) {
           const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
@@ -399,6 +447,17 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               modelName: data.html ? res.data.model ?? null : null,
               finishedAt: new Date(),
             })
+
+            // 只有真正改出了新正文才计入「段落改写」(失败/降级重写没有改变文章内容)
+            if (ok && dto.article_id) {
+              await this.recordRevision({
+                articleId: dto.article_id,
+                projectId: project.id,
+                kind: 'stage_regen',
+                stageKey: dto.stage_key,
+                notes: `人工重写章节 ${dto.stage_key}`,
+              })
+            }
 
             return {
               taskId: task.id,

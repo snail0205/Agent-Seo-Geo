@@ -22,6 +22,9 @@ let ReportsController = class ReportsController {
     overview(projectId, days) {
         return this.reports.summary(projectId ? Number(projectId) : undefined, days ? Number(days) : undefined);
     }
+    kpi(projectId, days) {
+        return this.reports.kpi(projectId ? Number(projectId) : undefined, days ? Number(days) : undefined);
+    }
     export(projectId, format = 'json', days) {
         return this.reports.export(projectId ? Number(projectId) : undefined, format || 'json', days ? Number(days) : undefined);
     }
@@ -35,6 +38,14 @@ __decorate([
     __metadata("design:paramtypes", [String, String]),
     __metadata("design:returntype", void 0)
 ], ReportsController.prototype, "overview", null);
+__decorate([
+    (0, common_1.Get)('kpi'),
+    __param(0, (0, common_1.Query)('project_id')),
+    __param(1, (0, common_1.Query)('days')),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [String, String]),
+    __metadata("design:returntype", void 0)
+], ReportsController.prototype, "kpi", null);
 __decorate([
     (0, common_1.Get)('export'),
     __param(0, (0, common_1.Query)('project_id')),

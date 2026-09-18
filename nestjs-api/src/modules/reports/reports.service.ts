@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
-import { AiTask, Article, AuditReport, Backlink, Citation, Keyword } from '../../entities'
+import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, Keyword } from '../../entities'
 import { ProjectsService } from '../projects/projects.service'
 
 export const REPORT_FORMATS = ['json', 'markdown', 'csv'] as const
@@ -136,6 +136,39 @@ export interface ReportSummary {
   }
 }
 
+/** PRD 2.2 成功指标的口径。每项都必须能说清「这个数字怎么来的」。 */
+export type KpiStatus = 'pass' | 'fail' | 'insufficient_data'
+
+export interface KpiMetric {
+  key: string
+  name: string
+  /** 人类可读目标,如 "< 15s"、"≥ 80%" */
+  target: string
+  comparator: 'lt' | 'gte'
+  threshold: number
+  unit: 'ms' | 'percent'
+  /** 实测值;没有样本时为 null —— 不允许用 0 冒充「通过」 */
+  actual: number | null
+  status: KpiStatus
+  samples: number
+  basis: string
+  details: Record<string, unknown>
+}
+
+export interface KpiReport {
+  generatedAt: string
+  days: number | null
+  project: { id: number; name: string } | null
+  overall: {
+    total: number
+    pass: number
+    fail: number
+    insufficient: number
+    verdict: 'pass' | 'fail' | 'incomplete'
+  }
+  metrics: KpiMetric[]
+}
+
 @Injectable()
 export class ReportsService {
   constructor(
@@ -145,6 +178,7 @@ export class ReportsService {
     @InjectRepository(Citation) private readonly citations: Repository<Citation>,
     @InjectRepository(Backlink) private readonly backlinks: Repository<Backlink>,
     @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
+    @InjectRepository(ArticleRevision) private readonly revisions: Repository<ArticleRevision>,
     private readonly projects: ProjectsService,
   ) {}
 
@@ -419,6 +453,247 @@ export class ReportsService {
           }))
           .sort((a, b) => b.total - a.total),
       },
+    }
+  }
+
+  /**
+   * PRD 2.2 六项成功指标的实测口径。
+   *
+   * 三条纪律(否则指标会骗人):
+   * 1. 没有样本时报 insufficient_data,不能把「没数据」渲染成「0 → 通过」;
+   * 2. 耗时类指标区分「模型执行耗时」与「排队等待」,判定用执行耗时(排队受并发与
+   *    负载影响,不是模型/链路的固有速度),两者都列出来;
+   * 3. 每项都带 basis 与 samples,数字可以被复核。
+   */
+  async kpi(projectId?: number, days?: number): Promise<KpiReport> {
+    const project = projectId
+      ? await this.projects.findById(projectId)
+      : await this.projects.findOrCreateDefault()
+    const pid = project.id
+    const since = this.sinceDate(days)
+
+    const [keywordExpand, outline, article, audit, seoPass, humanEdit] = await Promise.all([
+      this.timingMetric({
+        key: 'keyword_expand_ms',
+        name: '关键词扩展耗时',
+        taskType: 'keyword_expand',
+        targetMs: 15000,
+        pid,
+        since,
+      }),
+      this.timingMetric({
+        key: 'outline_ms',
+        name: '大纲生成耗时(含 RAG 检索)',
+        taskType: 'outline_generate',
+        targetMs: 20000,
+        pid,
+        since,
+      }),
+      this.timingMetric({
+        key: 'article_ms',
+        name: '文章生成耗时',
+        taskType: 'article_generate',
+        targetMs: 90000,
+        pid,
+        since,
+      }),
+      this.timingMetric({
+        key: 'audit_ms',
+        name: '单页站内审计耗时',
+        taskType: 'page_audit',
+        targetMs: 10000,
+        pid,
+        since,
+      }),
+      this.seoPassMetric(pid, since),
+      this.humanEditMetric(pid, since),
+    ])
+
+    // 文章长度单独补一条:PRD 目标是「2000 字文章 <90s」,样品普遍偏短时这个耗时
+    // 数字会显得过于漂亮,必须把实测字数一并摆出来
+    const lengthRows = (await this.tasks.query(
+      `SELECT count(*)::int AS n, avg((output_json->>'html_chars')::numeric) AS avg_chars
+         FROM ai_tasks
+        WHERE task_type = 'article_generate'
+          AND status = 'completed'
+          AND output_json ? 'html_chars'
+          AND input_json->>'project_id' = $1`,
+      [String(pid)],
+    )) as Array<{ n: number; avg_chars: string | null }>
+    const avgChars = lengthRows[0]?.avg_chars == null ? null : Math.round(Number(lengthRows[0].avg_chars))
+    article.details = {
+      ...article.details,
+      avgHtmlChars: avgChars,
+      lengthNote:
+        avgChars == null
+          ? '无带长度样本'
+          : `样本平均 HTML 长度 ${avgChars} 字符(含标签,与 PRD 的「2000 字」不是同一计量,仅作参考);` +
+            (avgChars < 3000 ? '样本偏短,耗时数字偏乐观' : '样本长度充足'),
+    }
+
+    const metrics = [keywordExpand, outline, article, audit, seoPass, humanEdit]
+    const pass = metrics.filter((m) => m.status === 'pass').length
+    const fail = metrics.filter((m) => m.status === 'fail').length
+    const insufficient = metrics.filter((m) => m.status === 'insufficient_data').length
+
+    return {
+      generatedAt: new Date().toISOString(),
+      days: since ? (days ?? null) : null,
+      project: { id: project.id, name: project.name },
+      overall: {
+        total: metrics.length,
+        pass,
+        fail,
+        insufficient,
+        verdict: fail > 0 ? 'fail' : insufficient > 0 ? 'incomplete' : 'pass',
+      },
+      metrics,
+    }
+  }
+
+  /** 耗时类指标:从 ai_tasks 取已完成任务的 duration_ms 分布 */
+  private async timingMetric(input: {
+    key: string
+    name: string
+    taskType: string
+    targetMs: number
+    pid: number
+    since: Date | null
+  }): Promise<KpiMetric> {
+    const params: unknown[] = [input.taskType, String(input.pid)]
+    let sql = `
+      SELECT count(*)::int AS n,
+             avg(duration_ms) AS avg_ms,
+             percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
+             -- 同步任务用应用时钟写 started_at、由 DB 写 created_at,两者有毫秒级时钟差,
+             -- 会算出 -1ms 这种不可能的排队时长,这里夹到 0
+             avg(GREATEST(EXTRACT(EPOCH FROM (started_at - created_at)) * 1000, 0)) AS avg_queue_ms
+        FROM ai_tasks
+       WHERE task_type = $1
+         AND status = 'completed'
+         AND duration_ms IS NOT NULL
+         AND input_json->>'project_id' = $2`
+    if (input.since) {
+      params.push(input.since)
+      sql += ` AND created_at >= $${params.length}`
+    }
+    const rows = (await this.tasks.query(sql, params)) as Array<{
+      n: number
+      avg_ms: string | null
+      p95_ms: string | null
+      avg_queue_ms: string | null
+    }>
+    const row = rows[0] ?? { n: 0, avg_ms: null, p95_ms: null, avg_queue_ms: null }
+    const n = Number(row.n ?? 0)
+    const avgMs = row.avg_ms == null ? null : Math.round(Number(row.avg_ms))
+    const p95Ms = row.p95_ms == null ? null : Math.round(Number(row.p95_ms))
+    const avgQueueMs = row.avg_queue_ms == null ? null : Math.round(Number(row.avg_queue_ms))
+    return {
+      key: input.key,
+      name: input.name,
+      target: `< ${Math.round(input.targetMs / 1000)}s`,
+      comparator: 'lt',
+      threshold: input.targetMs,
+      unit: 'ms',
+      actual: avgMs,
+      status: n === 0 || avgMs == null ? 'insufficient_data' : avgMs < input.targetMs ? 'pass' : 'fail',
+      samples: n,
+      basis: `已完成任务 ${n} 次的 duration_ms 均值(模型执行耗时,不含排队);p95=${p95Ms ?? '—'}ms,平均排队=${avgQueueMs ?? '—'}ms`,
+      details: {
+        avgMs,
+        p95Ms,
+        avgQueueMs,
+        taskType: input.taskType,
+        // 均值通过但尾部超标时必须说出来:否则「平均 12.7s 通过」会掩盖
+        // 「p95 34s」这种真实存在的慢批次
+        tailNote:
+          p95Ms != null && p95Ms >= input.targetMs
+            ? `p95=${p95Ms}ms 已超过目标 ${Math.round(input.targetMs / 1000)}s,均值通过主要由大量短样本拉低`
+            : null,
+      },
+    }
+  }
+
+  /** SEO 自检通过率:有分数的文章里,≥80 分的占比 */
+  private async seoPassMetric(pid: number, since: Date | null): Promise<KpiMetric> {
+    const params: unknown[] = [pid]
+    let sql = `SELECT count(*) FILTER (WHERE seo_score IS NOT NULL)::int AS scored,
+                      count(*) FILTER (WHERE seo_score >= 80)::int AS passed
+                 FROM articles WHERE project_id = $1`
+    if (since) {
+      params.push(since)
+      sql += ` AND created_at >= $${params.length}`
+    }
+    const rows = (await this.articles.query(sql, params)) as Array<{ scored: number; passed: number }>
+    const scored = Number(rows[0]?.scored ?? 0)
+    const passed = Number(rows[0]?.passed ?? 0)
+    const rate = scored ? Math.round((1000 * passed) / scored) / 10 : null
+    return {
+      key: 'seo_pass_rate',
+      name: 'SEO 自检通过率',
+      target: '≥ 80%',
+      comparator: 'gte',
+      threshold: 80,
+      unit: 'percent',
+      actual: rate,
+      status: scored === 0 || rate == null ? 'insufficient_data' : rate >= 80 ? 'pass' : 'fail',
+      samples: scored,
+      basis: `有 SEO 自检分数的文章 ${scored} 篇中 ≥80 分的 ${passed} 篇(${rate ?? '—'}%)`,
+      details: { scored, passed },
+    }
+  }
+
+  /**
+   * 人工修改比例(PRD 定义:以正文段落改写比例衡量)。
+   *
+   * 段落基数取每篇文章 outline_json.sections 的长度;被改写的段落取
+   * article_revisions 里 stage_regen 事件的 (article_id, stage_key) 去重 —— 同一段
+   * 反复重写只算一段。整篇正文提交(manual_html)与审核驳回(status_reject)无法定位
+   * 到段落,作为返工信号单独列出,不混进这个比例。
+   */
+  private async humanEditMetric(pid: number, since: Date | null): Promise<KpiMetric> {
+    const params: unknown[] = [pid]
+    let articleWhere = `project_id = $1`
+    if (since) {
+      params.push(since)
+      articleWhere += ` AND created_at >= $${params.length}`
+    }
+    const baseRows = (await this.articles.query(
+      `SELECT count(*)::int AS articles,
+              coalesce(sum(jsonb_array_length(coalesce(outline_json->'sections', '[]'::jsonb))), 0)::int AS sections
+         FROM articles WHERE ${articleWhere}`,
+      params,
+    )) as Array<{ articles: number; sections: number }>
+    const articles = Number(baseRows[0]?.articles ?? 0)
+    const sections = Number(baseRows[0]?.sections ?? 0)
+
+    const revisionRows = (await this.revisions.query(
+      `SELECT
+         count(DISTINCT (r.article_id, r.stage_key)) FILTER (WHERE r.kind = 'stage_regen')::int AS rewritten_sections,
+         count(*) FILTER (WHERE r.kind = 'manual_html')::int AS manual_html,
+         count(*) FILTER (WHERE r.kind = 'status_reject')::int AS rejected
+       FROM article_revisions r
+       JOIN articles a ON a.id = r.article_id
+      WHERE a.${articleWhere}`,
+      params,
+    )) as Array<{ rewritten_sections: number; manual_html: number; rejected: number }>
+    const rewritten = Number(revisionRows[0]?.rewritten_sections ?? 0)
+    const manualHtml = Number(revisionRows[0]?.manual_html ?? 0)
+    const rejected = Number(revisionRows[0]?.rejected ?? 0)
+
+    const rate = sections ? Math.round((1000 * rewritten) / sections) / 10 : null
+    return {
+      key: 'human_edit_rate',
+      name: '人工修改比例(段落改写)',
+      target: '< 30%',
+      comparator: 'lt',
+      threshold: 30,
+      unit: 'percent',
+      actual: rate,
+      status: sections === 0 || rate == null ? 'insufficient_data' : rate < 30 ? 'pass' : 'fail',
+      samples: sections,
+      basis: `${articles} 篇文章共 ${sections} 个章节,被人工重写 ${rewritten} 段(${rate ?? '—'}%);整篇提交 ${manualHtml} 次、审核驳回 ${rejected} 次(不计入本比例)`,
+      details: { articles, sections, rewrittenSections: rewritten, manualHtmlSubmits: manualHtml, rejections: rejected },
     }
   }
 

@@ -85,6 +85,14 @@ import { ArticlesService } from './articles.service'
       @Type(() => Number)
       @IsInt()
       project_id?: number
+
+      // 人工改写埋点(PRD 2.2 段落改写比例)需要知道改的是哪篇文章。
+      // 注意:全局 ValidationPipe 开了 whitelist,DTO 里不声明的字段会被静默剥离 ——
+      // 只在 service 入参上加是没用的。
+      @IsOptional()
+      @Type(() => Number)
+      @IsInt()
+      article_id?: number
     }
     export class CompareModelDto {
         @IsString()

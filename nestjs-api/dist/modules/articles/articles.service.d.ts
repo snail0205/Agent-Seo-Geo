@@ -1,5 +1,5 @@
 import { Repository } from 'typeorm';
-import { AiTask, Article } from '../../entities';
+import { AiTask, Article, ArticleRevision } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
 import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
@@ -21,10 +21,12 @@ interface RagChunk {
 export declare class ArticlesService {
     private readonly articles;
     private readonly tasks;
+    private readonly revisions;
     private readonly ai;
     private readonly projects;
     private readonly progress;
-    constructor(articles: Repository<Article>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
+    constructor(articles: Repository<Article>, tasks: Repository<AiTask>, revisions: Repository<ArticleRevision>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
+    private recordRevision;
     list(projectId?: number): Promise<Article[]>;
     findOne(id: number): Promise<Article>;
     update(id: number, dto: {
@@ -93,6 +95,7 @@ export declare class ArticlesService {
         provider?: string;
         model?: string;
         project_id?: number;
+        article_id?: number;
     }): Promise<{
         taskId: number;
         html: string;
