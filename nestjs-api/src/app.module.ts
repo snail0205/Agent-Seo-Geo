@@ -5,6 +5,7 @@ import { TypeOrmModule } from '@nestjs/typeorm'
 import * as path from 'path'
 import { AllExceptionsFilter, ResponseInterceptor } from './common/http'
 import { DevAuthGuard } from './common/dev-auth.guard'
+import { QueueModule } from './common/queue.module'
 import { ArticlesModule } from './modules/articles/articles.module'
 import { KeywordsModule } from './modules/keywords/keywords.module'
 import { ProjectsModule } from './modules/projects/projects.module'
@@ -40,6 +41,8 @@ import { SerpModule } from './modules/serp/serp.module'
         ReportsModule,
         CompetitorsModule,
         SerpModule,
+        // 队列/进度基础设施(PRD 4/11):全局模块,业务模块直接注入
+        QueueModule,
       ],
       providers: [
         { provide: APP_GUARD, useClass: DevAuthGuard },

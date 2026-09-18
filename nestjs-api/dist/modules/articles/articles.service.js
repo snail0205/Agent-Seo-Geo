@@ -18,6 +18,7 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const projects_service_1 = require("../projects/projects.service");
 const REVIEW_FLOW = {
     draft: ['in_review'],
@@ -27,11 +28,12 @@ const REVIEW_FLOW = {
     published: [],
 };
 let ArticlesService = class ArticlesService {
-    constructor(articles, tasks, ai, projects) {
+    constructor(articles, tasks, ai, projects, progress) {
         this.articles = articles;
         this.tasks = tasks;
         this.ai = ai;
         this.projects = projects;
+        this.progress = progress;
     }
     list(projectId) {
         const where = projectId ? { project: { id: projectId } } : {};
@@ -114,18 +116,19 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'outline_generate',
-            status: 'running',
-            stage: 'rag_search',
-            inputJson: { keyword: dto.keyword, intent: dto.intent, with_rag: !!dto.with_rag, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'outline_generate',
+                stage: dto.with_rag ? 'rag_search' : 'llm_call',
+                inputJson: { keyword: dto.keyword, intent: dto.intent, with_rag: !!dto.with_rag, project_id: project.id },
+            });
         try {
             const start = Date.now();
             let contextChunks = [];
             let ragChunks = 0;
             if (dto.with_rag) {
+                await this.progress.stage(task.id, 'rag_search', 15, `检索素材库:${dto.keyword}`);
                 try {
                     const rag = await this.ai.searchRag(project.id, dto.keyword, 6);
                     contextChunks = (rag.data?.results ?? []).map((r) => ({
@@ -134,14 +137,14 @@ let ArticlesService = class ArticlesService {
                     }));
                     ragChunks = contextChunks.length;
                 }
-                catch (e) {
-                    await this.tasks.update(task.id, { stage: 'rag_search_failed' });
+                catch {
+                    await this.progress.stage(task.id, 'rag_search_failed', 20, '素材检索失败,按常识继续生成');
                 }
             }
-            await this.tasks.update(task.id, { stage: 'llm_call' });
+            await this.progress.stage(task.id, 'llm_call', 45, '模型生成大纲');
             const res = await this.ai.generateOutline(dto.keyword, dto.intent, contextChunks);
             const outline = res.data.outline;
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: { title: outline.title, section_count: outline.sections?.length ?? 0, rag_chunks: ragChunks },
@@ -150,8 +153,7 @@ let ArticlesService = class ArticlesService {
                 fallbackCount: res.data?.fallback_count ?? 0,
                 modelProvider: res.data.provider ?? null,
                 modelName: res.data.model ?? null,
-                finishedAt: new Date(),
-            });
+            }, '大纲已生成');
             return {
                 taskId: task.id,
                 projectId: project.id,
@@ -163,12 +165,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -188,23 +185,24 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'article_generate',
-            status: 'running',
-            stage: dto.with_rag ? 'rag_search' : 'llm_call',
-            inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, with_rag: !!dto.with_rag, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'article_generate',
+                stage: dto.with_rag ? 'rag_search' : 'llm_call',
+                inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, with_rag: !!dto.with_rag, project_id: project.id },
+            });
         try {
             const start = Date.now();
             let contextChunks = (dto.context_chunks ?? []).slice();
             let ragChunks = contextChunks.length;
             if (dto.with_rag && contextChunks.length === 0) {
+                await this.progress.stage(task.id, 'rag_search', 10, `检索素材库:${dto.keyword}`);
                 const r = await this.searchRagChunks(project, dto.keyword);
                 contextChunks = r.chunks;
                 ragChunks = r.count;
-                await this.tasks.update(task.id, { stage: 'llm_call' });
             }
+            await this.progress.stage(task.id, 'llm_call', 30, dto.staged ? '分段生成正文' : '模型生成正文');
             const res = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, undefined, undefined, dto.staged);
             const title = dto.outline.title || dto.keyword;
             const row = await this.articles.save(this.articles.create({
@@ -221,7 +219,7 @@ let ArticlesService = class ArticlesService {
                 issues: [],
                 suggestions: [],
             };
-            await this.tasks.update(task.id, { stage: 'seo_check' });
+            await this.progress.stage(task.id, 'seo_check', 85, '生成后 SEO 自检');
             try {
                 const audit = await this.ai.auditPage({ html: res.data.html, keyword: dto.keyword });
                 const data = (audit.data ?? {});
@@ -230,7 +228,7 @@ let ArticlesService = class ArticlesService {
                 selfCheck.suggestions = data.suggestions ?? [];
             }
             catch {
-                await this.tasks.update(task.id, { stage: 'seo_check_failed' });
+                await this.progress.stage(task.id, 'seo_check_failed', 85, 'SEO 自检失败,保留已生成正文');
             }
             await this.articles.update(row.id, { seoScore: selfCheck.score });
             const pendingReview = selfCheck.score != null && selfCheck.score < 80;
@@ -257,6 +255,10 @@ let ArticlesService = class ArticlesService {
                 modelName: res.data.model ?? null,
                 finishedAt: new Date(),
             });
+            await this.progress.finish(task.id, {
+                status: pendingReview ? 'pending_review' : 'completed',
+                stage: pendingReview ? 'seo_check' : 'done',
+            }, pendingReview ? '正文已生成,SEO 自检低于阈值,待人工审核' : '正文已生成');
             return {
                 taskId: task.id,
                 pendingReview,
@@ -278,12 +280,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -705,6 +702,7 @@ exports.ArticlesService = ArticlesService = __decorate([
     __metadata("design:paramtypes", [typeorm_2.Repository,
         typeorm_2.Repository,
         ai_client_service_1.AiClientService,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], ArticlesService);
 //# sourceMappingURL=articles.service.js.map

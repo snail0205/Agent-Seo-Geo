@@ -18,13 +18,15 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const projects_service_1 = require("../projects/projects.service");
 let KeywordsService = class KeywordsService {
-    constructor(keywords, tasks, ai, projects) {
+    constructor(keywords, tasks, ai, projects, progress) {
         this.keywords = keywords;
         this.tasks = tasks;
         this.ai = ai;
         this.projects = projects;
+        this.progress = progress;
     }
     list(projectId) {
         const where = projectId ? { project: { id: projectId } } : {};
@@ -35,19 +37,20 @@ let KeywordsService = class KeywordsService {
             relations: { project: true },
         });
     }
-    async expand(seed, count, projectId) {
+    async expand(seed, count, projectId, taskId) {
         const project = projectId
             ? await this.projects.findById(projectId)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'keyword_expand',
-            status: 'running',
-            stage: 'llm_call',
-            inputJson: { seed, count, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = taskId
+            ? { id: taskId }
+            : await this.progress.createRunning({
+                taskType: 'keyword_expand',
+                stage: 'llm_call',
+                inputJson: { seed, count, project_id: project.id },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'llm_call', 20, `扩展种子词:${seed}`);
             const res = await this.ai.expandKeywords(seed, count);
             const items = (res.data?.keywords ?? []);
             const rows = this.keywords.create(items.map((k) => ({
@@ -64,7 +67,7 @@ let KeywordsService = class KeywordsService {
                 status: 'draft',
             })));
             await this.keywords.save(rows);
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -78,8 +81,7 @@ let KeywordsService = class KeywordsService {
                 fallbackCount: res.data?.fallback_count ?? 0,
                 modelProvider: res.data?.provider ?? null,
                 modelName: res.data?.model ?? null,
-                finishedAt: new Date(),
-            });
+            }, `扩展出 ${rows.length} 个关键词`);
             return {
                 taskId: task.id,
                 projectId: project.id,
@@ -94,12 +96,7 @@ let KeywordsService = class KeywordsService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -202,6 +199,7 @@ exports.KeywordsService = KeywordsService = __decorate([
     __metadata("design:paramtypes", [typeorm_2.Repository,
         typeorm_2.Repository,
         ai_client_service_1.AiClientService,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], KeywordsService);
 //# sourceMappingURL=keywords.service.js.map

@@ -12,7 +12,9 @@ let DevAuthGuard = class DevAuthGuard {
     canActivate(context) {
         const req = context.switchToHttp().getRequest();
         const expected = process.env.DEV_AUTH_TOKEN || 'dev-frontend-token';
-        return req.headers['x-dev-token'] === expected;
+        const header = req.headers['x-dev-token'];
+        const query = req.query?.token ?? undefined;
+        return header === expected || query === expected;
     }
 };
 exports.DevAuthGuard = DevAuthGuard;

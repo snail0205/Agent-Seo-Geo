@@ -13,3 +13,6 @@ __pycache__/
 # Runtime logs & scratch artifacts
 *.log
 expand_nopid.json
+
+# npm 缓存:受限环境下全局缓存目录不可写,安装时指到工作区内
+.npm-cache/

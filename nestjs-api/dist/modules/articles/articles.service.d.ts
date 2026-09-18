@@ -1,6 +1,7 @@
 import { Repository } from 'typeorm';
 import { AiTask, Article } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
 import type { AuditIssue } from '../audits/audits.service';
 export interface OutlineDraft {
@@ -22,7 +23,8 @@ export declare class ArticlesService {
     private readonly tasks;
     private readonly ai;
     private readonly projects;
-    constructor(articles: Repository<Article>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
+    private readonly progress;
+    constructor(articles: Repository<Article>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
     list(projectId?: number): Promise<Article[]>;
     findOne(id: number): Promise<Article>;
     update(id: number, dto: {
@@ -43,6 +45,7 @@ export declare class ArticlesService {
         intent?: string;
         project_id?: number;
         with_rag?: boolean;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         projectId: number;
@@ -61,6 +64,7 @@ export declare class ArticlesService {
         project_id?: number;
         keyword_id?: number;
         staged?: boolean;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         pendingReview: boolean;

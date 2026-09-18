@@ -1,8 +1,110 @@
 import { Repository } from 'typeorm';
 import { AiTask } from '../../entities';
+import { QueueService, TaskEvent } from '../../common/queue.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 export declare class TasksService {
     private readonly tasks;
-    constructor(tasks: Repository<AiTask>);
-    list(): Promise<AiTask[]>;
-    findOne(id: number): Promise<AiTask>;
+    private readonly queue;
+    private readonly progress;
+    constructor(tasks: Repository<AiTask>, queue: QueueService, progress: TaskProgressService);
+    list(filter?: {
+        status?: string;
+        projectId?: number;
+        limit?: number;
+    }): Promise<{
+        id: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        stage: string | null;
+        progress: number;
+        stages: {
+            stage: string;
+            at: string;
+            progress: number;
+            durationMs: number | null;
+        }[];
+        attempts: number;
+        inputJson: Record<string, unknown> | null;
+        outputJson: Record<string, unknown> | null;
+        errorMessage: string | null;
+        traceId: string | null;
+        modelProvider: string | null;
+        modelName: string | null;
+        durationMs: number | null;
+        fallbackCount: number;
+        createdAt: Date;
+        updatedAt: Date | null;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+    }[]>;
+    findOne(id: number): Promise<{
+        id: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        stage: string | null;
+        progress: number;
+        stages: {
+            stage: string;
+            at: string;
+            progress: number;
+            durationMs: number | null;
+        }[];
+        attempts: number;
+        inputJson: Record<string, unknown> | null;
+        outputJson: Record<string, unknown> | null;
+        errorMessage: string | null;
+        traceId: string | null;
+        modelProvider: string | null;
+        modelName: string | null;
+        durationMs: number | null;
+        fallbackCount: number;
+        createdAt: Date;
+        updatedAt: Date | null;
+        startedAt: Date | null;
+        finishedAt: Date | null;
+    }>;
+    enqueue(dto: {
+        task_type: string;
+        payload?: Record<string, unknown>;
+        project_id?: number;
+    }): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }>;
+    cancel(id: number): Promise<{
+        taskId: number;
+        canceled: boolean;
+        status: string;
+        message: string;
+    }>;
+    stats(): Promise<{
+        tasks: {
+            queued: number;
+            running: number;
+            failed24h: number;
+            done24h: number;
+        };
+        errorRate24h: number;
+        queue: {
+            pending: number;
+            processing: number;
+            workers: string[];
+            replicas: Record<string, number>;
+        } | null;
+        queueError: string | null;
+        supportedTypes: {
+            type: "article_generate" | "outline_generate" | "keyword_expand";
+            label: string;
+        }[];
+    }>;
+    initialEvent(id: number): Promise<TaskEvent | null>;
+    subscribe(id: number, cb: (e: TaskEvent) => void): Promise<() => void>;
+    isTerminal(status: string): boolean;
+    private toView;
 }

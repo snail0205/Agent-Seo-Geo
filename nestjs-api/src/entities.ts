@@ -178,6 +178,21 @@
       @Column({ name: 'fallback_count', type: 'int', default: 0 })
       fallbackCount: number
 
+      // PRD 7.4 阶段进度：0-100 粗粒度百分比，供任务中心进度条使用
+      @Column({ type: 'int', default: 0 })
+      progress: number
+
+      // 阶段时间线(进入节点的时间与耗时)，PRD 7.4「显示所处节点与耗时」
+      @Column({ name: 'stages_json', type: 'jsonb', nullable: true })
+      stagesJson: Array<{ stage: string; at: string; progress: number; durationMs: number | null }> | null
+
+      // 异步执行次数(PRD 8.3 模型超时重试：首次 + 重试一次)
+      @Column({ type: 'int', default: 0 })
+      attempts: number
+
+      @Column({ name: 'updated_at', type: 'timestamptz', nullable: true })
+      updatedAt: Date | null
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
 

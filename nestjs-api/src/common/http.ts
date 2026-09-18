@@ -8,9 +8,11 @@ import {
     Injectable,
     NestInterceptor,
   } from '@nestjs/common'
+  import { Reflector } from '@nestjs/core'
   import { randomUUID } from 'crypto'
   import { map, Observable } from 'rxjs'
   import type { NextFunction, Request, Response } from 'express'
+  import { SKIP_RESPONSE_WRAP } from './skip-response-wrap.decorator'
 
   export function traceMiddleware(req: Request, res: Response, next: NextFunction) {
     const r = req as any
@@ -22,7 +24,16 @@ import {
 
   @Injectable()
   export class ResponseInterceptor implements NestInterceptor {
+    constructor(private readonly reflector: Reflector) {}
+
     intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
+      // SSE 等长连接不包装(见 @SkipResponseWrap)
+      const skip = this.reflector.getAllAndOverride<boolean>(SKIP_RESPONSE_WRAP, [
+        context.getHandler(),
+        context.getClass(),
+      ])
+      if (skip) return next.handle()
+
       const req = context.switchToHttp().getRequest() as any
       const start = req.startTs || Date.now()
       return next.handle().pipe(

@@ -51,6 +51,15 @@ export declare class AiTask {
     modelName: string | null;
     durationMs: number | null;
     fallbackCount: number;
+    progress: number;
+    stagesJson: Array<{
+        stage: string;
+        at: string;
+        progress: number;
+        durationMs: number | null;
+    }> | null;
+    attempts: number;
+    updatedAt: Date | null;
     createdAt: Date;
     startedAt: Date | null;
     finishedAt: Date | null;

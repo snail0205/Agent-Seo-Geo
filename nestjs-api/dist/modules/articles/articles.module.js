@@ -22,6 +22,7 @@ exports.ArticlesModule = ArticlesModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Article, entities_1.AiTask]), projects_module_1.ProjectsModule],
         controllers: [articles_controller_1.ArticlesController],
         providers: [articles_service_1.ArticlesService, ai_client_service_1.AiClientService],
+        exports: [articles_service_1.ArticlesService],
     })
 ], ArticlesModule);
 //# sourceMappingURL=articles.module.js.map

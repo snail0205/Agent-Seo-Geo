@@ -3,6 +3,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
   import { Repository } from 'typeorm'
   import { AiTask, Article } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
+  import { TaskProgressService } from '../../common/task-progress.service'
   import { ProjectsService } from '../projects/projects.service'
   import type { AuditIssue } from '../audits/audits.service'
 
@@ -34,6 +35,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
         private readonly ai: AiClientService,
         private readonly projects: ProjectsService,
+        private readonly progress: TaskProgressService,
       ) {}
 
       list(projectId?: number) {
@@ -122,26 +124,27 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         intent?: string
         project_id?: number
         with_rag?: boolean
+        // 异步执行时由 worker 传入:复用队列里已建好的任务行,不重复建行
+        task_id?: number
       }) {
         const project = dto.project_id
           ? await this.projects.findById(dto.project_id)
           : await this.projects.findOrCreateDefault()
 
-        const task = await this.tasks.save(
-          this.tasks.create({
-            taskType: 'outline_generate',
-            status: 'running',
-            stage: 'rag_search',
-            inputJson: { keyword: dto.keyword, intent: dto.intent, with_rag: !!dto.with_rag, project_id: project.id },
-            startedAt: new Date(),
-          }),
-        )
+        const task = dto.task_id
+          ? { id: dto.task_id }
+          : await this.progress.createRunning({
+              taskType: 'outline_generate',
+              stage: dto.with_rag ? 'rag_search' : 'llm_call',
+              inputJson: { keyword: dto.keyword, intent: dto.intent, with_rag: !!dto.with_rag, project_id: project.id },
+            })
 
         try {
           const start = Date.now()
           let contextChunks: RagChunk[] = []
           let ragChunks = 0
           if (dto.with_rag) {
+            await this.progress.stage(task.id, 'rag_search', 15, `检索素材库:${dto.keyword}`)
             try {
               const rag = await this.ai.searchRag(project.id, dto.keyword, 6)
               contextChunks = ((rag.data?.results ?? []) as RagChunk[]).map((r) => ({
@@ -149,26 +152,29 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 chunk: r.chunk,
               }))
               ragChunks = contextChunks.length
-            } catch (e) {
-              await this.tasks.update(task.id, { stage: 'rag_search_failed' })
+            } catch {
+              await this.progress.stage(task.id, 'rag_search_failed', 20, '素材检索失败,按常识继续生成')
             }
           }
 
-          await this.tasks.update(task.id, { stage: 'llm_call' })
+          await this.progress.stage(task.id, 'llm_call', 45, '模型生成大纲')
           const res = await this.ai.generateOutline(dto.keyword, dto.intent, contextChunks)
           const outline = res.data.outline as OutlineDraft
 
-          await this.tasks.update(task.id, {
-            status: 'completed',
-            stage: 'done',
-            outputJson: { title: outline.title, section_count: outline.sections?.length ?? 0, rag_chunks: ragChunks },
-            durationMs: Date.now() - start,
-            traceId: res.trace_id ?? null,
-            fallbackCount: res.data?.fallback_count ?? 0,
-            modelProvider: res.data.provider ?? null,
-            modelName: res.data.model ?? null,
-            finishedAt: new Date(),
-          })
+          await this.progress.finish(
+            task.id,
+            {
+              status: 'completed',
+              stage: 'done',
+              outputJson: { title: outline.title, section_count: outline.sections?.length ?? 0, rag_chunks: ragChunks },
+              durationMs: Date.now() - start,
+              traceId: res.trace_id ?? null,
+              fallbackCount: res.data?.fallback_count ?? 0,
+              modelProvider: res.data.provider ?? null,
+              modelName: res.data.model ?? null,
+            },
+            '大纲已生成',
+          )
 
           return {
             taskId: task.id,
@@ -180,12 +186,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             latencyMs: res.duration_ms ?? Date.now() - start,
           }
         } catch (e) {
-          await this.tasks.update(task.id, {
-            status: 'failed',
-            stage: null,
-            errorMessage: e instanceof Error ? e.message : String(e),
-            finishedAt: new Date(),
-          })
+          await this.progress.fail(task.id, e)
           throw e
         }
       }
@@ -211,20 +212,20 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           project_id?: number
           keyword_id?: number
           staged?: boolean
+          // 异步执行时由 worker 传入:复用队列里已建好的任务行,不重复建行
+          task_id?: number
         }) {
           const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault()
 
-          const task = await this.tasks.save(
-            this.tasks.create({
-              taskType: 'article_generate',
-              status: 'running',
-              stage: dto.with_rag ? 'rag_search' : 'llm_call',
-              inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, with_rag: !!dto.with_rag, project_id: project.id },
-              startedAt: new Date(),
-            }),
-          )
+          const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'article_generate',
+                stage: dto.with_rag ? 'rag_search' : 'llm_call',
+                inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, with_rag: !!dto.with_rag, project_id: project.id },
+              })
 
           try {
             const start = Date.now()
@@ -232,11 +233,13 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             let contextChunks = (dto.context_chunks ?? []).slice()
             let ragChunks = contextChunks.length
             if (dto.with_rag && contextChunks.length === 0) {
+              await this.progress.stage(task.id, 'rag_search', 10, `检索素材库:${dto.keyword}`)
               const r = await this.searchRagChunks(project, dto.keyword)
               contextChunks = r.chunks
               ragChunks = r.count
-              await this.tasks.update(task.id, { stage: 'llm_call' })
             }
+            // 本地模型写长文是整条链路最耗时的一段,进度先跳到 30,生成完成再由 seo_check 收尾
+            await this.progress.stage(task.id, 'llm_call', 30, dto.staged ? '分段生成正文' : '模型生成正文')
             const res = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, undefined, undefined, dto.staged)
             const title = (dto.outline.title as string) || dto.keyword
 
@@ -258,7 +261,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               issues: [],
               suggestions: [],
             }
-            await this.tasks.update(task.id, { stage: 'seo_check' })
+            await this.progress.stage(task.id, 'seo_check', 85, '生成后 SEO 自检')
             try {
               const audit = await this.ai.auditPage({ html: res.data.html, keyword: dto.keyword })
               const data = (audit.data ?? {}) as { score?: number; issues?: AuditIssue[]; suggestions?: string[] }
@@ -266,7 +269,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               selfCheck.issues = data.issues ?? []
               selfCheck.suggestions = data.suggestions ?? []
             } catch {
-              await this.tasks.update(task.id, { stage: 'seo_check_failed' })
+              await this.progress.stage(task.id, 'seo_check_failed', 85, 'SEO 自检失败,保留已生成正文')
             }
 
             // 把 SEO 分写回文章,供文章库列表直接展示
@@ -298,6 +301,16 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               modelName: res.data.model ?? null,
               finishedAt: new Date(),
             })
+            // 终态事件:异步 worker 与 SSE 订阅者靠它收尾。这里与上面的 update 重复写一次
+            // status/stage,是为了让事件带上 100% 进度(TaskProgressService.finish 幂等)。
+            await this.progress.finish(
+              task.id,
+              {
+                status: pendingReview ? 'pending_review' : 'completed',
+                stage: pendingReview ? 'seo_check' : 'done',
+              },
+              pendingReview ? '正文已生成,SEO 自检低于阈值,待人工审核' : '正文已生成',
+            )
 
             return {
               taskId: task.id,
@@ -319,12 +332,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               degraded,
             }
           } catch (e) {
-            await this.tasks.update(task.id, {
-              status: 'failed',
-              stage: null,
-              errorMessage: e instanceof Error ? e.message : String(e),
-              finishedAt: new Date(),
-            })
+            await this.progress.fail(task.id, e)
             throw e
           }
         }

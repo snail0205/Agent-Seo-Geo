@@ -3,6 +3,7 @@ import { Injectable } from '@nestjs/common'
   import { Repository } from 'typeorm'
   import { AiTask, Keyword } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
+  import { TaskProgressService } from '../../common/task-progress.service'
   import { ProjectsService } from '../projects/projects.service'
 
   interface EnrichedItem {
@@ -31,6 +32,7 @@ import { Injectable } from '@nestjs/common'
       @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
       private readonly ai: AiClientService,
       private readonly projects: ProjectsService,
+      private readonly progress: TaskProgressService,
     ) {}
 
     list(projectId?: number) {
@@ -43,23 +45,22 @@ import { Injectable } from '@nestjs/common'
       })
     }
 
-    async expand(seed: string, count: number, projectId?: number) {
+    async expand(seed: string, count: number, projectId?: number, taskId?: number) {
       const project = projectId
         ? await this.projects.findById(projectId)
         : await this.projects.findOrCreateDefault()
 
-      const task = await this.tasks.save(
-        this.tasks.create({
-          taskType: 'keyword_expand',
-          status: 'running',
-          stage: 'llm_call',
-          inputJson: { seed, count, project_id: project.id },
-          startedAt: new Date(),
-        }),
-      )
+      const task = taskId
+        ? { id: taskId }
+        : await this.progress.createRunning({
+            taskType: 'keyword_expand',
+            stage: 'llm_call',
+            inputJson: { seed, count, project_id: project.id },
+          })
 
       try {
         const start = Date.now()
+        await this.progress.stage(task.id, 'llm_call', 20, `扩展种子词:${seed}`)
         const res = await this.ai.expandKeywords(seed, count)
         const items = (res.data?.keywords ?? []) as EnrichedItem[]
         const rows = this.keywords.create(
@@ -79,22 +80,25 @@ import { Injectable } from '@nestjs/common'
         )
         await this.keywords.save(rows)
 
-        await this.tasks.update(task.id, {
-          status: 'completed',
-          stage: 'done',
-          outputJson: {
-            keyword_count: rows.length,
-            serp_status: res.data?.serp_status ?? null,
-            serp_result_count: res.data?.serp_result_count ?? 0,
-            serp_keyword_count: rows.filter((r) => r.source === 'serp').length,
+        await this.progress.finish(
+          task.id,
+          {
+            status: 'completed',
+            stage: 'done',
+            outputJson: {
+              keyword_count: rows.length,
+              serp_status: res.data?.serp_status ?? null,
+              serp_result_count: res.data?.serp_result_count ?? 0,
+              serp_keyword_count: rows.filter((r) => r.source === 'serp').length,
+            },
+            durationMs: Date.now() - start,
+            traceId: res.trace_id ?? null,
+            fallbackCount: res.data?.fallback_count ?? 0,
+            modelProvider: res.data?.provider ?? null,
+            modelName: res.data?.model ?? null,
           },
-          durationMs: Date.now() - start,
-          traceId: res.trace_id ?? null,
-          fallbackCount: res.data?.fallback_count ?? 0,
-          modelProvider: res.data?.provider ?? null,
-          modelName: res.data?.model ?? null,
-          finishedAt: new Date(),
-        })
+          `扩展出 ${rows.length} 个关键词`,
+        )
 
         return {
           taskId: task.id,
@@ -109,12 +113,7 @@ import { Injectable } from '@nestjs/common'
           serpMessage: res.data?.serp_message ?? null,
         }
       } catch (e) {
-        await this.tasks.update(task.id, {
-          status: 'failed',
-          stage: null,
-          errorMessage: e instanceof Error ? e.message : String(e),
-          finishedAt: new Date(),
-        })
+        await this.progress.fail(task.id, e)
         throw e
       }
     }

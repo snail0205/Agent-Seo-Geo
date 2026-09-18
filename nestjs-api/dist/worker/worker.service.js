@@ -1,0 +1,145 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var WorkerService_1;
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.WorkerService = void 0;
+const common_1 = require("@nestjs/common");
+const queue_service_1 = require("../common/queue.service");
+const task_progress_service_1 = require("../common/task-progress.service");
+const articles_service_1 = require("../modules/articles/articles.service");
+const keywords_service_1 = require("../modules/keywords/keywords.service");
+const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled'];
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+let WorkerService = WorkerService_1 = class WorkerService {
+    constructor(queue, progress, articles, keywords) {
+        this.queue = queue;
+        this.progress = progress;
+        this.articles = articles;
+        this.keywords = keywords;
+        this.logger = new common_1.Logger(WorkerService_1.name);
+        this.workerId = process.env.WORKER_ID || 'worker-1';
+        this.concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2));
+        this.maxAttempts = Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS || 2));
+        this.leaseMs = Number(process.env.WORKER_LEASE_MS || 30 * 60 * 1000);
+        this.sweepMs = Number(process.env.WORKER_SWEEP_MS || 60 * 1000);
+        this.running = false;
+        this.slots = [];
+        this.sweeper = null;
+    }
+    async start() {
+        if (this.running)
+            return;
+        this.running = true;
+        await this.queue.recoverOrphans(this.workerId);
+        const reclaimed = await this.reclaim();
+        this.logger.log(`worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`);
+        this.slots = Array.from({ length: this.concurrency }, (_, i) => this.loop(`${this.workerId}#${i + 1}`));
+        this.sweeper = setInterval(() => {
+            void this.reclaim().catch((e) => this.logger.warn(`僵尸任务巡检失败: ${e}`));
+        }, this.sweepMs);
+    }
+    async stop() {
+        if (!this.running)
+            return;
+        this.running = false;
+        if (this.sweeper)
+            clearInterval(this.sweeper);
+        this.sweeper = null;
+        await Promise.allSettled(this.slots);
+        this.slots = [];
+        this.logger.log(`worker ${this.workerId} 已停止`);
+    }
+    async onModuleDestroy() {
+        await this.stop();
+    }
+    async reclaim() {
+        const ids = await this.queue.reclaimStale(this.leaseMs, (taskId) => this.progress.isStillQueued(taskId));
+        return ids.length;
+    }
+    async loop(slot) {
+        while (this.running) {
+            try {
+                await this.queue.heartbeat(slot, `并发槽 ${slot}`);
+                const taskId = await this.queue.claim(slot, 5);
+                if (taskId == null)
+                    continue;
+                try {
+                    await this.run(taskId, slot);
+                }
+                finally {
+                    await this.queue.ack(slot, taskId);
+                }
+            }
+            catch (e) {
+                this.logger.warn(`worker ${slot} 循环异常: ${e instanceof Error ? e.message : e}`);
+                await sleep(3000);
+            }
+        }
+    }
+    async run(taskId, slot) {
+        const row = await this.progress.load(taskId);
+        if (!row) {
+            this.logger.warn(`队列中的任务 ${taskId} 在数据库中不存在,丢弃`);
+            return;
+        }
+        if (TERMINAL.includes(row.status)) {
+            this.logger.log(`任务 ${taskId} 已是终态 ${row.status},跳过`);
+            return;
+        }
+        if (row.status === 'running') {
+            this.logger.warn(`任务 ${taskId} 正在执行中,跳过以免重复消费`);
+            return;
+        }
+        const payload = (row.inputJson ?? {});
+        let lastError = null;
+        for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+            try {
+                if (attempt > 1)
+                    this.logger.warn(`任务 ${taskId} 重试第 ${attempt} 次`);
+                await this.progress.begin(taskId, attempt === 1 ? 'starting' : 'retry', attempt === 1 ? `worker ${slot} 开始执行` : `第 ${attempt} 次尝试(PRD 8.3 失败重试)`);
+                await this.dispatch(row.taskType, taskId, payload);
+                return;
+            }
+            catch (e) {
+                lastError = e;
+                this.logger.warn(`任务 ${taskId} 第 ${attempt} 次执行失败: ${e instanceof Error ? e.message : e}`);
+                if (attempt < this.maxAttempts)
+                    await sleep(1000);
+            }
+        }
+        await this.progress.fail(taskId, lastError ?? '未知错误');
+    }
+    async dispatch(taskType, taskId, payload) {
+        const args = { ...payload, task_id: taskId };
+        switch (taskType) {
+            case 'article_generate':
+                await this.articles.generateArticle(args);
+                return;
+            case 'outline_generate':
+                await this.articles.generateOutline(args);
+                return;
+            case 'keyword_expand':
+                await this.keywords.expand(String(payload.seed ?? ''), Number(payload.count ?? 10), payload.project_id ? Number(payload.project_id) : undefined, taskId);
+                return;
+            default:
+                throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`);
+        }
+    }
+};
+exports.WorkerService = WorkerService;
+exports.WorkerService = WorkerService = WorkerService_1 = __decorate([
+    (0, common_1.Injectable)(),
+    __metadata("design:paramtypes", [queue_service_1.QueueService,
+        task_progress_service_1.TaskProgressService,
+        articles_service_1.ArticlesService,
+        keywords_service_1.KeywordsService])
+], WorkerService);
+//# sourceMappingURL=worker.service.js.map

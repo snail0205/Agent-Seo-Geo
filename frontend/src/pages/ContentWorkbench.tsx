@@ -7,6 +7,7 @@
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
   import { useProject } from "@/lib/project"
+  import { isTerminalStatus, useTaskStream, type TaskProgressEvent } from "@/lib/task-stream"
 
   interface EditableSection {
     type: string
@@ -263,6 +264,16 @@
 
     const [outlineLoading, setOutlineLoading] = useState(false)
     const [articleLoading, setArticleLoading] = useState(false)
+    // 后台执行(PRD 4 异步化):正文生成是本地模型最慢的一段(十几秒到几分钟),
+    // 勾选后交给 worker 跑,页面只订阅 SSE 进度,不再阻塞
+    const [asyncArticle, setAsyncArticle] = useState(false)
+    const [asyncTask, setAsyncTask] = useState<{
+      id: number
+      status: string
+      stage: string | null
+      progress: number
+      message: string | null
+    } | null>(null)
     const [error, setError] = useState<string | null>(null)
     const [copied, setCopied] = useState(false)
     const [chatModels, setChatModels] = useState<ChatModelOption[]>([])
@@ -347,6 +358,54 @@
         ;[sections[i], sections[target]] = [sections[target], sections[i]]
         return { ...prev, sections }
       })
+    }
+
+    // 订阅后台任务进度。终态时传 null 关闭订阅,避免连接一直挂着。
+    useTaskStream(
+      asyncTask && !isTerminalStatus(asyncTask.status) ? asyncTask.id : null,
+      true,
+      (e: TaskProgressEvent) => {
+        setAsyncTask({
+          id: e.taskId,
+          status: e.status,
+          stage: e.stage,
+          progress: e.progress,
+          message: e.message ?? null,
+        })
+      },
+    )
+
+    /**
+     * 异步生成正文(PRD 4):立即拿到 taskId,真实执行在 worker 进程,
+     * 进度由 SSE 回推;正文直接落文章库,不占用当前页面的加载状态。
+     */
+    async function handleArticleAsync() {
+      if (!editableOutline) return
+      setError(null)
+      try {
+        const data = await api<{ taskId: number; queuePosition: number }>("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            task_type: "article_generate",
+            project_id: currentProjectId ?? outlineSource?.projectId,
+            payload: {
+              keyword: keyword.trim(),
+              outline: editableOutline,
+              with_rag: withRag,
+              staged: true,
+            },
+          }),
+        })
+        setAsyncTask({
+          id: data.taskId,
+          status: "queued",
+          stage: "queued",
+          progress: 0,
+          message: `已入队,前方还有 ${data.queuePosition} 个任务`,
+        })
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      }
     }
 
     async function handleOutline() {
@@ -977,14 +1036,54 @@
                 </ul>
               </div>
 
-              <Button onClick={handleArticle} disabled={articleLoading}>
-                {articleLoading ? (
-                  <Loader2 className="mr-1 size-4 animate-spin" />
-                ) : (
-                  <Check className="mr-1 size-4" />
-                )}
-                {articleLoading ? "写作中…" : "确认大纲并生成正文"}
-              </Button>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button onClick={asyncArticle ? handleArticleAsync : handleArticle} disabled={articleLoading}>
+                  {articleLoading ? (
+                    <Loader2 className="mr-1 size-4 animate-spin" />
+                  ) : (
+                    <Check className="mr-1 size-4" />
+                  )}
+                  {articleLoading ? "写作中…" : asyncArticle ? "交给后台生成" : "确认大纲并生成正文"}
+                </Button>
+                <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <input
+                    type="checkbox"
+                    className="size-3.5"
+                    checked={asyncArticle}
+                    onChange={(e) => setAsyncArticle(e.target.checked)}
+                  />
+                  后台执行(不阻塞页面,可关掉页面稍后到任务中心看进度)
+                </label>
+              </div>
+
+              {asyncTask && (
+                <div className="mt-3 rounded-md bg-indigo-50 p-3 text-xs text-indigo-800 ring-1 ring-indigo-100">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="flex items-center gap-1.5">
+                      {(asyncTask.status === "queued" || asyncTask.status === "running") && (
+                        <Loader2 className="size-3 animate-spin" />
+                      )}
+                      后台任务 #{asyncTask.id} · {asyncTask.stage ?? "—"} · {asyncTask.progress}%
+                    </span>
+                    <span className="font-medium">
+                      {asyncTask.status === "completed"
+                        ? "已完成,请到「文章库」查看"
+                        : asyncTask.status === "failed"
+                          ? "执行失败,详情见任务中心"
+                          : asyncTask.status === "queued"
+                            ? "排队中"
+                            : "执行中"}
+                    </span>
+                  </div>
+                  {asyncTask.message && <p className="mt-1 text-indigo-700">{asyncTask.message}</p>}
+                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/70">
+                    <div
+                      className="h-full rounded-full bg-indigo-500 transition-all duration-500"
+                      style={{ width: `${asyncTask.progress}%` }}
+                    />
+                  </div>
+                </div>
+              )}
             </CardContent>
           </Card>
         )}

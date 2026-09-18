@@ -10,5 +10,7 @@ import { KeywordsService } from './keywords.service'
   imports: [TypeOrmModule.forFeature([Keyword, AiTask]), ProjectsModule],
   controllers: [KeywordsController],
   providers: [KeywordsService, AiClientService],
+  // worker 进程复用异步执行路径
+  exports: [KeywordsService],
 })
 export class KeywordsModule {}

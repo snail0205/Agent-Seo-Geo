@@ -1,0 +1,161 @@
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common'
+import { QueueService } from '../common/queue.service'
+import { TaskProgressService } from '../common/task-progress.service'
+import { ArticlesService } from '../modules/articles/articles.service'
+import { KeywordsService } from '../modules/keywords/keywords.service'
+
+const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled']
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+/**
+ * 异步任务 worker(PRD 4/8/11)。
+ *
+ * 为什么 worker 是 Node 而不是 Python:业务编排(文章落库、状态机、SEO 自检、
+ *  ai_tasks 记账)全在 NestJS,Python 侧只做 AI 编排(PRD 6.3)。若让 Python
+ *  worker 直接消费队列,就得把这套编排复制一份到 Python,两处迟早漂移。
+ *  这里复用同一套 service,worker 只是「另起一个进程、不监听 HTTP」。
+ */
+@Injectable()
+export class WorkerService implements OnModuleDestroy {
+  private readonly logger = new Logger(WorkerService.name)
+  private readonly workerId = process.env.WORKER_ID || 'worker-1'
+  private readonly concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2))
+  private readonly maxAttempts = Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS || 2))
+  // 租赁超时:超过这个时间仍在 lease 集合里、且 DB 仍是 queued 的任务视为进程崩溃遗留
+  private readonly leaseMs = Number(process.env.WORKER_LEASE_MS || 30 * 60 * 1000)
+  private readonly sweepMs = Number(process.env.WORKER_SWEEP_MS || 60 * 1000)
+
+  private running = false
+  private slots: Array<Promise<void>> = []
+  private sweeper: ReturnType<typeof setInterval> | null = null
+
+  constructor(
+    private readonly queue: QueueService,
+    private readonly progress: TaskProgressService,
+    private readonly articles: ArticlesService,
+    private readonly keywords: KeywordsService,
+  ) {}
+
+  async start(): Promise<void> {
+    if (this.running) return
+    this.running = true
+
+    await this.queue.recoverOrphans(this.workerId)
+    const reclaimed = await this.reclaim()
+    this.logger.log(
+      `worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`,
+    )
+
+    this.slots = Array.from({ length: this.concurrency }, (_, i) => this.loop(`${this.workerId}#${i + 1}`))
+    this.sweeper = setInterval(() => {
+      void this.reclaim().catch((e) => this.logger.warn(`僵尸任务巡检失败: ${e}`))
+    }, this.sweepMs)
+  }
+
+  async stop(): Promise<void> {
+    if (!this.running) return
+    this.running = false
+    if (this.sweeper) clearInterval(this.sweeper)
+    this.sweeper = null
+    // 等在途任务收尾,避免正在生成的文章被硬切断
+    await Promise.allSettled(this.slots)
+    this.slots = []
+    this.logger.log(`worker ${this.workerId} 已停止`)
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    await this.stop()
+  }
+
+  // ---------- 内部 ----------
+
+  private async reclaim(): Promise<number> {
+    const ids = await this.queue.reclaimStale(this.leaseMs, (taskId) => this.progress.isStillQueued(taskId))
+    return ids.length
+  }
+
+  private async loop(slot: string): Promise<void> {
+    while (this.running) {
+      try {
+        await this.queue.heartbeat(slot, `并发槽 ${slot}`)
+        const taskId = await this.queue.claim(slot, 5)
+        if (taskId == null) continue
+        try {
+          await this.run(taskId, slot)
+        } finally {
+          await this.queue.ack(slot, taskId)
+        }
+      } catch (e) {
+        // Redis 抖动或 DB 短暂不可用:退避后继续,不能让循环退出导致 worker 假死
+        this.logger.warn(`worker ${slot} 循环异常: ${e instanceof Error ? e.message : e}`)
+        await sleep(3000)
+      }
+    }
+  }
+
+  private async run(taskId: number, slot: string): Promise<void> {
+    const row = await this.progress.load(taskId)
+    if (!row) {
+      this.logger.warn(`队列中的任务 ${taskId} 在数据库中不存在,丢弃`)
+      return
+    }
+    if (TERMINAL.includes(row.status)) {
+      this.logger.log(`任务 ${taskId} 已是终态 ${row.status},跳过`)
+      return
+    }
+    if (row.status === 'running') {
+      // reclaim 只回收 queued,running 说明别的进程正在跑:绝不重复消费(会重复烧模型算力)
+      this.logger.warn(`任务 ${taskId} 正在执行中,跳过以免重复消费`)
+      return
+    }
+
+    const payload = (row.inputJson ?? {}) as Record<string, any>
+    let lastError: unknown = null
+
+    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+      try {
+        if (attempt > 1) this.logger.warn(`任务 ${taskId} 重试第 ${attempt} 次`)
+        await this.progress.begin(
+          taskId,
+          attempt === 1 ? 'starting' : 'retry',
+          attempt === 1 ? `worker ${slot} 开始执行` : `第 ${attempt} 次尝试(PRD 8.3 失败重试)`,
+        )
+        await this.dispatch(row.taskType, taskId, payload)
+        return
+      } catch (e) {
+        lastError = e
+        this.logger.warn(`任务 ${taskId} 第 ${attempt} 次执行失败: ${e instanceof Error ? e.message : e}`)
+        if (attempt < this.maxAttempts) await sleep(1000)
+      }
+    }
+
+    // 业务方法内部通常已标记失败;这里兜底,保证队列里的任务不会停在 running
+    await this.progress.fail(taskId, lastError ?? '未知错误')
+  }
+
+  /** 任务类型 -> 业务方法。新增类型时同时更新 common/task-types.ts 的白名单 */
+  private async dispatch(taskType: string, taskId: number, payload: Record<string, any>): Promise<void> {
+    // payload 来自 ai_tasks.input_json(结构由入队方决定),类型由各 handler 内部收敛,
+    // 这里统一按业务方法入参形状断言,避免每个 case 都写一遍结构校验
+    const args = { ...payload, task_id: taskId }
+    switch (taskType) {
+      case 'article_generate':
+        await this.articles.generateArticle(args as Parameters<ArticlesService['generateArticle']>[0])
+        return
+      case 'outline_generate':
+        await this.articles.generateOutline(args as Parameters<ArticlesService['generateOutline']>[0])
+        return
+      case 'keyword_expand':
+        await this.keywords.expand(
+          String(payload.seed ?? ''),
+          Number(payload.count ?? 10),
+          payload.project_id ? Number(payload.project_id) : undefined,
+          taskId,
+        )
+        return
+      default:
+        throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`)
+    }
+  }
+}

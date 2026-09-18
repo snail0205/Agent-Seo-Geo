@@ -22,6 +22,7 @@ exports.KeywordsModule = KeywordsModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Keyword, entities_1.AiTask]), projects_module_1.ProjectsModule],
         controllers: [keywords_controller_1.KeywordsController],
         providers: [keywords_service_1.KeywordsService, ai_client_service_1.AiClientService],
+        exports: [keywords_service_1.KeywordsService],
     })
 ], KeywordsModule);
 //# sourceMappingURL=keywords.module.js.map

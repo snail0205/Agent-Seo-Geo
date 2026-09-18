@@ -14,6 +14,7 @@ import {
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
+import { isTerminalStatus, useTaskStream, type TaskProgressEvent } from "@/lib/task-stream"
 
 
 interface Task {
@@ -29,9 +30,20 @@ interface Task {
     modelName: string | null
     durationMs: number | null
     fallbackCount: number
+    progress: number
+    stages: StageEntry[] | null
+    attempts: number
     createdAt: string
+    updatedAt: string | null
     startedAt: string | null
     finishedAt: string | null
+}
+
+interface StageEntry {
+    stage: string
+    at: string
+    progress: number
+    durationMs: number | null
 }
 
 const TASK_TYPE_LABELS: Record<string, string> = {
@@ -39,30 +51,48 @@ const TASK_TYPE_LABELS: Record<string, string> = {
     keyword_expand: "关键词扩展",
     outline_generate: "大纲生成",
     article_generate: "文章生成",
+    article_stage_regen: "分段重写",
+    article_compare: "多模型对比",
+    geo_enhance: "GEO 增强",
+    competitor_analyze: "竞品分析",
+    competitor_gap: "内容缺口",
+    serp_search: "SERP 检索",
     page_audit: "站内审计",
     rag_index: "RAG入库",
     rag_search: "RAG检索",
 }
 
 const STATUS_META: Record<string, { label: string; badge: string }> = {
+    queued: { label: "排队中", badge: "bg-indigo-100 text-indigo-700" },
     pending: { label: "排队中", badge: "bg-slate-100 text-slate-600" },
     running: { label: "执行中", badge: "bg-blue-100 text-blue-700" },
     completed: { label: "已完成", badge: "bg-emerald-100 text-emerald-700" },
     failed: { label: "失败", badge: "bg-red-100 text-red-700" },
     pending_review: { label: "待审核", badge: "bg-amber-100 text-amber-700" },
+    canceled: { label: "已取消", badge: "bg-slate-100 text-slate-500" },
 }
 
 const STAGE_LABELS: Record<string, string> = {
+    queued: "排队等待",
+    starting: "启动",
+    retry: "失败重试",
     rag_search: "RAG 检索",
     rag_search_failed: "RAG 检索失败",
     llm_call: "模型生成",
+    seo_check: "SEO 自检",
+    seo_check_failed: "SEO 自检失败",
     scanning: "页面扫描",
     done: "完成",
+    canceled: "已取消",
 }
+
+// 排队中/执行中都属于「没结束」,需要轮询兜底 + 订阅实时流
+const BUSY_STATUSES = ["queued", "pending", "running"]
 
 const FILTERS = [
     { value: "all", label: "全部" },
     { value: "running", label: "执行中" },
+    { value: "queued", label: "排队中" },
     { value: "completed", label: "已完成" },
     { value: "failed", label: "失败" },
     { value: "pending_review", label: "待审核" },
@@ -130,6 +160,64 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     return obj ? JSON.stringify(obj, null, 2) : "无"
   }
 
+  /**
+   * 行内实时进度(PRD 4/7.4)。每个「未结束」的任务订阅自己的 SSE 流,
+   * 已结束的行不建立连接(历史任务只静态展示落库的进度与阶段)。
+   * 必须独立成组件:hooks 不能在 map 回调里调用。
+   */
+  function LiveTaskProgress({
+    task,
+    onEvent,
+  }: {
+    task: Task
+    onEvent: (taskId: number, event: TaskProgressEvent) => void
+  }) {
+    const busy = BUSY_STATUSES.includes(task.status)
+    const { event } = useTaskStream(task.id, busy, (e) => onEvent(task.id, e))
+
+    const progress = Math.min(100, Math.max(0, event?.progress ?? task.progress ?? 0))
+    const stage = event?.stage ?? task.stage
+    const running = (event?.status ?? task.status) === "running"
+    const queued = (event?.status ?? task.status) === "queued"
+
+    return (
+      <div className="w-32">
+        <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+          <div
+            className={cn(
+              "h-full rounded-full transition-all duration-500",
+              running ? "bg-blue-500" : queued ? "bg-indigo-400" : "bg-emerald-500",
+            )}
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+        <p className="mt-1 flex items-center gap-1.5 text-[11px] text-slate-500">
+          {(busy || running) && <Loader2 className="size-3 animate-spin text-blue-500" />}
+          {stageLabel(stage)}
+          <span className="font-mono text-slate-400">{progress}%</span>
+        </p>
+      </div>
+    )
+  }
+
+  /** 阶段时间线:PRD 7.4「显示每个 AI 工作流所处节点与耗时」 */
+  function StageTimeline({ entries }: { entries: StageEntry[] }) {
+    if (!entries.length) return <p className="text-xs text-slate-400">暂无阶段记录</p>
+    return (
+      <ol className="space-y-1">
+        {entries.map((e, i) => (
+          <li key={`${e.stage}-${e.at}-${i}`} className="flex items-center gap-2 text-xs text-slate-600">
+            <span className="size-1.5 rounded-full bg-[#7E67F6]" />
+            <span className="font-medium">{stageLabel(e.stage)}</span>
+            <span className="font-mono text-slate-400">{e.progress}%</span>
+            <span className="font-mono text-slate-400">{fmtTime(e.at)}</span>
+            {e.durationMs != null && <span className="text-slate-400">耗时 {fmtDuration(e.durationMs)}</span>}
+          </li>
+        ))}
+      </ol>
+    )
+  }
+
   export default function TaskCenter() {
     const [tasks, setTasks] = useState<Task[]>([])
     const [loading, setLoading] = useState(true)
@@ -137,17 +225,50 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     const [filter, setFilter] = useState("all")
     const [expandedId, setExpandedId] = useState<number | null>(null)
     const [hasBusy, setHasBusy] = useState(false)
+    // 实时流收到的阶段(终态后丢弃,改用数据库里带真实耗时的 stages)
+    const [liveStages, setLiveStages] = useState<Record<number, StageEntry[]>>({})
 
     async function load() {
       try {
         const data = await api<Task[]>("/api/tasks")
         setTasks(data)
-        setHasBusy(data.some((t) => t.status === "running" || t.status === "pending"))
+        setHasBusy(data.some((t) => BUSY_STATUSES.includes(t.status)))
         setError(null)
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
       } finally {
         setLoading(false)
+      }
+    }
+
+    /** 把 SSE 的每帧进度合并进列表,终态后再拉一次完整行(拿 output/error/耗时) */
+    function applyLiveEvent(taskId: number, event: TaskProgressEvent) {
+      setTasks((prev) =>
+        prev.map((t) =>
+          t.id === taskId
+            ? { ...t, status: event.status, stage: event.stage, progress: event.progress, updatedAt: event.at }
+            : t,
+        ),
+      )
+      setLiveStages((prev) => {
+        const arr = prev[taskId] ?? []
+        const last = arr[arr.length - 1]
+        if (last && last.stage === event.stage && last.at === event.at) return prev
+        return {
+          ...prev,
+          [taskId]: [
+            ...arr,
+            { stage: event.stage ?? "", at: event.at, progress: event.progress, durationMs: null },
+          ],
+        }
+      })
+      if (isTerminalStatus(event.status)) {
+        setLiveStages((prev) => {
+          const next = { ...prev }
+          delete next[taskId]
+          return next
+        })
+        void load()
       }
     }
 
@@ -164,7 +285,8 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     const stats = useMemo(
       () => ({
         total: tasks.length,
-        running: tasks.filter((t) => t.status === "running" || t.status === "pending").length,
+        running: tasks.filter((t) => BUSY_STATUSES.includes(t.status)).length,
+        queued: tasks.filter((t) => t.status === "queued").length,
         completed: tasks.filter((t) => t.status === "completed").length,
         failed: tasks.filter((t) => t.status === "failed").length,
         pendingReview: tasks.filter((t) => t.status === "pending_review").length,
@@ -174,13 +296,14 @@ function summaryOf(obj: Record<string, unknown> | null): string {
 
     const filtered = useMemo(() => {
       if (filter === "all") return tasks
-      if (filter === "running") return tasks.filter((t) => t.status === "running" || t.status === "pending")
+      if (filter === "running") return tasks.filter((t) => BUSY_STATUSES.includes(t.status))
       return tasks.filter((t) => t.status === filter)
     }, [tasks, filter])
 
     const statCards = [
       { label: "任务总数", value: stats.total, icon: ClipboardList, iconBg: "bg-[#7E67F6]/10 text-[#7E67F6]" },
       { label: "执行中", value: stats.running, icon: ListChecks, iconBg: "bg-blue-500/10 text-blue-600" },
+      { label: "排队中", value: stats.queued, icon: Loader2, iconBg: "bg-indigo-500/10 text-indigo-600" },
       { label: "待审核", value: stats.pendingReview, icon: ShieldAlert, iconBg: "bg-amber-500/10 text-amber-600" },
       { label: "已完成", value: stats.completed, icon: CheckCircle2, iconBg: "bg-emerald-500/10 text-emerald-600" },
       { label: "失败", value: stats.failed, icon: XCircle, iconBg: "bg-red-500/10 text-red-600" },
@@ -201,7 +324,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
           </Button>
         </div>
 
-        <div className="grid grid-cols-2 gap-4 lg:grid-cols-5">
+        <div className="grid grid-cols-2 gap-4 lg:grid-cols-6">
           {statCards.map((s) => (
             <Card key={s.label}>
               <CardContent className="flex items-center gap-3 py-4">
@@ -262,7 +385,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                       <th className="px-3 py-2 font-medium">任务类型</th>
                       <th className="px-3 py-2 font-medium">摘要</th>
                       <th className="px-3 py-2 font-medium">状态</th>
-                      <th className="px-3 py-2 font-medium">阶段</th>
+                      <th className="px-3 py-2 font-medium">阶段进度</th>
                       <th className="px-3 py-2 font-medium">模型</th>
                       <th className="px-3 py-2 font-medium">耗时</th>
                       <th className="px-3 py-2 font-medium">创建时间</th>
@@ -302,15 +425,8 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                                   )}
                                 </div>
                               </td>
-                            <td className="px-3 py-2.5 text-slate-500">
-                              {t.status === "running" ? (
-                                <span className="flex items-center gap-1.5">
-                                  <Loader2 className="size-3 animate-spin text-blue-500" />
-                                  {stageLabel(t.stage)}
-                                </span>
-                              ) : (
-                                stageLabel(t.stage)
-                              )}
+                            <td className="px-3 py-2.5">
+                              <LiveTaskProgress task={t} onEvent={applyLiveEvent} />
                             </td>
                             <td className="px-3 py-2.5 text-slate-500">
                               {t.modelName ? `${t.modelProvider ?? ""}/${t.modelName}` : "—"}
@@ -339,6 +455,20 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                                       </p>
                                     </div>
                                   )}
+                                <div className="mb-4">
+                                  <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                                    阶段时间线
+                                  </p>
+                                  <div className="mt-1.5">
+                                    <StageTimeline
+                                      entries={
+                                        BUSY_STATUSES.includes(t.status)
+                                          ? (liveStages[t.id] ?? t.stages ?? [])
+                                          : (t.stages ?? [])
+                                      }
+                                    />
+                                  </div>
+                                </div>
                                 <div className="grid gap-4 lg:grid-cols-2">
                                   <div>
                                     <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">输入</p>

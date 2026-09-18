@@ -1,6 +1,7 @@
 import { Repository } from 'typeorm';
 import { AiTask, Keyword } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
 export interface ClusterMeta {
     method: 'vector' | 'label';
@@ -13,9 +14,10 @@ export declare class KeywordsService {
     private readonly tasks;
     private readonly ai;
     private readonly projects;
-    constructor(keywords: Repository<Keyword>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
+    private readonly progress;
+    constructor(keywords: Repository<Keyword>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
     list(projectId?: number): Promise<Keyword[]>;
-    expand(seed: string, count: number, projectId?: number): Promise<{
+    expand(seed: string, count: number, projectId?: number, taskId?: number): Promise<{
         taskId: number;
         projectId: number;
         keywords: {

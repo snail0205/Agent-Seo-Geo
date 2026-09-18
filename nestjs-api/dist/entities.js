@@ -237,6 +237,22 @@ __decorate([
     __metadata("design:type", Number)
 ], AiTask.prototype, "fallbackCount", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ type: 'int', default: 0 }),
+    __metadata("design:type", Number)
+], AiTask.prototype, "progress", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'stages_json', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], AiTask.prototype, "stagesJson", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'int', default: 0 }),
+    __metadata("design:type", Number)
+], AiTask.prototype, "attempts", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'updated_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], AiTask.prototype, "updatedAt", void 0);
+__decorate([
     (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
     __metadata("design:type", Date)
 ], AiTask.prototype, "createdAt", void 0);

@@ -1,0 +1,312 @@
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common'
+import { Redis } from 'ioredis'
+
+/**
+ * 异步任务队列(PRD 5.1「Redis：任务队列、状态缓存、限流」)。
+ *
+ * 设计取舍：
+ * - 队列里只放 ai_tasks.id,业务数据一律以 Postgres 为准(避免 Redis 与 DB 两份真相)。
+ * - BRPOPLPUSH pending -> processing:<workerId> 原子领取,天然支持多 worker 竞争消费。
+ * - 进度事件走 pub/sub,同时写一份 state hash,给「事件已过、SSE 才连上」的迟到订阅者兜底。
+ * - Redis 不可用时不阻塞同步接口:所有方法抛错由调用方决定降级,业务服务本身不 import Redis。
+ */
+export interface TaskEvent {
+  taskId: number
+  status: string
+  stage: string | null
+  progress: number
+  message?: string | null
+  at: string
+}
+
+const PENDING_KEY = 'seogeo:q:ai:pending'
+const LEASE_KEY = 'seogeo:q:ai:lease'
+const processingKey = (workerId: string) => `seogeo:q:ai:processing:${workerId}`
+const stateKey = (taskId: number) => `seogeo:task:${taskId}`
+const channelKey = (taskId: number) => `seogeo:task:${taskId}:events`
+const workerKey = (workerId: string) => `seogeo:worker:${workerId}`
+
+// state hash 只用于迟到订阅兜底与运维排查,24h 后自然过期
+const STATE_TTL_SECONDS = 24 * 60 * 60
+const WORKER_TTL_SECONDS = 45
+
+type Listener = (event: TaskEvent) => void
+
+@Injectable()
+export class QueueService implements OnModuleDestroy {
+  private readonly logger = new Logger(QueueService.name)
+  private readonly url = process.env.REDIS_URL || 'redis://localhost:6379'
+
+  /** 命令连接(BRPOPLPUSH 等阻塞命令需 maxRetriesPerRequest: null,单独一条连接) */
+  private cmd: Redis | null = null
+  private blocking: Redis | null = null
+  private sub: Redis | null = null
+
+  private readonly listeners = new Map<number, Set<Listener>>()
+  private subReady: Promise<void> | null = null
+  private loggedDown = false
+
+  // ---------- 连接管理 ----------
+
+  private client(kind: 'cmd' | 'blocking'): Redis {
+    const existing = kind === 'cmd' ? this.cmd : this.blocking
+    if (existing) return existing
+    const conn = new Redis(this.url, {
+      maxRetriesPerRequest: kind === 'blocking' ? null : 2,
+      // 连接建立前发出的命令先入队(启动瞬间必然发生),否则直接抛
+      // "Stream isn't writeable and enableOfflineQueue options is false"
+      enableOfflineQueue: true,
+      // cmd 连接加命令超时:Redis 真挂掉时接口要在秒级失败,而不是挂到 socket 超时;
+      // blocking 连接绝不能设(BRPOPLPUSH 本来就是长阻塞)
+      commandTimeout: kind === 'blocking' ? undefined : 3000,
+      lazyConnect: false,
+      retryStrategy: (times) => Math.min(times * 200, 3000),
+    })
+    conn.on('error', (e) => {
+      if (!this.loggedDown) {
+        this.loggedDown = true
+        this.logger.warn(`Redis 连接异常(${this.url}): ${e.message}`)
+      }
+    })
+    conn.on('ready', () => {
+      this.loggedDown = false
+    })
+    if (kind === 'cmd') this.cmd = conn
+    else this.blocking = conn
+    return conn
+  }
+
+  // ---------- 生产者 ----------
+
+  /** 入队并返回当前排队位置(含自己),供接口回显「前面还有 N 个」 */
+  async enqueue(taskId: number): Promise<number> {
+    const conn = this.client('cmd')
+    await conn.lpush(PENDING_KEY, String(taskId))
+    const depth = await conn.llen(PENDING_KEY)
+    return depth
+  }
+
+  // ---------- 消费者 ----------
+
+  /**
+   * 原子领取一个任务:BRPOPLPUSH pending -> processing:<workerId>。
+   * 超时返回 null,让 worker 循环得以检查退出信号。
+   */
+  async claim(workerId: string, timeoutSeconds = 5): Promise<number | null> {
+    const conn = this.client('blocking')
+    const raw = await conn.brpoplpush(PENDING_KEY, processingKey(workerId), timeoutSeconds)
+    if (!raw) return null
+    const taskId = Number(raw)
+    if (!Number.isFinite(taskId)) {
+      this.logger.error(`队列中出现非法 taskId: ${raw}`)
+      await conn.lrem(processingKey(workerId), 1, raw)
+      return null
+    }
+    // 租赁时间戳:进程崩溃后由 reclaimStale 按「DB 仍是 queued」安全回收
+    await conn.zadd(LEASE_KEY, Date.now(), String(taskId))
+    return taskId
+  }
+
+  /** 任务结束(成功/失败/取消)后从在途列表移除 */
+  async ack(workerId: string, taskId: number): Promise<void> {
+    const conn = this.client('cmd')
+    await conn
+      .multi()
+      .lrem(processingKey(workerId), 1, String(taskId))
+      .zrem(LEASE_KEY, String(taskId))
+      .exec()
+  }
+
+  /**
+   * 启动时回收自己名下的在途任务(同一 WORKER_ID 重启)。
+   * 只回收到 pending,不直接执行:让 claim 重新走一遍,保持单一入口。
+   */
+  async recoverOrphans(workerId: string): Promise<number> {
+    const conn = this.client('cmd')
+    const key = processingKey(workerId)
+    let moved = 0
+    for (;;) {
+      const raw = await conn.rpoplpush(key, PENDING_KEY)
+      if (!raw) break
+      moved += 1
+    }
+    if (moved > 0) this.logger.warn(`worker ${workerId} 启动回收在途任务 ${moved} 个`)
+    return moved
+  }
+
+  /**
+   * 跨 worker 的僵尸任务回收:进程被杀后其 processing 列表无人认领。
+   * 仅当 DB 中仍是 queued(从未真正开始)才重新入队 —— running 的任务可能是长耗时
+   * 的本地模型推理,贸然重放会重复消耗算力,交给人工在任务中心判断。
+   */
+  async reclaimStale(
+    leaseMs: number,
+    isStillQueued: (taskId: number) => Promise<boolean>,
+  ): Promise<number[]> {
+    const conn = this.client('cmd')
+    const cutoff = Date.now() - leaseMs
+    const stale = await conn.zrangebyscore(LEASE_KEY, '-inf', cutoff, 'LIMIT', 0, 50)
+    const reclaimed: number[] = []
+    for (const raw of stale) {
+      const taskId = Number(raw)
+      if (!(await isStillQueued(taskId))) {
+        // 已经开始执行过:摘掉租赁标记,避免每轮重复检查
+        await conn.zrem(LEASE_KEY, raw)
+        continue
+      }
+      const processingLists = await conn.keys('seogeo:q:ai:processing:*')
+      await conn.multi()
+        .lrem(PENDING_KEY, 1, raw)
+        .zrem(LEASE_KEY, raw)
+        .exec()
+      for (const list of processingLists) await conn.lrem(list, 1, raw)
+      await conn.lpush(PENDING_KEY, raw)
+      reclaimed.push(taskId)
+    }
+    if (reclaimed.length) this.logger.warn(`回收僵尸任务: ${reclaimed.join(', ')}`)
+    return reclaimed
+  }
+
+  /** worker 心跳,供 /api/tasks/stats 展示在线 worker 数 */
+  async heartbeat(workerId: string, note?: string): Promise<void> {
+    const conn = this.client('cmd')
+    await conn.set(workerKey(workerId), note ?? new Date().toISOString(), 'EX', WORKER_TTL_SECONDS)
+  }
+
+  // ---------- 进度事件 ----------
+
+  async publish(event: TaskEvent): Promise<void> {
+    const conn = this.client('cmd')
+    const payload = JSON.stringify(event)
+    // 注意:hset 必须用「字段, 值」显式展开,不能传对象 —— 在 pipeline/multi 链里
+    // 对象写法会让命令入队即报错,EXEC 时抛 EXECABORT 并丢弃整个事务,进度事件静默
+    // 丢失(SSE 只剩首帧快照,前端看起来就是任务不动)。
+    // 用 pipeline 而非 multi:进度推送不要求原子性,单条命令失败不该拖垮整批。
+    await conn
+      .pipeline()
+      .hset(
+        stateKey(event.taskId),
+        'status',
+        event.status,
+        'stage',
+        event.stage ?? '',
+        'progress',
+        String(event.progress),
+        'message',
+        event.message ?? '',
+        'at',
+        event.at,
+      )
+      .expire(stateKey(event.taskId), STATE_TTL_SECONDS)
+      .publish(channelKey(event.taskId), payload)
+      .exec()
+  }
+
+  /** 迟到订阅者(SSE 连上时任务已推进)先拿一份快照 */
+  async getState(taskId: number): Promise<TaskEvent | null> {
+    const conn = this.client('cmd')
+    const h = await conn.hgetall(stateKey(taskId))
+    if (!h || !h.status) return null
+    return {
+      taskId,
+      status: h.status,
+      stage: h.stage || null,
+      progress: Number(h.progress || 0),
+      message: h.message || null,
+      at: h.at || new Date().toISOString(),
+    }
+  }
+
+  /** 订阅某任务的进度事件;返回取消订阅函数(SSE 断开时必须调用,否则连接泄漏) */
+  async subscribe(taskId: number, listener: Listener): Promise<() => void> {
+    const set = this.listeners.get(taskId) ?? new Set<Listener>()
+    set.add(listener)
+    this.listeners.set(taskId, set)
+    await this.ensureSubscriber()
+
+    return () => {
+      const current = this.listeners.get(taskId)
+      if (!current) return
+      current.delete(listener)
+      if (current.size === 0) {
+        this.listeners.delete(taskId)
+        void this.sub?.unsubscribe(channelKey(taskId)).catch(() => undefined)
+      }
+    }
+  }
+
+  private async ensureSubscriber(): Promise<void> {
+    if (!this.sub) {
+      this.sub = new Redis(this.url, { maxRetriesPerRequest: null })
+      this.sub.on('error', (e) => this.logger.warn(`Redis 订阅连接异常: ${e.message}`))
+      this.sub.on('message', (channel: string, message: string) => {
+        const match = /^seogeo:task:(\d+):events$/.exec(channel)
+        if (!match) return
+        const taskId = Number(match[1])
+        const set = this.listeners.get(taskId)
+        if (!set || set.size === 0) return
+        let event: TaskEvent
+        try {
+          event = JSON.parse(message) as TaskEvent
+        } catch {
+          return
+        }
+        for (const fn of set) {
+          try {
+            fn(event)
+          } catch (e) {
+            this.logger.warn(`进度事件回调异常: ${e}`)
+          }
+        }
+      })
+    }
+    if (!this.subReady) {
+      this.subReady = new Promise<void>((resolve) => {
+        const conn = this.sub as Redis
+        if (conn.status === 'ready') return resolve()
+        conn.once('ready', () => resolve())
+      })
+    }
+    await this.subReady
+    // message 事件只在订阅过的频道上触发,重复 subscribe 同一频道是幂等的
+    for (const taskId of this.listeners.keys()) {
+      await this.sub.subscribe(channelKey(taskId))
+    }
+  }
+
+  // ---------- 运维观测(PRD 11 可观测性) ----------
+
+  async stats(): Promise<{
+    pending: number
+    processing: number
+    workers: string[]
+    replicas: Record<string, number>
+  }> {
+    const conn = this.client('cmd')
+    const [pending, processingLists, workerKeys] = await Promise.all([
+      conn.llen(PENDING_KEY),
+      conn.keys('seogeo:q:ai:processing:*'),
+      conn.keys('seogeo:worker:*'),
+    ])
+    let processing = 0
+    const replicas: Record<string, number> = {}
+    for (const list of processingLists) {
+      const n = await conn.llen(list)
+      processing += n
+      replicas[list.replace('seogeo:q:ai:processing:', '')] = n
+    }
+    const workers = workerKeys.map((k) => k.replace('seogeo:worker:', '')).sort()
+    return { pending, processing, workers, replicas }
+  }
+
+  async onModuleDestroy(): Promise<void> {
+    const conns = [this.cmd, this.blocking, this.sub].filter(Boolean) as Redis[]
+    await Promise.all(
+      conns.map((c) => c.quit().catch(() => c.disconnect())),
+    )
+    this.cmd = null
+    this.blocking = null
+    this.sub = null
+    this.subReady = null
+  }
+}

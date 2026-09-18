@@ -10,5 +10,7 @@ import { ArticlesService } from './articles.service'
     imports: [TypeOrmModule.forFeature([Article, AiTask]), ProjectsModule],
     controllers: [ArticlesController],
     providers: [ArticlesService, AiClientService],
+    // worker 进程要复用同一套编排,因此必须导出(见 src/worker)
+    exports: [ArticlesService],
   })
 export class ArticlesModule {}

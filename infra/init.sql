@@ -208,3 +208,11 @@ CREATE TABLE IF NOT EXISTS citations (
       created_at  TIMESTAMPTZ DEFAULT now()
   );
 CREATE INDEX IF NOT EXISTS idx_citations_project ON citations(project_id);
+
+-- 异步任务队列(PRD 4/8/11):ai_tasks 兼作队列的任务账本,Redis 只承载待执行 id 与进度事件
+-- status 全量取值: queued | running | completed | failed | pending_review | canceled
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS progress    INT NOT NULL DEFAULT 0;
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS stages_json JSONB;   -- [{stage, at, progress, durationMs}]
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS attempts    INT NOT NULL DEFAULT 0;
+ALTER TABLE ai_tasks ADD COLUMN IF NOT EXISTS updated_at  TIMESTAMPTZ;
+CREATE INDEX IF NOT EXISTS idx_ai_tasks_created ON ai_tasks(created_at DESC);
