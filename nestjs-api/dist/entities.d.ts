@@ -16,6 +16,7 @@ export declare class Keyword {
     clusterName: string | null;
     clusterSimilarity: number | null;
     priorityScore: number;
+    source: string;
     status: string;
     createdAt: Date;
 }
@@ -90,6 +91,22 @@ export declare class Backlink {
     notes: string | null;
     lastCheckedAt: Date | null;
     checkResult: string | null;
+    createdAt: Date;
+}
+export declare class Competitor {
+    id: number;
+    project: Project;
+    url: string;
+    domain: string | null;
+    label: string | null;
+    status: string;
+    seoScore: number | null;
+    geoScore: number | null;
+    wordCount: number | null;
+    h2Count: number | null;
+    resultJson: Record<string, unknown> | null;
+    errorMessage: string | null;
+    lastAnalyzedAt: Date | null;
     createdAt: Date;
 }
 export declare class Citation {

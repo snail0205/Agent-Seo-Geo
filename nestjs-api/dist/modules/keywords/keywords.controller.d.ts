@@ -24,11 +24,15 @@ export declare class KeywordsController {
             clusterName: string | null;
             clusterSimilarity: number | null;
             priorityScore: number;
+            source: string;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
         clustering: import("./keywords.service").ClusterMeta | null;
+        serpStatus: any;
+        serpResultCount: any;
+        serpMessage: any;
     }>;
     analyze(dto: AnalyzeDto): Promise<{
         taskId: null;
@@ -51,6 +55,7 @@ export declare class KeywordsController {
             clusterName: string | null;
             clusterSimilarity: number | null;
             priorityScore: number;
+            source: string;
         }[];
         model: any;
         provider: any;

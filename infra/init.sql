@@ -25,6 +25,7 @@ CREATE TABLE IF NOT EXISTS keywords (
     cluster_name        VARCHAR(255),              -- 向量聚类的代表词/簇名
     cluster_similarity  DOUBLE PRECISION,          -- 该词与簇质心的余弦相似度
     priority_score      INT DEFAULT 0,
+    source              VARCHAR(16) DEFAULT 'model', -- serp(有真实 SERP 依据) | model(纯模型估算,PRD 7.1)
     status              VARCHAR(32) DEFAULT 'draft', -- draft | researching | used | archived
     created_at          TIMESTAMPTZ DEFAULT now()
 );
@@ -32,6 +33,7 @@ CREATE INDEX IF NOT EXISTS idx_keywords_project ON keywords(project_id);
 -- 兼容已存在的旧表：幂等补齐新列
 ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_name VARCHAR(255);
 ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_similarity DOUBLE PRECISION;
+ALTER TABLE keywords ADD COLUMN IF NOT EXISTS source VARCHAR(16) DEFAULT 'model';
 
 -- 文章
 CREATE TABLE IF NOT EXISTS articles (
@@ -172,6 +174,26 @@ ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS last_checked_at TIMESTAMPTZ;
 ALTER TABLE backlinks ADD COLUMN IF NOT EXISTS check_result    VARCHAR(32);
 
 ALTER TABLE audit_reports ADD COLUMN IF NOT EXISTS geo_score INT;
+
+-- 竞品分析（抓取竞品页面 → 结构指标快照 → 与自有页面做内容缺口对比）
+CREATE TABLE IF NOT EXISTS competitors (
+    id               BIGSERIAL PRIMARY KEY,
+    project_id       BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    url              VARCHAR(2048) NOT NULL,
+    domain           VARCHAR(255),
+    label            VARCHAR(255),
+    status           VARCHAR(32) DEFAULT 'pending',  -- pending | analyzed | failed
+    seo_score        INT,
+    geo_score        INT,
+    word_count       INT,
+    h2_count         INT,
+    result_json      JSONB,      -- 结构指标快照(标题层级/媒体/结构化数据/关键词频次等)
+    error_message    TEXT,
+    last_analyzed_at TIMESTAMPTZ,
+    created_at       TIMESTAMPTZ DEFAULT now(),
+    UNIQUE (project_id, url)
+);
+CREATE INDEX IF NOT EXISTS idx_competitors_project ON competitors(project_id);
 
   -- AI 引用监控（GEO 可见性：被 Perplexity / ChatGPT Search 等引用的记录）
 CREATE TABLE IF NOT EXISTS citations (

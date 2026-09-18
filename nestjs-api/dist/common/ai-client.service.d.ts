@@ -53,6 +53,18 @@ export declare class AiClientService {
         provider?: string;
         model?: string;
     }): Promise<AiResponse>;
+    analyzeCompetitor(dto: {
+        html: string;
+        url?: string;
+        keyword?: string;
+    }): Promise<AiResponse>;
+    searchSerp(query: string, limit?: number): Promise<AiResponse>;
+    competitorGap(dto: {
+        ownHtml: string;
+        ownUrl?: string;
+        keyword?: string;
+        competitors: Record<string, unknown>[];
+    }): Promise<AiResponse>;
     private post;
     private get;
 }

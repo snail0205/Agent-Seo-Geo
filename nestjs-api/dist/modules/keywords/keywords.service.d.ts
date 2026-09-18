@@ -28,11 +28,15 @@ export declare class KeywordsService {
             clusterName: string | null;
             clusterSimilarity: number | null;
             priorityScore: number;
+            source: string;
         }[];
         model: any;
         provider: any;
         latencyMs: number;
         clustering: ClusterMeta | null;
+        serpStatus: any;
+        serpResultCount: any;
+        serpMessage: any;
     }>;
     analyze(projectId?: number): Promise<{
         taskId: null;
@@ -55,6 +59,7 @@ export declare class KeywordsService {
             clusterName: string | null;
             clusterSimilarity: number | null;
             priorityScore: number;
+            source: string;
         }[];
         model: any;
         provider: any;

@@ -62,6 +62,20 @@ let AiClientService = class AiClientService {
     async enhanceGeo(dto) {
         return this.post('/generate/geo-enhance', { html: dto.html, url: dto.url, keyword: dto.keyword, provider: dto.provider, model: dto.model });
     }
+    async analyzeCompetitor(dto) {
+        return this.post('/competitor/analyze', { html: dto.html, url: dto.url, keyword: dto.keyword });
+    }
+    async searchSerp(query, limit = 10) {
+        return this.post('/serp/search', { query, limit });
+    }
+    async competitorGap(dto) {
+        return this.post('/competitor/gap', {
+            own_html: dto.ownHtml,
+            own_url: dto.ownUrl,
+            keyword: dto.keyword,
+            competitors: dto.competitors,
+        });
+    }
     async post(path, body) {
         let res;
         try {

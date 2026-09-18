@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Citation = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -91,6 +91,10 @@ __decorate([
     (0, typeorm_1.Column)({ name: 'priority_score', type: 'int', default: 0 }),
     __metadata("design:type", Number)
 ], Keyword.prototype, "priorityScore", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 16, default: 'model' }),
+    __metadata("design:type", String)
+], Keyword.prototype, "source", void 0);
 __decorate([
     (0, typeorm_1.Column)({ length: 32, default: 'draft' }),
     __metadata("design:type", String)
@@ -402,6 +406,69 @@ __decorate([
 exports.Backlink = Backlink = __decorate([
     (0, typeorm_1.Entity)('backlinks')
 ], Backlink);
+let Competitor = class Competitor {
+};
+exports.Competitor = Competitor;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], Competitor.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.ManyToOne)(() => Project, { onDelete: 'CASCADE' }),
+    (0, typeorm_1.JoinColumn)({ name: 'project_id' }),
+    __metadata("design:type", Project)
+], Competitor.prototype, "project", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 2048 }),
+    __metadata("design:type", String)
+], Competitor.prototype, "url", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "domain", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "label", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32, default: 'pending' }),
+    __metadata("design:type", String)
+], Competitor.prototype, "status", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'seo_score', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "seoScore", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'geo_score', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "geoScore", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'word_count', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "wordCount", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'h2_count', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "h2Count", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'result_json', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "resultJson", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'error_message', type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "errorMessage", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'last_analyzed_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Competitor.prototype, "lastAnalyzedAt", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Competitor.prototype, "createdAt", void 0);
+exports.Competitor = Competitor = __decorate([
+    (0, typeorm_1.Entity)('competitors')
+], Competitor);
 let Citation = class Citation {
 };
 exports.Citation = Citation;

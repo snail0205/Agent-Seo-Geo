@@ -34,6 +34,12 @@ class Settings(BaseSettings):
     llm_timeout_seconds: float = 120.0
     llm_max_retries: int = 1
 
+    # SERP 采集层（自建 SearXNG，PRD 5.1；见 infra/searxng/settings.yml）
+    searxng_base_url: str = "http://localhost:8888"
+    # 比 llm_timeout_seconds 短得多：SearXNG 不可用时必须快速失败并降级，
+    # 不能拖住整个关键词扩展。
+    searxng_timeout_seconds: float = 15.0
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

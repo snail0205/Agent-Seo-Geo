@@ -3,6 +3,7 @@ import { InjectRepository } from "@nestjs/typeorm";
 import { Repository } from "typeorm";
 import { AiTask, AuditReport } from '../../entities'
 import { AiClientService } from '../../common/ai-client.service'
+import { fetchPageHtml } from '../../common/page-fetch'
 import { ProjectsService } from "../projects/projects.service";
 
 export interface AuditIssue {
@@ -308,20 +309,10 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
     }
 
 private async fetchHtml(url: string): Promise<string> {
-      const controller = new AbortController()
-      const timer = setTimeout(() => controller.abort(), 15000)
       try {
-        const res = await fetch(url, {
-          signal: controller.signal,
-          redirect: 'follow',
-          headers: { 'User-Agent': 'SeoGeo-Agent/1.0' },
-        })
-        if (!res.ok) throw new Error(`HTTP ${res.status}`)
-        return await res.text()
+        return await fetchPageHtml(url)
       } catch (e) {
-        throw new BadRequestException(`无法抓取页面(${url}): ${e instanceof Error ? e.message : String(e)}`)
-      } finally {
-        clearTimeout(timer)
+        throw new BadRequestException(e instanceof Error ? e.message : String(e))
       }
     }
   }

@@ -14,6 +14,8 @@ import { ModelConfigsModule } from './modules/model-config/model-configs.module'
 import { BacklinksModule } from './modules/backlinks/backlins.module'
 import { CitationsModule } from './modules/citations/citations.module'
 import { ReportsModule } from './modules/reports/reports.module'
+import { CompetitorsModule } from './modules/competitors/competitors.module'
+import { SerpModule } from './modules/serp/serp.module'
 
   @Module({
       imports: [
@@ -36,6 +38,8 @@ import { ReportsModule } from './modules/reports/reports.module'
         BacklinksModule,
         CitationsModule,
         ReportsModule,
+        CompetitorsModule,
+        SerpModule,
       ],
       providers: [
         { provide: APP_GUARD, useClass: DevAuthGuard },

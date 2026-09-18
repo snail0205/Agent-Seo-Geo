@@ -1,0 +1,67 @@
+# SearXNG 配置 —— 供 ai-service 作为 SERP 数据源(PRD 5.1 采集层)。
+# 容器挂载方式见 docker-compose.yml 的 searxng 服务。
+#
+# ⚠️ 不要写两个 `use_default_settings:` 键。YAML 重复键是「后者覆盖前者」,
+# 早期版本顶层写了 `true`、下面又写映射,靠解析顺序巧合生效,极易踩坑。
+# 这里只保留一个映射形式。
+use_default_settings:
+  engines:
+    keep_only:
+      - bing
+
+server:
+  # 仅本机开发用;对外暴露前务必换成随机值: openssl rand -hex 32
+  secret_key: "seogeo-dev-local-only-not-a-real-secret"
+  base_url: false
+
+  # 必须关闭:否则 ai-service 的程序化调用会被限流器当成机器人拦掉(403)。
+  limiter: false
+
+  image_proxy: false
+
+search:
+  safe_search: 0
+  autocomplete: ""
+
+  # 关键:SearXNG 默认只输出 html,不声明 json 则 /search?format=json 返回 403/HTML。
+  # AI 服务的 SERP 调用完全依赖这一行。
+  formats:
+    - html
+    - json
+
+outgoing:
+  # 比默认 3s 略放宽,但远小于 ai-service 侧的 15s:引擎不可达时必须快速失败,
+  # 让整个查询在 15s 内返回,而不是把关键词扩展拖死。
+  request_timeout: 6.0
+
+# ---------------------------------------------------------------------------
+# 引擎白名单 —— 2026-09-16 本机实测结论,不要随意放宽。
+#
+# 本机(中国区,无代理通道)实测:
+#   bing 指向 https://www.bing.com   → 0 条(被墙)
+#   bing 指向 https://cn.bing.com    → 10 条 ✅  ← 本次修复点(见下)
+#   sogou      → 302 跳反爬页 / 5.3KB 空壳,自动化拿不到结果 ❌
+#   quark      → CAPTCHA                            ❌
+#   baidu      → CAPTCHA                            ❌
+#   360search  → 恒 0 条,已移出白名单(见下)      ❌
+#   google/duckduckgo/brave/wikipedia/yahoo/mojeek → 全部 timeout ❌
+#
+# 若本机以后接入可用代理,删掉 keep_only(或放宽)即可恢复默认引擎。
+# ---------------------------------------------------------------------------
+engines:
+  # 上游 searx/engines/bing.py 把 base_url 写死成 https://www.bing.com(被墙)。
+  # 但它的 parser 与 cn.bing.com 完全兼容 —— 源码里甚至有 `# what about cn.bing.com, ..?`
+  # 的注释、并专门处理 cn.bing.com 的 /ck/a? 跳转链接格式。
+  # load_engine() 会把 settings 里除 about/categories 外的键 setattr 到引擎模块上
+  # (searx/engines/__init__.py:225),因此这里覆盖 base_url 即可改指国内域名。
+  - name: bing
+    disabled: false
+    base_url: https://cn.bing.com
+    # HTTP/3(QUIC)在本机网络下不可靠,关掉走 HTTP/2。
+    enable_http3: false
+
+  # 360search(so.com)已移除:2026-09-16/09-17 共 4 次采样(含纯 ASCII 查询以排除
+  # 编码干扰)全部返回 0 条,且 0.06s 内就返回、SearXNG 连 unresponsive 都没标记;
+  # 同期从宿主机直连 https://www.so.com 请求挂住无响应。留着它只会让每个查询多背一个
+  # 恒空的引擎,没有任何兜底价值(真要兜底得是能出结果的引擎)。若日后换网络环境想再试,
+  # 把它加回上面的 keep_only 并在 engines 下补 `- name: 360search / disabled: false` 即可。

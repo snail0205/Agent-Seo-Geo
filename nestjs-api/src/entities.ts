@@ -68,6 +68,11 @@
       @Column({ name: 'priority_score', type: 'int', default: 0 })
       priorityScore: number
 
+      // 关键词来源: 'serp' = 有真实 SERP 依据 / 'model' = 纯模型估算(PRD 7.1)。
+      // search_volume 与 kd_score 无论哪种来源都由模型估算,本列只标注是否有 SERP 支撑。
+      @Column({ type: 'varchar', length: 16, default: 'model' })
+      source: string
+
       @Column({ length: 32, default: 'draft' })
       status: string
 
@@ -292,6 +297,52 @@
 
       @Column({ name: 'check_result', type: 'varchar', length: 32, nullable: true })
       checkResult: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    @Entity('competitors')
+    export class Competitor {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @ManyToOne(() => Project, { onDelete: 'CASCADE' })
+      @JoinColumn({ name: 'project_id' })
+      project: Project
+
+      @Column({ type: 'varchar', length: 2048 })
+      url: string
+
+      @Column({ type: 'varchar', length: 255, nullable: true })
+      domain: string | null
+
+      @Column({ type: 'varchar', length: 255, nullable: true })
+      label: string | null
+
+      @Column({ length: 32, default: 'pending' })
+      status: string
+
+      @Column({ name: 'seo_score', type: 'int', nullable: true })
+      seoScore: number | null
+
+      @Column({ name: 'geo_score', type: 'int', nullable: true })
+      geoScore: number | null
+
+      @Column({ name: 'word_count', type: 'int', nullable: true })
+      wordCount: number | null
+
+      @Column({ name: 'h2_count', type: 'int', nullable: true })
+      h2Count: number | null
+
+      @Column({ name: 'result_json', type: 'jsonb', nullable: true })
+      resultJson: Record<string, unknown> | null
+
+      @Column({ name: 'error_message', type: 'text', nullable: true })
+      errorMessage: string | null
+
+      @Column({ name: 'last_analyzed_at', type: 'timestamptz', nullable: true })
+      lastAnalyzedAt: Date | null
 
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date

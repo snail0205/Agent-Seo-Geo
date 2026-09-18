@@ -1,0 +1,210 @@
+"""SERP 采集层 —— 通过自建 SearXNG 拿真实搜索结果(PRD 5.1 采集层 / 7.1 P0)。
+
+抓取放在 Python 侧的理由:`keyword_service.expand()` 必须在本进程内拿到 SERP
+结果才能拼 grounding 提示词。判据 —— **用户提交的不可信 URL 由 NestJS 侧抓**
+(competitors 的 `common/page-fetch.ts`),**AI 服务要推理的内部基础设施由
+Python 侧抓**(`rag_service._fetch_text` 同此)。SearXNG 属于后者。
+
+与 `rag_service._fetch_text` 的关键区别:那里抓取本身就是操作,失败要抛
+ApiError;这里的 SERP 是**增强项**,SearXNG 没启动是开发期的常态,所以本模块
+对外主入口 `safe_search()` 永不抛异常,失败即安静降级回纯模型路径。
+"""
+
+import logging
+import re
+
+import httpx
+
+from . import competitor_service
+from .config import settings
+from .errors import ApiError
+
+logger = logging.getLogger(__name__)
+
+_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (SeoGeo Agent SERP Fetcher/1.0; +https://example.local)",
+    "Accept": "application/json",
+}
+
+_CJK_RE = re.compile(r"[一-鿿]")
+_LATIN_RE = re.compile(r"^[a-z0-9'-]+$")
+
+# provenance 判定用的最短长度。CJK 2-gram(如「跑步」)几乎命中任何中文语料,
+# 拿它当「该词有真实 SERP 依据」的证据等于没判,故要求 >=3 字。
+_MIN_CJK = 3
+_MIN_LATIN = 4
+
+_MAX_TERMS = 40
+
+# SearXNG 单次查询只回一页结果(bing 引擎固定 10 条)。分页实测不可用:pageno=2
+# 在本机 bing 配置下 5ms 返回 0 条(连网络请求都没发出),也没有 count 参数能放宽
+# 单页条数。所以 limit 只是「最多取前 N 条」的截断,不是「要多少给多少」。
+_MAX_LIMIT = 10
+
+# 词表是滑动窗口 n-gram,只出现一次的几乎都是跨词边界碎片;要求至少出现
+# _MIN_OCCURRENCES 次以砍掉长尾。真正稳定的主题词(如「跑步鞋」)会反复出现。
+_MIN_OCCURRENCES = 2
+
+
+def search(*, query: str, limit: int = 10) -> dict:
+    """查 SearXNG 并归一化结果。失败抛 ApiError(错误文案区分 403 与连不上)。"""
+    q = (query or "").strip()
+    if not q:
+        raise ApiError("query 不能为空", status_code=400, code="bad_query")
+    limit = max(1, min(int(limit), _MAX_LIMIT))
+    base = settings.searxng_base_url.rstrip("/")
+    params = {"q": q, "format": "json", "safesearch": 0}
+    try:
+        with httpx.Client(
+            timeout=settings.searxng_timeout_seconds,
+            headers=_HEADERS,
+            follow_redirects=True,
+        ) as client:
+            resp = client.get(f"{base}/search", params=params)
+            if resp.status_code == 403:
+                raise ApiError(
+                    "SearXNG 拒绝了 JSON 输出:检查 infra/searxng/settings.yml 的 "
+                    "search.formats 是否包含 json,改后需重启容器",
+                    status_code=502,
+                    code="serp_json_disabled",
+                )
+            resp.raise_for_status()
+            payload = resp.json()
+    except ApiError:
+        raise
+    except httpx.ConnectError as e:
+        raise ApiError(
+            f"SearXNG 不可达({base}):{e}。请先启动: docker compose up -d searxng",
+            status_code=502,
+            code="serp_unavailable",
+        )
+    except httpx.TimeoutException as e:
+        raise ApiError(f"SearXNG 查询超时({base}):{e}", status_code=504, code="serp_timeout")
+    except httpx.HTTPError as e:
+        raise ApiError(f"SearXNG 请求失败({base}):{e}", status_code=502, code="serp_request_failed")
+    except ValueError as e:
+        # resp.json() 解析失败 —— 通常就是 formats 没开、返回了 HTML 页面
+        raise ApiError(
+            f"SearXNG 返回的不是 JSON:{e}。检查 search.formats 是否包含 json",
+            status_code=502,
+            code="serp_bad_format",
+        )
+
+    raw = payload.get("results") or []
+    results: list[dict] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+        url = str(item.get("url") or "").strip()
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        results.append({
+            "position": len(results) + 1,
+            "title": str(item.get("title") or "").strip(),
+            "url": url,
+            "snippet": str(item.get("content") or "").strip(),
+            "engine": str(item.get("engine") or "").strip(),
+        })
+        if len(results) >= limit:
+            break
+
+    suggestions = [s for s in (payload.get("suggestions") or []) if isinstance(s, str)]
+    answers = [a for a in (payload.get("answers") or []) if isinstance(a, str)]
+    context = {
+        "query": q,
+        "results": results,
+        "suggestions": suggestions[:20],
+        "answers": answers[:10],
+        "count": len(results),
+        "unresponsive": payload.get("unresponsive_engines") or [],
+    }
+    context["terms"] = extract_terms(context)
+    return context
+
+
+def safe_search(query: str, *, limit: int = 10) -> tuple[dict | None, str, str | None]:
+    """永不抛异常的包装,返回 `(context | None, status, message)`。
+
+    status ∈ {'ok','unavailable'};message 仅在 unavailable 时有值,供前端直接展示。
+    keyword_service.expand() 用它做增强 —— SearXNG 没开时必须安静降级回纯模型
+    路径,绝不能让整个关键词扩展失败。
+    """
+    try:
+        context = search(query=query, limit=limit)
+    except ApiError as e:
+        logger.warning("SERP 不可用,降级为纯模型生成: %s", e.message)
+        return None, "unavailable", e.message
+    except Exception as e:  # 兜底:任何意外都不该拖垮关键词扩展
+        logger.exception("SERP 调用意外失败,降级为纯模型生成")
+        return None, "unavailable", f"SERP 调用意外失败: {e}"
+    return context, "ok", None
+
+
+def extract_terms(context: dict) -> list[str]:
+    """从 SERP 结果抽出有界的候选词表,供提示词 grounding 与 provenance 判定共用。
+
+    复用 `competitor_service._tokenize`(拉丁按词、CJK 按 2/3 字滑窗),再按
+    `_MIN_CJK` / `_MIN_LATIN` 滤掉过短的块——中文 2 字块噪声太大。
+    """
+    corpus = _build_corpus(context)
+    counts: dict[str, int] = {}
+    for tok in competitor_service._tokenize(corpus):
+        if not _is_usable_term(tok):
+            continue
+        counts[tok] = counts.get(tok, 0) + 1
+    ranked = sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))
+    return [t for t, c in ranked if c >= _MIN_OCCURRENCES][:_MAX_TERMS]
+
+
+def ground_keywords(keywords: list[dict], context: dict | None) -> list[dict]:
+    """就地给每个关键词打 `source`:'serp'(有真实 SERP 依据)或 'model'(纯模型估算)。
+
+    确定性判定,不信任小模型自报来源。context 为 None(降级)时全部标 model。
+    """
+    if not context:
+        for k in keywords:
+            k["source"] = "model"
+        return keywords
+    terms = context.get("terms") or []
+    corpus = _normalize(_build_corpus(context))
+    for k in keywords:
+        k["source"] = "serp" if _is_grounded(str(k.get("keyword") or ""), terms, corpus) else "model"
+    return keywords
+
+
+def _is_grounded(keyword: str, terms: list[str], normalized_corpus: str) -> bool:
+    kw = _normalize(keyword)
+    if not kw:
+        return False
+    for t in terms:
+        nt = _normalize(t)
+        if not _is_usable_term(nt):
+            continue
+        if nt in kw:
+            return True
+    # 整词命中某条 title/snippet(模型可能直接照搬了一个短语)
+    return bool(normalized_corpus) and kw in normalized_corpus
+
+
+def _build_corpus(context: dict) -> str:
+    parts: list[str] = []
+    for r in context.get("results") or []:
+        parts.append(f"{r.get('title') or ''} {r.get('snippet') or ''}")
+    parts.extend(str(s) for s in (context.get("suggestions") or []))
+    parts.extend(str(a) for a in (context.get("answers") or []))
+    return " ".join(parts)
+
+
+def _is_usable_term(tok: str) -> bool:
+    if not tok:
+        return False
+    if _CJK_RE.search(tok):
+        return len(tok) >= _MIN_CJK
+    return len(tok) >= _MIN_LATIN and bool(_LATIN_RE.match(tok))
+
+
+def _normalize(s: str) -> str:
+    """归一化:小写并去掉空白与常见分隔符,使「running shoes」与「run-ning shoes」可比。"""
+    return re.sub(r"[\s\-_/・,。、]+", "", (s or "").lower())

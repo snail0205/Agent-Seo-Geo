@@ -7,7 +7,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
-from . import audit_service, content_service, keyword_service, model_router, rag_service
+from . import audit_service, competitor_service, content_service, keyword_service, model_router, rag_service, serp_service
 from .config import settings
 from .db import close_pool, init_pool
 from .errors import ApiError
@@ -103,6 +103,24 @@ class RewriteRequest(BaseModel):
       html: str = Field(min_length=1)
       url: str | None = None
       keyword: str | None = None
+
+class CompetitorAnalyzeRequest(BaseModel):
+      html: str = Field(min_length=1)
+      url: str | None = None
+      keyword: str | None = None
+
+
+class CompetitorGapRequest(BaseModel):
+      own_html: str = Field(min_length=1)
+      own_url: str | None = None
+      keyword: str | None = None
+      competitors: list[dict] = Field(min_length=1)   # 已分析竞品的 {domain/url/result_json}
+
+
+class SerpSearchRequest(BaseModel):
+      query: str = Field(min_length=1)
+      limit: int = 10
+
 
 class GeoEnhanceRequest(BaseModel):
       html: str = Field(min_length=1)
@@ -256,6 +274,39 @@ def keywords_analyze(body: KeywordAnalyzeRequest, request: Request):
         ))
 
 
+@app.post("/serp/search", dependencies=[Depends(require_internal_token)])
+def serp_search(body: SerpSearchRequest, request: Request):
+      return resp_ok(request, _run(
+          lambda: _serp_search_payload(query=body.query, limit=body.limit),
+      ))
+
+
+def _serp_search_payload(*, query: str, limit: int) -> dict:
+      """SearXNG 不可用时也返回 200 + serp_status='unavailable'。
+
+      本端点是「用户主动发起的一次搜索」,但那不等于服务异常:开发期没起 SearXNG
+      是常态,前端需要的是可渲染的降级态(serp_message 直接展示)而不是
+      AiClientService.post 抛出的 BadGatewayException。故这里吞掉不可用错误,
+      只有调用方参数错误(query 为空)才 400。
+      """
+      q = (query or "").strip()
+      if not q:
+          raise ApiError("query 不能为空", status_code=400, code="bad_query")
+      context, status, message = serp_service.safe_search(q, limit=limit)
+      if context is None:
+          return {
+              "query": q,
+              "serp_status": status,
+              "serp_message": message,
+              "count": 0,
+              "results": [],
+              "suggestions": [],
+              "answers": [],
+              "terms": [],
+          }
+      return {**context, "serp_status": status, "serp_message": message}
+
+
 @app.post("/rag/index", dependencies=[Depends(require_internal_token)])
 def rag_index(body: RagIndexRequest, request: Request):
       return resp_ok(request, _run(
@@ -379,3 +430,25 @@ def geo_enhance(body: GeoEnhanceRequest, request: Request):
                 model=body.model,
             ),
         ))
+
+
+@app.post("/competitor/analyze", dependencies=[Depends(require_internal_token)])
+def competitor_analyze(body: CompetitorAnalyzeRequest, request: Request):
+      """竞品页面结构提取(纯规则,不调用模型)。抓取由 NestJS 侧完成。"""
+      return resp_ok(request, _run(
+          lambda: competitor_service.analyze_page(html=body.html, url=body.url, keyword=body.keyword),
+      ))
+
+
+@app.post("/competitor/gap", dependencies=[Depends(require_internal_token)])
+def competitor_gap(body: CompetitorGapRequest, request: Request):
+      """自有页面 vs 竞品的内容缺口分析(确定性对比 + 模型建议,模型失败可降级)。"""
+      def _gap() -> dict:
+          own = competitor_service.analyze_page(
+              html=body.own_html, url=body.own_url, keyword=body.keyword,
+          )
+          return competitor_service.gap_analysis(
+              own=own, rivals=body.competitors, keyword=body.keyword,
+          )
+
+      return resp_ok(request, _run(_gap))

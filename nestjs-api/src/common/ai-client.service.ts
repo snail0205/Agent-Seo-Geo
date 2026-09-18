@@ -99,6 +99,28 @@ import { BadGatewayException, Injectable } from '@nestjs/common'
         return this.post('/generate/geo-enhance', { html: dto.html, url: dto.url, keyword: dto.keyword, provider: dto.provider, model: dto.model })
     }
 
+    async analyzeCompetitor(dto: { html: string; url?: string; keyword?: string }): Promise<AiResponse> {
+      return this.post('/competitor/analyze', { html: dto.html, url: dto.url, keyword: dto.keyword })
+    }
+
+    async searchSerp(query: string, limit = 10): Promise<AiResponse> {
+      return this.post('/serp/search', { query, limit })
+    }
+
+    async competitorGap(dto: {
+      ownHtml: string
+      ownUrl?: string
+      keyword?: string
+      competitors: Record<string, unknown>[]
+    }): Promise<AiResponse> {
+      return this.post('/competitor/gap', {
+        own_html: dto.ownHtml,
+        own_url: dto.ownUrl,
+        keyword: dto.keyword,
+        competitors: dto.competitors,
+      })
+    }
+
     private async post(path: string, body: unknown): Promise<AiResponse> {
       let res: Response
       try {

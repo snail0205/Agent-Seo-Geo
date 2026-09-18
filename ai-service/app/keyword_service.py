@@ -4,7 +4,7 @@ import math
 
 import numpy as np
 
-from . import model_router
+from . import model_router, serp_service
 from .errors import ApiError
 
 logger = logging.getLogger(__name__)
@@ -26,27 +26,20 @@ _SYSTEM_PROMPT = "你是关键词研究专家，擅长挖掘长尾词、判断�
 
 def expand(*, seed: str, count: int = 10) -> dict:
       count = max(3, min(count, 30))
-      user_prompt = f"""种子关键词: {seed}
-  请扩展 {count} 个相关关键词，覆盖: 长尾词、疑问词、比较词。
-  对每个关键词，除关键词本身外，还需给出:
-  - intent: 搜索意图，只能是 informational / transactional / navigational / commercial
-  - search_volume: 估算月搜索量(1-100000 的整数)
-  - kd: 估算竞争难度(0-100 的整数,越高越难排)
-  - cluster: 该词所属主题簇的简短英文标签(2-5 个词),语义相近的词必须用同一个标签
-
-  只输出 JSON 数组，不要解释:
-  [
-    {{"keyword": "...", "intent": "informational", "search_volume": 1200, "kd": 42, "cluster": "best running shoes"}}
-  ]"""
-
+      # SERP 是增强项:SearXNG 没开是开发期常态,safe_search 永不抛异常,
+      # 失败即安静降级回纯模型路径(见 serp_service 模块 docstring 的 D2)。
+      context, serp_status, serp_message = serp_service.safe_search(seed)
       result = model_router.chat(
           [
               {"role": "system", "content": _SYSTEM_PROMPT},
-              {"role": "user", "content": user_prompt},
+              {"role": "user", "content": _build_prompt(seed, count, context)},
           ],
           temperature=0.6,
       )
       keywords, cluster_meta = _cluster_keywords(_parse_keywords(result.content))
+      # 打 source 判定必须在聚类之后:聚类会重建 dict(item = dict(k)),
+      # 提前附加的字段虽然会被拷贝下去,但判定要用最终关键词文本更稳妥。
+      serp_service.ground_keywords(keywords, context)
       for k in keywords:
           k["priority_score"] = _score_priority(k)
       return {
@@ -56,7 +49,42 @@ def expand(*, seed: str, count: int = 10) -> dict:
           "provider": result.provider,
           "latency_ms": result.latency_ms,
           "clustering": cluster_meta,
+          "serp_status": serp_status,
+          "serp_result_count": len(context.get("results") or []) if context else 0,
+          "serp_message": serp_message,
       }
+
+
+def _build_prompt(seed: str, count: int, context: dict | None) -> str:
+      """拼扩展提示词。context 为 None/空时逐字退化为改动前的纯模型提示词。"""
+      grounding = ""
+      if context and context.get("results"):
+          refs = "\n".join(
+              f"- {r.get('title') or ''}｜{(r.get('snippet') or '')[:120]}"
+              for r in context["results"][:8]
+              if r.get("title") or r.get("snippet")
+          )
+          # 只喂真实标题/摘要,不喂 extract_terms 的词表。词表是滑动窗口 n-gram,
+          # 含大量跨词边界碎片(「门跑鞋」出自「热门跑鞋」),实测会把小模型带偏成
+          # 「门跑鞋推荐 2026」这类拼凑词。自然语言样本才是可信的主题信号。
+          grounding = f"""
+  【真实 SERP 观察】下面是该词当前真实搜索结果中排名靠前的标题与摘要,请据此把握主题与真实用词。
+  关键词必须是通顺、像真人会搜索的表达,不要把无意义的片段拼在一起。
+  {refs}
+  """
+
+      return f"""种子关键词: {seed}
+  请扩展 {count} 个相关关键词，覆盖: 长尾词、疑问词、比较词。
+  对每个关键词，除关键词本身外，还需给出:
+  - intent: 搜索意图，只能是 informational / transactional / navigational / commercial
+  - search_volume: 估算月搜索量(1-100000 的整数)
+  - kd: 估算竞争难度(0-100 的整数,越高越难排)
+  - cluster: 该词所属主题簇的简短英文标签(2-5 个词),语义相近的词必须用同一个标签
+  {grounding}
+  只输出 JSON 数组，不要解释:
+  [
+    {{"keyword": "...", "intent": "informational", "search_volume": 1200, "kd": 42, "cluster": "best running shoes"}}
+  ]"""
 
 
 def analyze(*, keywords: list[dict]) -> dict:

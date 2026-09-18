@@ -17,6 +17,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
     Plug,
     ChevronDown,
     Library,
+    Globe,
   } from "lucide-react"
   import { cn } from "@/lib/utils"
   import Dashboard from "@/pages/Dashboard"
@@ -30,6 +31,8 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
   import GeoPerformance from "@/pages/GeoPerformance"
   import Citations from "@/pages/Citations"
   import Reports from "@/pages/Reports"
+  import Competitors from "@/pages/Competitors"
+  import SerpResearch from "@/pages/SerpResearch"
   import ProjectSelector from "@/components/ProjectSelector"
 
 
@@ -46,6 +49,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
       { to: "/ai-overview", label: "AI Overview", icon: Sparkles, badge: "New" },
       { to: "/geo", label: "Geo Performance", icon: Map },
       { to: "/keywords", label: "Keyword Research", icon: Search },
+      { to: "/serp", label: "SERP Research", icon: Globe },
       { to: "/content", label: "Content Studio", icon: PenTool },
       { to: "/library", label: "Article Library", icon: Library },
     ]
@@ -172,6 +176,8 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
                 <Route path="/geo" element={<GeoPerformance />} />
                 <Route path="/citations" element={<Citations />} />
                 <Route path="/reports" element={<Reports />} />
+                <Route path="/competitors" element={<Competitors />} />
+                <Route path="/serp" element={<SerpResearch />} />
                 <Route path="*" element={<Placeholder />} />
               </Routes>
             </main>

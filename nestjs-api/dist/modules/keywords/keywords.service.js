@@ -60,13 +60,19 @@ let KeywordsService = class KeywordsService {
                 clusterName: k.cluster_name ?? null,
                 clusterSimilarity: k.cluster_similarity ?? null,
                 priorityScore: k.priority_score ?? 0,
+                source: k.source === 'serp' ? 'serp' : 'model',
                 status: 'draft',
             })));
             await this.keywords.save(rows);
             await this.tasks.update(task.id, {
                 status: 'completed',
                 stage: 'done',
-                outputJson: { keyword_count: rows.length },
+                outputJson: {
+                    keyword_count: rows.length,
+                    serp_status: res.data?.serp_status ?? null,
+                    serp_result_count: res.data?.serp_result_count ?? 0,
+                    serp_keyword_count: rows.filter((r) => r.source === 'serp').length,
+                },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
                 fallbackCount: res.data?.fallback_count ?? 0,
@@ -82,6 +88,9 @@ let KeywordsService = class KeywordsService {
                 provider: res.data?.provider ?? null,
                 latencyMs: res.duration_ms ?? Date.now() - start,
                 clustering: res.data?.clustering ?? null,
+                serpStatus: res.data?.serp_status ?? null,
+                serpResultCount: res.data?.serp_result_count ?? 0,
+                serpMessage: res.data?.serp_message ?? null,
             };
         }
         catch (e) {
@@ -181,6 +190,7 @@ let KeywordsService = class KeywordsService {
             clusterName: r.clusterName,
             clusterSimilarity: r.clusterSimilarity,
             priorityScore: r.priorityScore,
+            source: r.source ?? 'model',
         };
     }
 };

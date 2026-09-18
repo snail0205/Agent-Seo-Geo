@@ -18,6 +18,7 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
+const page_fetch_1 = require("../../common/page-fetch");
 const projects_service_1 = require("../projects/projects.service");
 const GEO_LABELS = [
     'answer_block',
@@ -258,23 +259,11 @@ let AuditsService = class AuditsService {
         };
     }
     async fetchHtml(url) {
-        const controller = new AbortController();
-        const timer = setTimeout(() => controller.abort(), 15000);
         try {
-            const res = await fetch(url, {
-                signal: controller.signal,
-                redirect: 'follow',
-                headers: { 'User-Agent': 'SeoGeo-Agent/1.0' },
-            });
-            if (!res.ok)
-                throw new Error(`HTTP ${res.status}`);
-            return await res.text();
+            return await (0, page_fetch_1.fetchPageHtml)(url);
         }
         catch (e) {
-            throw new common_1.BadRequestException(`无法抓取页面(${url}): ${e instanceof Error ? e.message : String(e)}`);
-        }
-        finally {
-            clearTimeout(timer);
+            throw new common_1.BadRequestException(e instanceof Error ? e.message : String(e));
         }
     }
 };

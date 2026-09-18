@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
     import { useNavigate } from "react-router-dom"
-    import { PenTool } from "lucide-react"
+    import { AlertTriangle, PenTool } from "lucide-react"
     import { Button } from "@/components/ui/button"
     import { Input } from "@/components/ui/input"
     import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -17,6 +17,7 @@ import { useEffect, useState } from "react"
       clusterName?: string | null
       clusterSimilarity?: number | null
       priorityScore?: number
+      source?: string
     }
 
     interface ClusterMeta {
@@ -34,6 +35,10 @@ import { useEffect, useState } from "react"
       provider: string | null
       latencyMs: number
       clustering?: ClusterMeta | null
+      // 扩展时的 SERP grounding 状态。analyze 不走 SERP,这几个字段为 undefined。
+      serpStatus?: string | null
+      serpResultCount?: number
+      serpMessage?: string | null
     }
 
     const INTENT_LABEL: Record<string, string> = {
@@ -83,7 +88,24 @@ import { useEffect, useState } from "react"
       return (
         <li className="flex items-center justify-between gap-3 py-2">
           <div className="min-w-0">
-            <p className="truncate text-sm font-medium">{k.keyword}</p>
+            <p className="flex items-center gap-2 truncate text-sm font-medium">
+              {k.keyword}
+              {k.source === "serp" ? (
+                <span
+                  className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700"
+                  title="该词在真实 SERP 结果中出现过(有实际搜索依据)"
+                >
+                  SERP 依据
+                </span>
+              ) : (
+                <span
+                  className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground"
+                  title="该词由模型估算生成,未在 SERP 结果中得到印证"
+                >
+                  模型估算
+                </span>
+              )}
+            </p>
             <p className="text-xs text-muted-foreground">
               搜索量 {k.searchVolume.toLocaleString()} · 竞争度 {k.kdScore ?? "-"}
               {k.intent && <span className="ml-1">· {INTENT_LABEL[k.intent] || k.intent}</span>}
@@ -250,7 +272,26 @@ import { useEffect, useState } from "react"
                   {clusteringLabel(expandResult.clustering) && (
                     <span className="ml-1">· {clusteringLabel(expandResult.clustering)}</span>
                   )}
+                  {expandResult.serpStatus === "ok" && (
+                    <span className="ml-1">
+                      · 真实 SERP 依据 {expandResult.serpResultCount ?? 0} 条结果
+                    </span>
+                  )}
                 </p>
+              )}
+              {expandResult && expandResult.serpStatus !== "ok" && (
+                <div className="flex items-start gap-2 rounded-md border border-amber-500/40 bg-amber-500/5 p-3 text-sm text-amber-700">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <div>
+                    <div className="font-medium">本次为纯模型估算,未经真实搜索验证</div>
+                    <div className="mt-0.5 text-amber-700/90">
+                      {expandResult.serpMessage ?? "SERP 数据源不可用。"}
+                    </div>
+                    <div className="mt-0.5 text-xs text-amber-700/70">
+                      启动 SearXNG 后,扩展出的词会带上「SERP 依据」标记
+                    </div>
+                  </div>
+                </div>
               )}
               <ClusterList
                 items={expandResult?.keywords ?? []}

@@ -23,6 +23,8 @@ const model_configs_module_1 = require("./modules/model-config/model-configs.mod
 const backlins_module_1 = require("./modules/backlinks/backlins.module");
 const citations_module_1 = require("./modules/citations/citations.module");
 const reports_module_1 = require("./modules/reports/reports.module");
+const competitors_module_1 = require("./modules/competitors/competitors.module");
+const serp_module_1 = require("./modules/serp/serp.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -48,6 +50,8 @@ exports.AppModule = AppModule = __decorate([
             backlins_module_1.BacklinksModule,
             citations_module_1.CitationsModule,
             reports_module_1.ReportsModule,
+            competitors_module_1.CompetitorsModule,
+            serp_module_1.SerpModule,
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: dev_auth_guard_1.DevAuthGuard },
