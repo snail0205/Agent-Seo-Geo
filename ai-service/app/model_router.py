@@ -160,7 +160,8 @@ def _try_fallback(capability: str, primary_provider: str, call_fn) -> tuple | No
 
 
 # ---------- Provider 实际调用 ----------
-def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens) -> str:
+def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens,
+                 timings: dict | None = None) -> str:
     url = f"{base_url}/api/chat"
     payload = {
         "model": model,
@@ -169,6 +170,8 @@ def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens) -
         # qwen3 等推理模型默认把 token 预算耗在 thinking 上、content 为空;
         # 顶层 think=false 让模型直接产出正文(经实测 qwen3.5:0.8b 必须放顶层,options 里无效)。
         "think": False,
+        # 默认 5 分钟就会卸载模型,空闲后的下一次调用要重新加载(实测冷启动 ~9s vs 热 ~6s)
+        "keep_alive": settings.ollama_keep_alive,
         "options": {"temperature": temperature, "num_predict": max_tokens},
       }
     with httpx.Client(timeout=settings.llm_timeout_seconds) as client:
@@ -176,9 +179,30 @@ def _chat_ollama(base_url: str, model: str, messages, temperature, max_tokens) -
         resp.raise_for_status()
         data = resp.json()
     content = data.get("message", {}).get("content")
+    # Ollama 自带分段时间(纳秒),接出来才能区分「加载慢」还是「生成慢」——
+    # 之前只有总耗时,长尾到底是模型加载还是 token 生成全靠猜
+    if timings is not None:
+        timings.update(_ollama_timings(data))
     if not content:
         raise ModelUnavailableError(f"Ollama 返回了空内容(model={model})")
     return content
+
+
+def _ollama_timings(data: dict) -> dict:
+    """把 Ollama 响应里的纳秒计时折算成毫秒,并保留 token 计数。"""
+
+    def ms(key: str) -> int | None:
+        v = data.get(key)
+        return None if v is None else int(v / 1_000_000)
+
+    return {
+        "load_ms": ms("load_duration"),
+        "prompt_tokens": data.get("prompt_eval_count"),
+        "prompt_ms": ms("prompt_eval_duration"),
+        "eval_tokens": data.get("eval_count"),
+        "eval_ms": ms("eval_duration"),
+        "total_ms": ms("total_duration"),
+    }
 
 def _chat_openai_compatible(base_url, model, messages, temperature, max_tokens, api_key, provider) -> str:
       base_url = (base_url or "").rstrip("/") or _OPENAI_COMPATIBLE_BASE.get(provider, "")
@@ -206,7 +230,7 @@ def _chat_openai_compatible(base_url, model, messages, temperature, max_tokens, 
 
 def _embed_ollama(base_url, model, texts) -> list[list[float]]:
       url = f"{base_url}/api/embed"
-      payload = {"model": model, "input": texts}
+      payload = {"model": model, "input": texts, "keep_alive": settings.ollama_keep_alive}
       with httpx.Client(timeout=settings.llm_timeout_seconds) as client:
           resp = client.post(url, json=payload)
           resp.raise_for_status()
@@ -236,14 +260,15 @@ def _embed_openai_compatible(base_url, model, texts, api_key, provider) -> list[
           raise ModelUnavailableError(f"embedding 响应结构异常: {str(data)[:300]}") from e
 
 
-def _call_chat(cfg, model, messages, temperature, max_tokens) -> str:
+def _call_chat(cfg, model, messages, temperature, max_tokens, timings: dict | None = None) -> str:
       provider = cfg["provider"]
       base_url = (cfg.get("base_url") or "").rstrip("/")
       api_key = cfg.get("api_key")
       if provider == "ollama":
           # base_url 取自部署级 OLLAMA_BASE_URL:
           # model_configs 种子里的 localhost 在容器内不可达(容器间用服务名)。
-          return _chat_ollama(settings.ollama_base_url.rstrip("/"), model, messages, temperature, max_tokens)
+          return _chat_ollama(settings.ollama_base_url.rstrip("/"), model, messages, temperature, max_tokens, timings)
+      # 外部 Provider 没有 Ollama 那套分段时间,extra.timings 只对 ollama 生效
       return _chat_openai_compatible(base_url, model, messages, temperature, max_tokens, api_key, provider)
 
 
@@ -269,13 +294,16 @@ def chat(
       temperature = _coalesce(temperature, cfg.get("temperature"), settings.default_chat_temperature)
       max_tokens = _coalesce(max_tokens, cfg.get("max_tokens"), settings.default_chat_max_tokens)
 
+      # 每次调用独立的计时容器:dict 在请求内创建,天然隔离并发请求
+      timings: dict = {}
+
       def fb_call(fb_cfg):
-          return _call_chat(fb_cfg, fb_cfg["model_name"], messages, temperature, max_tokens)
+          return _call_chat(fb_cfg, fb_cfg["model_name"], messages, temperature, max_tokens, timings)
 
       start = time.perf_counter()
       try:
           content = _with_retry(
-              lambda: _call_chat(cfg, model_name, messages, temperature, max_tokens),
+              lambda: _call_chat(cfg, model_name, messages, temperature, max_tokens, timings),
               retries=settings.llm_max_retries,
           )
       except ModelNotFoundError:
@@ -310,7 +338,13 @@ def chat(
           content, provider_name, model_name = fb
 
       latency_ms = int((time.perf_counter() - start) * 1000)
-      return ChatResult(content=content, provider=provider_name, model=model_name, latency_ms=latency_ms)
+      return ChatResult(
+          content=content,
+          provider=provider_name,
+          model=model_name,
+          latency_ms=latency_ms,
+          extra={"timings": timings} if timings else {},
+      )
 
 
 def embed(

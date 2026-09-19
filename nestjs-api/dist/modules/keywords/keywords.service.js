@@ -74,6 +74,7 @@ let KeywordsService = class KeywordsService {
                     keyword_count: rows.length,
                     serp_status: res.data?.serp_status ?? null,
                     serp_result_count: res.data?.serp_result_count ?? 0,
+                    timings: res.data?.timings ?? null,
                     serp_keyword_count: rows.filter((r) => r.source === 'serp').length,
                 },
                 durationMs: Date.now() - start,

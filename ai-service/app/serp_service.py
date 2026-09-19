@@ -12,6 +12,8 @@ ApiError;这里的 SERP 是**增强项**,SearXNG 没启动是开发期的常态,
 
 import logging
 import re
+import threading
+import time
 
 import httpx
 
@@ -44,6 +46,11 @@ _MAX_LIMIT = 10
 # 词表是滑动窗口 n-gram,只出现一次的几乎都是跨词边界碎片;要求至少出现
 # _MIN_OCCURRENCES 次以砍掉长尾。真正稳定的主题词(如「跑步鞋」)会反复出现。
 _MIN_OCCURRENCES = 2
+
+# 熔断器状态。FastAPI 的同步端点跑在线程池里,所以用锁保护;
+# open_until 用 monotonic 而非 wall clock,避免系统时间调整导致熔断提前/延后解除。
+_breaker: dict = {"failures": 0, "open_until": 0.0, "skipped": 0, "last_error": None}
+_breaker_lock = threading.Lock()
 
 
 def search(*, query: str, limit: int = 10) -> dict:
@@ -130,16 +137,69 @@ def safe_search(query: str, *, limit: int = 10) -> tuple[dict | None, str, str |
     status ∈ {'ok','unavailable'};message 仅在 unavailable 时有值,供前端直接展示。
     keyword_service.expand() 用它做增强 —— SearXNG 没开时必须安静降级回纯模型
     路径,绝不能让整个关键词扩展失败。
+
+    带熔断:SearXNG 挂掉时不再"每次都试一次再失败"。实测本机 502 场景下每次扩展要
+    白等约 2.8s(端到端 5.7s 里的近一半),而这段时间对结果没有任何贡献。
     """
+    now = time.monotonic()
+    with _breaker_lock:
+        if _breaker["open_until"] > now:
+            _breaker["skipped"] += 1
+            remain = int(_breaker["open_until"] - now)
+            return None, "unavailable", (
+                f"SERP 已熔断:连续 {_breaker['failures']} 次失败后暂停调用(剩余 {remain}s),"
+                f"本次直接降级为纯模型生成。上次错误:{_breaker['last_error']}"
+            )
+
     try:
         context = search(query=query, limit=limit)
     except ApiError as e:
+        _record_failure(e.message)
         logger.warning("SERP 不可用,降级为纯模型生成: %s", e.message)
         return None, "unavailable", e.message
     except Exception as e:  # 兜底:任何意外都不该拖垮关键词扩展
+        _record_failure(str(e))
         logger.exception("SERP 调用意外失败,降级为纯模型生成")
         return None, "unavailable", f"SERP 调用意外失败: {e}"
+
+    _record_success()
     return context, "ok", None
+
+
+def _record_failure(message: str) -> None:
+    with _breaker_lock:
+        _breaker["failures"] += 1
+        _breaker["last_error"] = message
+        if _breaker["failures"] >= settings.serp_breaker_failures and _breaker["open_until"] <= time.monotonic():
+            _breaker["open_until"] = time.monotonic() + settings.serp_breaker_cooldown_seconds
+            logger.warning(
+                "SERP 熔断开启:%s 次连续失败,暂停 %.0fs 不再调用 SearXNG",
+                _breaker["failures"],
+                settings.serp_breaker_cooldown_seconds,
+            )
+
+
+def _record_success() -> None:
+    with _breaker_lock:
+        if _breaker["failures"] or _breaker["open_until"]:
+            logger.info("SERP 恢复:熔断关闭(期间跳过 %s 次调用)", _breaker["skipped"])
+        _breaker["failures"] = 0
+        _breaker["open_until"] = 0.0
+        _breaker["skipped"] = 0
+        _breaker["last_error"] = None
+
+
+def breaker_state() -> dict:
+    """熔断状态快照,供 /healthz 与运维排查(PRD 11 可观测性)。"""
+    now = time.monotonic()
+    with _breaker_lock:
+        return {
+            "failures": _breaker["failures"],
+            "open": _breaker["open_until"] > now,
+            "reopen_in_seconds": max(0.0, round(_breaker["open_until"] - now, 1)),
+            "skipped_calls": _breaker["skipped"],
+            "last_error": _breaker["last_error"],
+        }
 
 
 def extract_terms(context: dict) -> list[str]:

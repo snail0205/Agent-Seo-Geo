@@ -12,13 +12,14 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ReportsService = exports.BACKLINK_STATUS_LABELS = exports.TASK_TYPE_LABELS = exports.INTENT_LABELS = exports.ARTICLE_STATUS_LABELS = exports.REPORT_FORMATS = void 0;
+exports.ReportsService = exports.BACKLINK_STATUS_LABELS = exports.TASK_TYPE_LABELS = exports.INTENT_LABELS = exports.ARTICLE_STATUS_LABELS = exports.MIN_P95_SAMPLES = exports.REPORT_FORMATS = void 0;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const projects_service_1 = require("../projects/projects.service");
 exports.REPORT_FORMATS = ['json', 'markdown', 'csv'];
+exports.MIN_P95_SAMPLES = 20;
 exports.ARTICLE_STATUS_LABELS = {
     draft: '草稿',
     pending_review: '待审核',
@@ -419,6 +420,7 @@ let ReportsService = class ReportsService {
         let sql = `
       SELECT count(*)::int AS n,
              avg(duration_ms) AS avg_ms,
+             percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
              percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
              -- 同步任务用应用时钟写 started_at、由 DB 写 created_at,两者有毫秒级时钟差,
              -- 会算出 -1ms 这种不可能的排队时长,这里夹到 0
@@ -433,11 +435,13 @@ let ReportsService = class ReportsService {
             sql += ` AND created_at >= $${params.length}`;
         }
         const rows = (await this.tasks.query(sql, params));
-        const row = rows[0] ?? { n: 0, avg_ms: null, p95_ms: null, avg_queue_ms: null };
+        const row = rows[0] ?? { n: 0, avg_ms: null, p50_ms: null, p95_ms: null, avg_queue_ms: null };
         const n = Number(row.n ?? 0);
         const avgMs = row.avg_ms == null ? null : Math.round(Number(row.avg_ms));
+        const p50Ms = row.p50_ms == null ? null : Math.round(Number(row.p50_ms));
         const p95Ms = row.p95_ms == null ? null : Math.round(Number(row.p95_ms));
         const avgQueueMs = row.avg_queue_ms == null ? null : Math.round(Number(row.avg_queue_ms));
+        const p95Reliable = n >= exports.MIN_P95_SAMPLES;
         return {
             key: input.key,
             name: input.name,
@@ -448,15 +452,22 @@ let ReportsService = class ReportsService {
             actual: avgMs,
             status: n === 0 || avgMs == null ? 'insufficient_data' : avgMs < input.targetMs ? 'pass' : 'fail',
             samples: n,
-            basis: `已完成任务 ${n} 次的 duration_ms 均值(模型执行耗时,不含排队);p95=${p95Ms ?? '—'}ms,平均排队=${avgQueueMs ?? '—'}ms`,
+            basis: `已完成任务 ${n} 次的 duration_ms:均值 ${avgMs ?? '—'}ms(判定口径)、` +
+                `中位数 ${p50Ms ?? '—'}ms、p95 ${p95Ms ?? '—'}ms;平均排队 ${avgQueueMs ?? '—'}ms`,
             details: {
                 avgMs,
+                p50Ms,
                 p95Ms,
                 avgQueueMs,
                 taskType: input.taskType,
-                tailNote: p95Ms != null && p95Ms >= input.targetMs
-                    ? `p95=${p95Ms}ms 已超过目标 ${Math.round(input.targetMs / 1000)}s,均值通过主要由大量短样本拉低`
-                    : null,
+                p95Reliable,
+                minSamplesForP95: exports.MIN_P95_SAMPLES,
+                tailNote: p95Ms == null || p95Ms < input.targetMs
+                    ? null
+                    : p95Reliable
+                        ? `p95=${p95Ms}ms 已超过目标 ${Math.round(input.targetMs / 1000)}s,均值通过主要由大量短样本拉低`
+                        : `观测到慢样本 p95=${p95Ms}ms(超目标),但样本仅 ${n} 个(<${exports.MIN_P95_SAMPLES}),` +
+                            `单个慢样本即可抬高 p95,尚不能判定长尾系统性超标`,
             },
         };
     }
@@ -489,14 +500,14 @@ let ReportsService = class ReportsService {
     }
     async humanEditMetric(pid, since) {
         const params = [pid];
-        let articleWhere = `project_id = $1`;
+        let articleWhere = `a.project_id = $1`;
         if (since) {
             params.push(since);
-            articleWhere += ` AND created_at >= $${params.length}`;
+            articleWhere += ` AND a.created_at >= $${params.length}`;
         }
         const baseRows = (await this.articles.query(`SELECT count(*)::int AS articles,
               coalesce(sum(jsonb_array_length(coalesce(outline_json->'sections', '[]'::jsonb))), 0)::int AS sections
-         FROM articles WHERE ${articleWhere}`, params));
+         FROM articles a WHERE ${articleWhere}`, params));
         const articles = Number(baseRows[0]?.articles ?? 0);
         const sections = Number(baseRows[0]?.sections ?? 0);
         const revisionRows = (await this.revisions.query(`SELECT
@@ -505,7 +516,7 @@ let ReportsService = class ReportsService {
          count(*) FILTER (WHERE r.kind = 'status_reject')::int AS rejected
        FROM article_revisions r
        JOIN articles a ON a.id = r.article_id
-      WHERE a.${articleWhere}`, params));
+      WHERE ${articleWhere}`, params));
         const rewritten = Number(revisionRows[0]?.rewritten_sections ?? 0);
         const manualHtml = Number(revisionRows[0]?.manual_html ?? 0);
         const rejected = Number(revisionRows[0]?.rejected ?? 0);

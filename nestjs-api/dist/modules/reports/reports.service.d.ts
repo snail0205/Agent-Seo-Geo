@@ -3,6 +3,7 @@ import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, Keyw
 import { ProjectsService } from '../projects/projects.service';
 export declare const REPORT_FORMATS: readonly ["json", "markdown", "csv"];
 export type ReportFormat = (typeof REPORT_FORMATS)[number];
+export declare const MIN_P95_SAMPLES = 20;
 export declare const ARTICLE_STATUS_LABELS: Record<string, string>;
 export declare const INTENT_LABELS: Record<string, string>;
 export declare const TASK_TYPE_LABELS: Record<string, string>;

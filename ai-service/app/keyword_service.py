@@ -48,6 +48,9 @@ def expand(*, seed: str, count: int = 10) -> dict:
           "model": result.model,
           "provider": result.provider,
           "latency_ms": result.latency_ms,
+          # Ollama 分段时间(加载/预填/生成 token 数):区分「加载慢」与「生成慢」,
+          # 也是 PRD 11 可观测性要求的一部分
+          "timings": result.extra.get("timings"),
           "clustering": cluster_meta,
           "serp_status": serp_status,
           "serp_result_count": len(context.get("results") or []) if context else 0,

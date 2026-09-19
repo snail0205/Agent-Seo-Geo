@@ -89,6 +89,9 @@ import { Injectable } from '@nestjs/common'
               keyword_count: rows.length,
               serp_status: res.data?.serp_status ?? null,
               serp_result_count: res.data?.serp_result_count ?? 0,
+              // Ollama 分段时间透传到任务记录:任务中心能直接看出这次慢在模型加载
+              // 还是 token 生成(load_ms 高=模型被换出过;eval_ms 高=生成量大)
+              timings: res.data?.timings ?? null,
               serp_keyword_count: rows.filter((r) => r.source === 'serp').length,
             },
             durationMs: Date.now() - start,

@@ -33,12 +33,21 @@ class Settings(BaseSettings):
     # 模型调用超时与重试
     llm_timeout_seconds: float = 120.0
     llm_max_retries: int = 1
+    # Ollama 模型驻留时长(Ollama 的 keep_alive)。默认 5 分钟就会把模型从显存换出,
+    # 空闲后的下一次调用要重新加载。本项目的使用节奏是"偶尔用一次",
+    # 反复加载的代价高于常驻占用的显存。设 "-1" 表示永不换出。
+    ollama_keep_alive: str = "30m"
 
     # SERP 采集层（自建 SearXNG，PRD 5.1；见 infra/searxng/settings.yml）
     searxng_base_url: str = "http://localhost:8888"
     # 比 llm_timeout_seconds 短得多：SearXNG 不可用时必须快速失败并降级，
     # 不能拖住整个关键词扩展。
     searxng_timeout_seconds: float = 15.0
+    # SERP 熔断：SearXNG 挂掉时"每次都试一次再失败"会让每次关键词扩展白等一次请求
+    # 耗时（实测 502 场景约 2.8s，占端到端 5.7s 的一半）。连续失败 N 次后暂停调用
+    # cooldown 秒，到点放一次探测(half-open)。
+    serp_breaker_failures: int = 3
+    serp_breaker_cooldown_seconds: float = 120.0
 
 @lru_cache
 def get_settings() -> Settings:

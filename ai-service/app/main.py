@@ -225,7 +225,13 @@ def _run(fn):
   # ---------- 路由 ----------
 @app.get("/healthz")
 def healthz():
-      return {"status": "ok", "service": settings.app_name}
+      # 依赖熔断状态一起暴露:SearXNG 挂了是"降级运行"而不是"服务挂了",
+      # 运维需要能一眼看出当前处于哪种状态(PRD 11 可观测性)。
+      return {
+          "status": "ok",
+          "service": settings.app_name,
+          "dependencies": {"serp_breaker": serp_service.breaker_state()},
+      }
 
 
 @app.post("/models/chat", dependencies=[Depends(require_internal_token)])

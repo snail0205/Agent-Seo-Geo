@@ -7,6 +7,12 @@ import { ProjectsService } from '../projects/projects.service'
 export const REPORT_FORMATS = ['json', 'markdown', 'csv'] as const
 export type ReportFormat = (typeof REPORT_FORMATS)[number]
 
+/**
+ * p95 可信所需的最小样本量。样本更少时 p95 实质是「第二大值」,一个慢样本就能把
+ * 它抬到目标之上,不足以判定长尾是否系统性超标(实测 n=13 时 p95 被两条历史慢样本主导)。
+ */
+export const MIN_P95_SAMPLES = 20
+
 export const ARTICLE_STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
   pending_review: '待审核',
@@ -564,6 +570,7 @@ export class ReportsService {
     let sql = `
       SELECT count(*)::int AS n,
              avg(duration_ms) AS avg_ms,
+             percentile_cont(0.5) WITHIN GROUP (ORDER BY duration_ms) AS p50_ms,
              percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_ms,
              -- 同步任务用应用时钟写 started_at、由 DB 写 created_at,两者有毫秒级时钟差,
              -- 会算出 -1ms 这种不可能的排队时长,这里夹到 0
@@ -580,14 +587,19 @@ export class ReportsService {
     const rows = (await this.tasks.query(sql, params)) as Array<{
       n: number
       avg_ms: string | null
+      p50_ms: string | null
       p95_ms: string | null
       avg_queue_ms: string | null
     }>
-    const row = rows[0] ?? { n: 0, avg_ms: null, p95_ms: null, avg_queue_ms: null }
+    const row = rows[0] ?? { n: 0, avg_ms: null, p50_ms: null, p95_ms: null, avg_queue_ms: null }
     const n = Number(row.n ?? 0)
     const avgMs = row.avg_ms == null ? null : Math.round(Number(row.avg_ms))
+    const p50Ms = row.p50_ms == null ? null : Math.round(Number(row.p50_ms))
     const p95Ms = row.p95_ms == null ? null : Math.round(Number(row.p95_ms))
     const avgQueueMs = row.avg_queue_ms == null ? null : Math.round(Number(row.avg_queue_ms))
+    // 样本少时 p95 实质是"第二大值":一个慢样本就能把它抬到目标之上。低于阈值时
+    // 只能说"观测到慢样本",不能断言长尾系统性超标(实测 n=13 时 p95 被两条历史慢样本主导)
+    const p95Reliable = n >= MIN_P95_SAMPLES
     return {
       key: input.key,
       name: input.name,
@@ -598,18 +610,26 @@ export class ReportsService {
       actual: avgMs,
       status: n === 0 || avgMs == null ? 'insufficient_data' : avgMs < input.targetMs ? 'pass' : 'fail',
       samples: n,
-      basis: `已完成任务 ${n} 次的 duration_ms 均值(模型执行耗时,不含排队);p95=${p95Ms ?? '—'}ms,平均排队=${avgQueueMs ?? '—'}ms`,
+      basis:
+        `已完成任务 ${n} 次的 duration_ms:均值 ${avgMs ?? '—'}ms(判定口径)、` +
+        `中位数 ${p50Ms ?? '—'}ms、p95 ${p95Ms ?? '—'}ms;平均排队 ${avgQueueMs ?? '—'}ms`,
       details: {
         avgMs,
+        p50Ms,
         p95Ms,
         avgQueueMs,
         taskType: input.taskType,
-        // 均值通过但尾部超标时必须说出来:否则「平均 12.7s 通过」会掩盖
-        // 「p95 34s」这种真实存在的慢批次
+        p95Reliable,
+        minSamplesForP95: MIN_P95_SAMPLES,
+        // 均值通过但尾部超标时必须说出来:否则「平均 12.7s 通过」会掩盖慢批次;
+        // 但样本不足时也要说清"这是观测到慢样本,不是已证实的系统性长尾"
         tailNote:
-          p95Ms != null && p95Ms >= input.targetMs
-            ? `p95=${p95Ms}ms 已超过目标 ${Math.round(input.targetMs / 1000)}s,均值通过主要由大量短样本拉低`
-            : null,
+          p95Ms == null || p95Ms < input.targetMs
+            ? null
+            : p95Reliable
+              ? `p95=${p95Ms}ms 已超过目标 ${Math.round(input.targetMs / 1000)}s,均值通过主要由大量短样本拉低`
+              : `观测到慢样本 p95=${p95Ms}ms(超目标),但样本仅 ${n} 个(<${MIN_P95_SAMPLES}),` +
+                `单个慢样本即可抬高 p95,尚不能判定长尾系统性超标`,
       },
     }
   }
@@ -653,15 +673,18 @@ export class ReportsService {
    */
   private async humanEditMetric(pid: number, since: Date | null): Promise<KpiMetric> {
     const params: unknown[] = [pid]
-    let articleWhere = `project_id = $1`
+    // 必须带表别名:下面的 revision 查询 JOIN 了 article_revisions 与 articles,
+    // 两张表都有 created_at,不加限定符时 Postgres 会报 ambiguous column —— 表现为
+    // 带 days 参数的 KPI 请求 500(不带 days 时 where 只有 project_id,恰好不触发)。
+    let articleWhere = `a.project_id = $1`
     if (since) {
       params.push(since)
-      articleWhere += ` AND created_at >= $${params.length}`
+      articleWhere += ` AND a.created_at >= $${params.length}`
     }
     const baseRows = (await this.articles.query(
       `SELECT count(*)::int AS articles,
               coalesce(sum(jsonb_array_length(coalesce(outline_json->'sections', '[]'::jsonb))), 0)::int AS sections
-         FROM articles WHERE ${articleWhere}`,
+         FROM articles a WHERE ${articleWhere}`,
       params,
     )) as Array<{ articles: number; sections: number }>
     const articles = Number(baseRows[0]?.articles ?? 0)
@@ -674,7 +697,7 @@ export class ReportsService {
          count(*) FILTER (WHERE r.kind = 'status_reject')::int AS rejected
        FROM article_revisions r
        JOIN articles a ON a.id = r.article_id
-      WHERE a.${articleWhere}`,
+      WHERE ${articleWhere}`,
       params,
     )) as Array<{ rewritten_sections: number; manual_html: number; rejected: number }>
     const rewritten = Number(revisionRows[0]?.rewritten_sections ?? 0)
