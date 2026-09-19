@@ -4,8 +4,9 @@ import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core'
 import { TypeOrmModule } from '@nestjs/typeorm'
 import * as path from 'path'
 import { AllExceptionsFilter, ResponseInterceptor } from './common/http'
-import { DevAuthGuard } from './common/dev-auth.guard'
 import { QueueModule } from './common/queue.module'
+import { AuthModule } from './modules/auth/auth.module'
+import { AuthGuard } from './modules/auth/auth.guard'
 import { ArticlesModule } from './modules/articles/articles.module'
 import { KeywordsModule } from './modules/keywords/keywords.module'
 import { ProjectsModule } from './modules/projects/projects.module'
@@ -43,9 +44,12 @@ import { SerpModule } from './modules/serp/serp.module'
         SerpModule,
         // 队列/进度基础设施(PRD 4/11):全局模块,业务模块直接注入
         QueueModule,
+        // 用户与权限(PRD 5.1):提供全局 AuthGuard 与 /api/auth/*
+        AuthModule,
       ],
       providers: [
-        { provide: APP_GUARD, useClass: DevAuthGuard },
+        // 全局鉴权:Cookie / Bearer 会话,取代原先的共享静态令牌
+        { provide: APP_GUARD, useClass: AuthGuard },
         { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
         { provide: APP_FILTER, useClass: AllExceptionsFilter },
       ],

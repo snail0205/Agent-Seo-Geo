@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Session = exports.User = exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -578,4 +578,88 @@ __decorate([
 exports.Citation = Citation = __decorate([
     (0, typeorm_1.Entity)('citations')
 ], Citation);
+let User = class User {
+};
+exports.User = User;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], User.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 255, unique: true }),
+    __metadata("design:type", String)
+], User.prototype, "email", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'password_hash', length: 255 }),
+    __metadata("design:type", String)
+], User.prototype, "passwordHash", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'display_name', type: 'varchar', length: 128, nullable: true }),
+    __metadata("design:type", Object)
+], User.prototype, "displayName", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 16, default: 'member' }),
+    __metadata("design:type", String)
+], User.prototype, "role", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'is_active', type: 'boolean', default: true }),
+    __metadata("design:type", Boolean)
+], User.prototype, "isActive", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'last_login_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], User.prototype, "lastLoginAt", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], User.prototype, "createdAt", void 0);
+exports.User = User = __decorate([
+    (0, typeorm_1.Entity)('users')
+], User);
+let Session = class Session {
+};
+exports.Session = Session;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], Session.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'user_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], Session.prototype, "userId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'token_hash', length: 64, unique: true }),
+    __metadata("design:type", String)
+], Session.prototype, "tokenHash", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'expires_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Session.prototype, "expiresAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'revoked_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Session.prototype, "revokedAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'last_seen_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Session.prototype, "lastSeenAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'ip', type: 'varchar', length: 64, nullable: true }),
+    __metadata("design:type", Object)
+], Session.prototype, "ip", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'user_agent', type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Session.prototype, "userAgent", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], Session.prototype, "createdAt", void 0);
+exports.Session = Session = __decorate([
+    (0, typeorm_1.Entity)('sessions')
+], Session);
 //# sourceMappingURL=entities.js.map

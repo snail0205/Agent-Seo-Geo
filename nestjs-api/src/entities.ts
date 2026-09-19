@@ -443,3 +443,74 @@
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }
+
+    /** 用户(PRD 5.1:NestJS 承担用户/权限;§11 安全) */
+    @Entity('users')
+    export class User {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({ length: 255, unique: true })
+      email: string
+
+      /** scrypt 派生值,格式 scrypt$N$r$p$salt$hash(绝不存明文/可逆密文) */
+      @Column({ name: 'password_hash', length: 255 })
+      passwordHash: string
+
+      @Column({ name: 'display_name', type: 'varchar', length: 128, nullable: true })
+      displayName: string | null
+
+      /** admin:可管理用户与模型配置;member:只能做 SEO 业务操作 */
+      @Column({ length: 16, default: 'member' })
+      role: string
+
+      @Column({ name: 'is_active', type: 'boolean', default: true })
+      isActive: boolean
+
+      @Column({ name: 'last_login_at', type: 'timestamptz', nullable: true })
+      lastLoginAt: Date | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    /**
+     * 会话(数据库里的可吊销令牌)。
+     *
+     * 选 DB 会话而不是 JWT:①登出/改密能立即失效(无状态 token 做不到);
+     * ②SSE 只能靠 Cookie 自动携带,而 Cookie 天然需要服务端可查的状态。
+     * 表里只存 token 的 sha256 —— 库被拖走也不能直接拿去登录。
+     */
+    @Entity('sessions')
+    export class Session {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'user_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      userId: number
+
+      @Column({ name: 'token_hash', length: 64, unique: true })
+      tokenHash: string
+
+      @Column({ name: 'expires_at', type: 'timestamptz' })
+      expiresAt: Date
+
+      @Column({ name: 'revoked_at', type: 'timestamptz', nullable: true })
+      revokedAt: Date | null
+
+      @Column({ name: 'last_seen_at', type: 'timestamptz', nullable: true })
+      lastSeenAt: Date | null
+
+      @Column({ name: 'ip', type: 'varchar', length: 64, nullable: true })
+      ip: string | null
+
+      @Column({ name: 'user_agent', type: 'varchar', length: 255, nullable: true })
+      userAgent: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }

@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
 import { IsBoolean, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator'
+import { Roles } from '../../common/auth.decorators'
 import { ModelConfigsService } from './model-configs.service'
 
   export class CreateModelConfigDto {
@@ -33,6 +34,8 @@ import { ModelConfigsService } from './model-configs.service'
     @IsOptional() @Type(() => Boolean) @IsBoolean() is_active?: boolean
   }
 
+  // 模型配置里存着外部 Provider 的 api_key,普通成员不该看到,更不能改
+  @Roles('admin')
   @Controller('model-configs')
   export class ModelConfigsController {
     constructor(private readonly configs: ModelConfigsService) {}

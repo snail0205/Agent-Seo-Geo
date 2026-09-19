@@ -6,6 +6,10 @@
  *   node scripts/kpi-check.mjs --days 7        # 只看最近 7 天
  *   node scripts/kpi-check.mjs --fail-on-miss  # 有未达标项时以非 0 退出(可用于 CI)
  *
+ * 鉴权(二选一):
+ *   --email x --password y   用账号登录拿会话 Cookie(生产/正式环境用这个)
+ *   --token <X-Dev-Token>    开发期绕过令牌,仅在服务端 AUTH_DEV_BYPASS=true 时有效
+ *
  * 前置:API 与 worker 已在运行(kpi 读的是 ai_tasks / articles / article_revisions 的真实数据)。
  */
 const args = process.argv.slice(2)
@@ -16,10 +20,30 @@ function argValue(name, fallback = null) {
 }
 
 const base = argValue('--api', process.env.API_BASE || 'http://127.0.0.1:3000')
+const email = argValue('--email', process.env.KPI_EMAIL)
+const password = argValue('--password', process.env.KPI_PASSWORD)
 const token = argValue('--token', process.env.DEV_AUTH_TOKEN || 'dev-frontend-token')
 const projectId = argValue('--project')
 const days = argValue('--days')
 const failOnMiss = args.includes('--fail-on-miss')
+
+/** 返回请求头:优先账号会话,否则退化为开发期绕过令牌 */
+async function authHeaders() {
+  if (!email || !password) return { 'x-dev-token': token }
+  const res = await fetch(`${base}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  })
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}))
+    throw new Error(`登录失败:${body.error?.message || res.status}`)
+  }
+  const raw = res.headers.getSetCookie?.() ?? [res.headers.get('set-cookie') || '']
+  const cookie = raw.map((c) => c.split(';')[0]).filter(Boolean).join('; ')
+  if (!cookie) throw new Error('登录成功但未拿到会话 Cookie')
+  return { cookie }
+}
 
 const STATUS_TEXT = {
   pass: '通过',
@@ -48,10 +72,11 @@ async function main() {
 
   let res
   try {
-    res = await fetch(url, { headers: { 'x-dev-token': token } })
+    const headers = await authHeaders()
+    res = await fetch(url, { headers })
   } catch (e) {
-    console.error(`无法连接 API(${url}):${e.message}`)
-    console.error('请先启动 NestJS API 与 worker 后再运行本脚本。')
+    console.error(`请求失败(${url}):${e.message}`)
+    console.error('请确认 API / worker 已启动,且账号或 --token 有效。')
     process.exit(2)
   }
   const body = await res.json()

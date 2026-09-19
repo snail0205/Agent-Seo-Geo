@@ -16,6 +16,7 @@ exports.ModelConfigsController = exports.UpdateModelConfigDto = exports.CreateMo
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const auth_decorators_1 = require("../../common/auth.decorators");
 const model_configs_service_1 = require("./model-configs.service");
 class CreateModelConfigDto {
 }
@@ -169,6 +170,7 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], ModelConfigsController.prototype, "remove", null);
 exports.ModelConfigsController = ModelConfigsController = __decorate([
+    (0, auth_decorators_1.Roles)('admin'),
     (0, common_1.Controller)('model-configs'),
     __metadata("design:paramtypes", [model_configs_service_1.ModelConfigsService])
 ], ModelConfigsController);

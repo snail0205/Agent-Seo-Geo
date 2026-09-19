@@ -1,8 +1,5 @@
 import { useEffect, useRef, useState } from "react"
 
-// 与 lib/api.ts 保持一致:开发期网关用固定令牌
-const DEV_TOKEN = "dev-frontend-token"
-
 export interface TaskProgressEvent {
   taskId: number
   status: string
@@ -61,7 +58,9 @@ export function useTaskStream(
     }
 
     setState(EMPTY)
-    const url = `/api/tasks/${taskId}/stream?token=${encodeURIComponent(DEV_TOKEN)}`
+    // 不再需要 ?token=:EventSource 对同源请求会自动携带 Cookie,而会话就是 Cookie。
+    // (之前把令牌放进 query 是开发期权宜,会留在访问日志与 Referer 里。)
+    const url = `/api/tasks/${taskId}/stream`
     const source = new EventSource(url)
     let done = false
 

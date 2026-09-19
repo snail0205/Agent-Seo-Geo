@@ -139,3 +139,24 @@ export declare class Citation {
     foundAt: Date | null;
     createdAt: Date;
 }
+export declare class User {
+    id: number;
+    email: string;
+    passwordHash: string;
+    displayName: string | null;
+    role: string;
+    isActive: boolean;
+    lastLoginAt: Date | null;
+    createdAt: Date;
+}
+export declare class Session {
+    id: number;
+    userId: number;
+    tokenHash: string;
+    expiresAt: Date;
+    revokedAt: Date | null;
+    lastSeenAt: Date | null;
+    ip: string | null;
+    userAgent: string | null;
+    createdAt: Date;
+}

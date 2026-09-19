@@ -232,3 +232,32 @@ CREATE TABLE IF NOT EXISTS article_revisions (
 CREATE INDEX IF NOT EXISTS idx_article_revisions_article ON article_revisions(article_id);
 CREATE INDEX IF NOT EXISTS idx_article_revisions_project ON article_revisions(project_id);
 
+-- 用户与会话(PRD 5.1 NestJS 承担用户/权限;§11 安全:替换共享静态令牌)
+-- password_hash 是 scrypt 派生值(scrypt$N$r$p$salt$hash),不可逆;
+-- sessions 只存 token 的 sha256,库泄露也无法直接冒用登录态。
+CREATE TABLE IF NOT EXISTS users (
+    id            BIGSERIAL PRIMARY KEY,
+    email         VARCHAR(255) NOT NULL UNIQUE,
+    password_hash VARCHAR(255) NOT NULL,
+    display_name  VARCHAR(128),
+    role          VARCHAR(16) NOT NULL DEFAULT 'member',  -- admin | member
+    is_active     BOOLEAN NOT NULL DEFAULT true,
+    last_login_at TIMESTAMPTZ,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id           BIGSERIAL PRIMARY KEY,
+    user_id      BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    token_hash   VARCHAR(64) NOT NULL UNIQUE,
+    expires_at   TIMESTAMPTZ NOT NULL,
+    revoked_at   TIMESTAMPTZ,
+    last_seen_at TIMESTAMPTZ,
+    ip           VARCHAR(64),
+    user_agent   VARCHAR(255),
+    created_at   TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+
