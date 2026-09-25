@@ -260,4 +260,26 @@ CREATE TABLE IF NOT EXISTS sessions (
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
 
+-- 项目级权限(ACL):PRD 1.1「为多租户 SaaS 预留架构空间」
+-- 全局 admin 不受项目限制;member 只能访问自己所属的项目。
+ALTER TABLE projects ADD COLUMN IF NOT EXISTS owner_id BIGINT REFERENCES users(id) ON DELETE SET NULL;
+
+CREATE TABLE IF NOT EXISTS project_members (
+    id         BIGSERIAL PRIMARY KEY,
+    project_id BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    user_id    BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    role       VARCHAR(16) NOT NULL DEFAULT 'editor',  -- owner | editor | viewer
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, user_id)
+);
+CREATE INDEX IF NOT EXISTS idx_project_members_user ON project_members(user_id);
+CREATE INDEX IF NOT EXISTS idx_project_members_project ON project_members(project_id);
+
+-- 迁移:既有项目(建 ACL 之前创建)归属第一个管理员,避免升级后无人可见
+UPDATE projects
+   SET owner_id = (SELECT id FROM users WHERE role = 'admin' ORDER BY id LIMIT 1)
+ WHERE owner_id IS NULL
+   AND EXISTS (SELECT 1 FROM users WHERE role = 'admin');
+
+
 

@@ -17,20 +17,33 @@ const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
+const project_access_service_1 = require("./project-access.service");
 let ProjectsService = class ProjectsService {
-    constructor(projects) {
+    constructor(projects, access) {
         this.projects = projects;
+        this.access = access;
     }
-    list() {
-        return this.projects.find({ order: { id: 'DESC' } });
+    async list(user) {
+        if (!user)
+            return this.projects.find({ order: { id: 'DESC' } });
+        const ids = await this.access.visibleProjectIds(user);
+        if (ids === null)
+            return this.projects.find({ order: { id: 'DESC' } });
+        if (ids.length === 0)
+            return [];
+        return this.projects.find({ where: { id: (0, typeorm_2.In)(ids) }, order: { id: 'DESC' } });
     }
-    async create(dto) {
+    async create(dto, user) {
         const project = this.projects.create({
             name: dto.name,
             domain: dto.domain || null,
             language: dto.language || 'en',
+            ownerId: user && user.id > 0 ? user.id : null,
         });
-        return this.projects.save(project);
+        const saved = await this.projects.save(project);
+        if (saved.ownerId != null)
+            await this.access.ensureOwnerMember(saved.id, saved.ownerId);
+        return saved;
     }
     async findById(id) {
         const project = await this.projects.findOne({ where: { id } });
@@ -38,10 +51,12 @@ let ProjectsService = class ProjectsService {
             throw new common_1.NotFoundException('项目不存在');
         return project;
     }
-    async update(id, dto) {
+    async update(id, dto, user) {
         const project = await this.projects.findOne({ where: { id } });
         if (!project)
             throw new common_1.NotFoundException('项目不存在');
+        if (user)
+            await this.access.assertManage(user, id);
         if (dto.name !== undefined)
             project.name = dto.name;
         if (dto.domain !== undefined)
@@ -50,10 +65,12 @@ let ProjectsService = class ProjectsService {
             project.language = dto.language;
         return this.projects.save(project);
     }
-    async remove(id) {
+    async remove(id, user) {
         const project = await this.projects.findOne({ where: { id } });
         if (!project)
             throw new common_1.NotFoundException('项目不存在');
+        if (user)
+            await this.access.assertManage(user, id);
         await this.projects.remove(project);
         return { id };
     }
@@ -68,6 +85,7 @@ exports.ProjectsService = ProjectsService;
 exports.ProjectsService = ProjectsService = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.Project)),
-    __metadata("design:paramtypes", [typeorm_2.Repository])
+    __metadata("design:paramtypes", [typeorm_2.Repository,
+        project_access_service_1.ProjectAccessService])
 ], ProjectsService);
 //# sourceMappingURL=projects.service.js.map

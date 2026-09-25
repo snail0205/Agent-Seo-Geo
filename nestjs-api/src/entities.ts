@@ -21,6 +21,51 @@
       @Column({ length: 16, default: 'en' })
       language: string
 
+      /** 项目归属人(PRD 1.1 为多租户预留):建项目的人即 owner;全局 admin 不受限 */
+      @Column({
+        name: 'owner_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+          to: (v: number | null) => v,
+          from: (v: string | number | null) => (v == null ? null : Number(v)),
+        },
+      })
+      ownerId: number | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    /**
+     * 项目成员(项目级 ACL)。role:
+     * - owner : 项目归属人,可改项目设置与成员
+     * - editor: 可读写项目数据
+     * - viewer: 只读
+     * 全局 admin(users.role='admin')不需要成员记录,直接全权。
+     */
+    @Entity('project_members')
+    export class ProjectMember {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      projectId: number
+
+      @Column({
+        name: 'user_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      userId: number
+
+      @Column({ length: 16, default: 'editor' })
+      role: string
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }

@@ -16,6 +16,7 @@ const http_1 = require("./common/http");
 const queue_module_1 = require("./common/queue.module");
 const auth_module_1 = require("./modules/auth/auth.module");
 const auth_guard_1 = require("./modules/auth/auth.guard");
+const project_scope_guard_1 = require("./modules/projects/project-scope.guard");
 const articles_module_1 = require("./modules/articles/articles.module");
 const keywords_module_1 = require("./modules/keywords/keywords.module");
 const projects_module_1 = require("./modules/projects/projects.module");
@@ -59,6 +60,7 @@ exports.AppModule = AppModule = __decorate([
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: auth_guard_1.AuthGuard },
+            { provide: core_1.APP_GUARD, useClass: project_scope_guard_1.ProjectScopeGuard },
             { provide: core_1.APP_INTERCEPTOR, useClass: http_1.ResponseInterceptor },
             { provide: core_1.APP_FILTER, useClass: http_1.AllExceptionsFilter },
         ],

@@ -7,6 +7,7 @@ import { AllExceptionsFilter, ResponseInterceptor } from './common/http'
 import { QueueModule } from './common/queue.module'
 import { AuthModule } from './modules/auth/auth.module'
 import { AuthGuard } from './modules/auth/auth.guard'
+import { ProjectScopeGuard } from './modules/projects/project-scope.guard'
 import { ArticlesModule } from './modules/articles/articles.module'
 import { KeywordsModule } from './modules/keywords/keywords.module'
 import { ProjectsModule } from './modules/projects/projects.module'
@@ -50,6 +51,8 @@ import { SerpModule } from './modules/serp/serp.module'
       providers: [
         // 全局鉴权:Cookie / Bearer 会话,取代原先的共享静态令牌
         { provide: APP_GUARD, useClass: AuthGuard },
+        // 项目归属校验(ACL):必须排在 AuthGuard 之后 —— 先有用户,才谈项目权限
+        { provide: APP_GUARD, useClass: ProjectScopeGuard },
         { provide: APP_INTERCEPTOR, useClass: ResponseInterceptor },
         { provide: APP_FILTER, useClass: AllExceptionsFilter },
       ],

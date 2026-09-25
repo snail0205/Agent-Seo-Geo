@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Session = exports.User = exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.Project = void 0;
+exports.Session = exports.User = exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.ProjectMember = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -31,12 +31,58 @@ __decorate([
     __metadata("design:type", String)
 ], Project.prototype, "language", void 0);
 __decorate([
+    (0, typeorm_1.Column)({
+        name: 'owner_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+            to: (v) => v,
+            from: (v) => (v == null ? null : Number(v)),
+        },
+    }),
+    __metadata("design:type", Object)
+], Project.prototype, "ownerId", void 0);
+__decorate([
     (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
     __metadata("design:type", Date)
 ], Project.prototype, "createdAt", void 0);
 exports.Project = Project = __decorate([
     (0, typeorm_1.Entity)('projects')
 ], Project);
+let ProjectMember = class ProjectMember {
+};
+exports.ProjectMember = ProjectMember;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], ProjectMember.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], ProjectMember.prototype, "projectId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'user_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], ProjectMember.prototype, "userId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 16, default: 'editor' }),
+    __metadata("design:type", String)
+], ProjectMember.prototype, "role", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], ProjectMember.prototype, "createdAt", void 0);
+exports.ProjectMember = ProjectMember = __decorate([
+    (0, typeorm_1.Entity)('project_members')
+], ProjectMember);
 let Keyword = class Keyword {
 };
 exports.Keyword = Keyword;

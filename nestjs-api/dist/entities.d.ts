@@ -3,6 +3,14 @@ export declare class Project {
     name: string;
     domain: string | null;
     language: string;
+    ownerId: number | null;
+    createdAt: Date;
+}
+export declare class ProjectMember {
+    id: number;
+    projectId: number;
+    userId: number;
+    role: string;
     createdAt: Date;
 }
 export declare class Keyword {

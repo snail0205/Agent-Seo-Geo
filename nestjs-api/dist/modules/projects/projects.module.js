@@ -10,6 +10,7 @@ exports.ProjectsModule = void 0;
 const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const entities_1 = require("../../entities");
+const project_access_service_1 = require("./project-access.service");
 const projects_controller_1 = require("./projects.controller");
 const projects_service_1 = require("./projects.service");
 let ProjectsModule = class ProjectsModule {
@@ -17,10 +18,10 @@ let ProjectsModule = class ProjectsModule {
 exports.ProjectsModule = ProjectsModule;
 exports.ProjectsModule = ProjectsModule = __decorate([
     (0, common_1.Module)({
-        imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Project])],
+        imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Project, entities_1.ProjectMember, entities_1.User])],
         controllers: [projects_controller_1.ProjectsController],
-        providers: [projects_service_1.ProjectsService],
-        exports: [projects_service_1.ProjectsService],
+        providers: [projects_service_1.ProjectsService, project_access_service_1.ProjectAccessService],
+        exports: [projects_service_1.ProjectsService, project_access_service_1.ProjectAccessService],
     })
 ], ProjectsModule);
 //# sourceMappingURL=projects.module.js.map
