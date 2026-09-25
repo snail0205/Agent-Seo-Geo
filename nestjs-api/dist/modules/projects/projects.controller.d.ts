@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import type { AuthUser } from '../auth/auth.service';
+import { AuthService } from '../auth/auth.service';
 import { ProjectAccessService, type ProjectRole } from './project-access.service';
 import { ProjectsService } from './projects.service';
 type AuthedRequest = Request & {
@@ -16,7 +17,8 @@ export declare class UpdateProjectDto {
     language?: string;
 }
 export declare class AddMemberDto {
-    user_id: number;
+    user_id?: number;
+    account?: string;
     role?: ProjectRole;
 }
 export declare class SetMemberRoleDto {
@@ -25,7 +27,8 @@ export declare class SetMemberRoleDto {
 export declare class ProjectsController {
     private readonly projects;
     private readonly access;
-    constructor(projects: ProjectsService, access: ProjectAccessService);
+    private readonly auth;
+    constructor(projects: ProjectsService, access: ProjectAccessService, auth: AuthService);
     list(req: AuthedRequest): Promise<import("../../entities").Project[]>;
     create(dto: CreateProjectDto, req: AuthedRequest): Promise<import("../../entities").Project>;
     update(id: number, dto: UpdateProjectDto, req: AuthedRequest): Promise<import("../../entities").Project>;

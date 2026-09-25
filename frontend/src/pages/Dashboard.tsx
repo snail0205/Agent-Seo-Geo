@@ -197,7 +197,8 @@ import {
       try {
         const q = currentProjectId ? `?project_id=${currentProjectId}` : ""
         const [t, k, a, au, c] = await Promise.all([
-          api<TaskItem[]>("/api/tasks"),
+          // 任务列表也要带 project_id:项目级 ACL 下,不带项目上下文的业务请求会被拒
+          api<TaskItem[]>(`/api/tasks${q}`),
           api<KeywordItem[]>(`/api/keywords${q}`),
           api<ArticleItem[]>(`/api/articles${q}`),
           api<AuditItem[]>(`/api/audits${q}`),

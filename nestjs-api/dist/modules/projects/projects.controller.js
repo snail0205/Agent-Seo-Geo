@@ -17,6 +17,7 @@ exports.ProjectsController = exports.SetMemberRoleDto = exports.AddMemberDto = e
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const auth_service_1 = require("../auth/auth.service");
 const project_access_service_1 = require("./project-access.service");
 const projects_service_1 = require("./projects.service");
 class CreateProjectDto {
@@ -60,10 +61,16 @@ class AddMemberDto {
 }
 exports.AddMemberDto = AddMemberDto;
 __decorate([
+    (0, class_validator_1.IsOptional)(),
     (0, class_transformer_1.Type)(() => Number),
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], AddMemberDto.prototype, "user_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], AddMemberDto.prototype, "account", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
     (0, class_validator_1.IsIn)(['editor', 'viewer']),
@@ -77,9 +84,10 @@ __decorate([
     __metadata("design:type", String)
 ], SetMemberRoleDto.prototype, "role", void 0);
 let ProjectsController = class ProjectsController {
-    constructor(projects, access) {
+    constructor(projects, access, auth) {
         this.projects = projects;
         this.access = access;
+        this.auth = auth;
     }
     list(req) {
         return this.projects.list(req.user);
@@ -101,7 +109,16 @@ let ProjectsController = class ProjectsController {
     async addMember(id, dto, req) {
         if (req.user)
             await this.access.assertManage(req.user, id);
-        return this.access.upsertMember(id, dto.user_id, dto.role ?? 'editor');
+        let userId = dto.user_id;
+        if (userId == null && dto.account) {
+            const found = await this.auth.findByAccount(dto.account);
+            if (!found)
+                throw new common_1.NotFoundException('该账号不存在');
+            userId = found.id;
+        }
+        if (userId == null)
+            throw new common_1.BadRequestException('请提供 user_id 或 account');
+        return this.access.upsertMember(id, userId, dto.role ?? 'editor');
     }
     async setMemberRole(id, userId, dto, req) {
         if (req.user)
@@ -186,6 +203,7 @@ __decorate([
 exports.ProjectsController = ProjectsController = __decorate([
     (0, common_1.Controller)('projects'),
     __metadata("design:paramtypes", [projects_service_1.ProjectsService,
-        project_access_service_1.ProjectAccessService])
+        project_access_service_1.ProjectAccessService,
+        auth_service_1.AuthService])
 ], ProjectsController);
 //# sourceMappingURL=projects.controller.js.map

@@ -15,6 +15,7 @@ import {
 import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
 import { isTerminalStatus, useTaskStream, type TaskProgressEvent } from "@/lib/task-stream"
+import { useProject } from "@/lib/project"
 
 
 interface Task {
@@ -228,9 +229,13 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     // 实时流收到的阶段(终态后丢弃,改用数据库里带真实耗时的 stages)
     const [liveStages, setLiveStages] = useState<Record<number, StageEntry[]>>({})
 
+    const { currentProjectId } = useProject()
+
     async function load() {
       try {
-        const data = await api<Task[]>("/api/tasks")
+        // 带 project_id:项目级 ACL 下,普通成员不带项目上下文的业务请求会被 403 拒绝
+        const qs = currentProjectId ? `?project_id=${currentProjectId}` : ""
+        const data = await api<Task[]>(`/api/tasks${qs}`)
         setTasks(data)
         setHasBusy(data.some((t) => BUSY_STATUSES.includes(t.status)))
         setError(null)
@@ -274,7 +279,9 @@ function summaryOf(obj: Record<string, unknown> | null): string {
 
     useEffect(() => {
       load()
-    }, [])
+      // 切换项目要重新拉取(请求带 project_id)
+      // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [currentProjectId])
 
     useEffect(() => {
       if (!hasBusy) return

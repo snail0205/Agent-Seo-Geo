@@ -8,16 +8,19 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
 var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
+var ProjectScopeGuard_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ProjectScopeGuard = void 0;
 const common_1 = require("@nestjs/common");
 const core_1 = require("@nestjs/core");
 const auth_decorators_1 = require("../../common/auth.decorators");
 const project_access_service_1 = require("./project-access.service");
-let ProjectScopeGuard = class ProjectScopeGuard {
-    constructor(reflector, access) {
+const resource_scope_service_1 = require("./resource-scope.service");
+let ProjectScopeGuard = ProjectScopeGuard_1 = class ProjectScopeGuard {
+    constructor(reflector, access, resources) {
         this.reflector = reflector;
         this.access = access;
+        this.resources = resources;
     }
     async canActivate(context) {
         const target = [context.getHandler(), context.getClass()];
@@ -27,9 +30,13 @@ let ProjectScopeGuard = class ProjectScopeGuard {
         const user = req.user;
         if (!user || user.role === 'admin')
             return true;
-        const projectId = this.extractProjectId(req);
-        if (projectId == null)
+        const path = this.normalizePath(req);
+        if (ProjectScopeGuard_1.PROJECT_FREE_PREFIXES.some((p) => path === p || path.startsWith(`${p}/`)))
             return true;
+        const projectId = await this.resolveProjectId(req, path);
+        if (projectId == null) {
+            throw new common_1.ForbiddenException(`该请求缺少项目上下文,无法判定权限(普通成员请指定 project_id;路径 ${path})`);
+        }
         const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(req.method.toUpperCase());
         if (isWrite)
             await this.access.assertWrite(user, projectId);
@@ -37,20 +44,35 @@ let ProjectScopeGuard = class ProjectScopeGuard {
             await this.access.assertRead(user, projectId);
         return true;
     }
-    extractProjectId(req) {
+    normalizePath(req) {
+        const raw = req.originalUrl || req.url || req.path || '/';
+        const path = raw.split('?')[0].replace(/\/+$/, '');
+        return path === '' ? '/' : path;
+    }
+    async resolveProjectId(req, path) {
         const body = req.body;
         const query = req.query;
-        const raw = body?.project_id ?? query?.project_id ?? query?.projectId ?? null;
-        if (raw == null || raw === '')
+        const direct = body?.project_id ?? query?.project_id ?? query?.projectId ?? null;
+        if (direct != null && direct !== '') {
+            const n = Number(direct);
+            if (Number.isFinite(n))
+                return n;
+        }
+        const m = /^\/api\/([a-z-]+)\/(\d+)(?:\/|$)/.exec(path);
+        if (!m)
             return null;
-        const n = Number(raw);
-        return Number.isFinite(n) ? n : null;
+        const [, resource, idRaw] = m;
+        if (!resource_scope_service_1.ResourceScopeService.supports(resource))
+            return null;
+        return this.resources.projectIdOf(resource, Number(idRaw));
     }
 };
 exports.ProjectScopeGuard = ProjectScopeGuard;
-exports.ProjectScopeGuard = ProjectScopeGuard = __decorate([
+ProjectScopeGuard.PROJECT_FREE_PREFIXES = ['/api/auth', '/api/projects'];
+exports.ProjectScopeGuard = ProjectScopeGuard = ProjectScopeGuard_1 = __decorate([
     (0, common_1.Injectable)(),
     __metadata("design:paramtypes", [core_1.Reflector,
-        project_access_service_1.ProjectAccessService])
+        project_access_service_1.ProjectAccessService,
+        resource_scope_service_1.ResourceScopeService])
 ], ProjectScopeGuard);
 //# sourceMappingURL=project-scope.guard.js.map

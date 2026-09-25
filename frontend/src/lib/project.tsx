@@ -62,6 +62,17 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useState, t
       }
     }, [projects, loading, currentProjectId])
 
+    /**
+     * 没选项目时自动选中第一个可见项目。
+     * 项目级 ACL 生效后,不带 project_id 的业务请求会被后端拒绝 —— 首次登录或换了浏览器
+     * (localStorage 为空)就会看到满屏 403。自动选中能让新用户一进来就是可用状态。
+     */
+    useEffect(() => {
+      if (loading || currentProjectId != null || projects.length === 0) return
+      setCurrentProjectIdState(projects[0].id)
+      localStorage.setItem(STORAGE_KEY, String(projects[0].id))
+    }, [loading, currentProjectId, projects])
+
     const setCurrentProjectId = useCallback((id: number | null) => {
       setCurrentProjectIdState(id)
       if (id == null) localStorage.removeItem(STORAGE_KEY)

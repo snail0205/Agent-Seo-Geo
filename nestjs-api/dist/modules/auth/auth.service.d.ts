@@ -64,6 +64,7 @@ export declare class AuthService implements OnModuleInit {
         displayName?: string;
     }): Promise<PublicUser>;
     listUsers(): Promise<PublicUser[]>;
+    findByAccount(account: string): Promise<PublicUser | null>;
     updateUser(id: number, patch: {
         role?: string;
         isActive?: boolean;

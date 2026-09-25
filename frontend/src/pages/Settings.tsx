@@ -5,6 +5,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
 import { isAdmin, useAuth } from "@/lib/auth"
+import { useProject } from "@/lib/project"
 import { cn } from "@/lib/utils"
 
 interface ManagedUser {
@@ -26,6 +27,17 @@ interface SessionRow {
   userAgent: string | null
 }
 
+/** 项目成员(项目级 ACL) */
+interface MemberRow {
+  userId: number
+  account: string
+  displayName: string | null
+  role: string
+  source: string
+}
+
+const MEMBER_ROLE_LABEL: Record<string, string> = { owner: "归属人", editor: "可读写", viewer: "只读" }
+
 const ROLE_LABEL: Record<string, string> = { admin: "管理员", member: "成员" }
 
 function fmtTime(iso: string | null): string {
@@ -43,9 +55,11 @@ function fmtTime(iso: string | null): string {
 export default function Settings() {
   const { user, logout } = useAuth()
   const admin = isAdmin(user)
+  const { currentProject, currentProjectId } = useProject()
 
   const [users, setUsers] = useState<ManagedUser[]>([])
   const [sessions, setSessions] = useState<SessionRow[]>([])
+  const [members, setMembers] = useState<MemberRow[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -56,6 +70,11 @@ export default function Settings() {
   const [newPassword, setNewPassword] = useState("")
   const [newRole, setNewRole] = useState("member")
   const [creating, setCreating] = useState(false)
+
+  // 项目成员:归属人(或全局 admin)才能改,普通人只读
+  const [memberAccount, setMemberAccount] = useState("")
+  const [memberRole, setMemberRole] = useState("editor")
+  const [memberBusy, setMemberBusy] = useState(false)
 
   const load = useCallback(async () => {
     setLoading(true)
@@ -78,6 +97,83 @@ export default function Settings() {
   useEffect(() => {
     void load()
   }, [load])
+
+  // 项目成员随「当前项目」变化重新加载
+  const loadMembers = useCallback(async () => {
+    if (!currentProjectId) {
+      setMembers([])
+      return
+    }
+    try {
+      setMembers(await api<MemberRow[]>(`/api/projects/${currentProjectId}/members`))
+    } catch (e) {
+      // 无读权限时静默:成员列表为空比整页报错更合适(页面其它部分仍可用)
+      console.warn("加载项目成员失败", e)
+      setMembers([])
+    }
+  }, [currentProjectId])
+
+  useEffect(() => {
+    void loadMembers()
+  }, [loadMembers])
+
+  const amOwner = members.some((m) => m.userId === user?.id && m.role === "owner")
+  const canManageMembers = admin || amOwner
+
+  async function addMember() {
+    if (!currentProjectId || memberBusy) return
+    const account = memberAccount.trim()
+    if (!account) return
+    setMemberBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await api(`/api/projects/${currentProjectId}/members`, {
+        method: "POST",
+        body: JSON.stringify({ account, role: memberRole }),
+      })
+      setNotice(`已把 ${account} 加为${MEMBER_ROLE_LABEL[memberRole] ?? memberRole}`)
+      setMemberAccount("")
+      await loadMembers()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMemberBusy(false)
+    }
+  }
+
+  async function setMemberRoleOf(userId: number, role: string) {
+    if (!currentProjectId) return
+    setMemberBusy(true)
+    setError(null)
+    try {
+      await api(`/api/projects/${currentProjectId}/members/${userId}`, {
+        method: "PATCH",
+        body: JSON.stringify({ role }),
+      })
+      await loadMembers()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMemberBusy(false)
+    }
+  }
+
+  async function removeMember(userId: number, account: string) {
+    if (!currentProjectId) return
+    if (!window.confirm(`把 ${account} 移出项目?`)) return
+    setMemberBusy(true)
+    setError(null)
+    try {
+      await api(`/api/projects/${currentProjectId}/members/${userId}`, { method: "DELETE" })
+      setNotice(`已移除 ${account}`)
+      await loadMembers()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMemberBusy(false)
+    }
+  }
 
   async function createUser() {
     if (creating) return
@@ -202,6 +298,85 @@ export default function Settings() {
                 </span>
               </div>
             ))
+          )}
+        </CardContent>
+      </Card>
+
+      <Card className="ring-slate-900/5">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle>项目成员</CardTitle>
+          <span className="text-[12px] text-slate-400">
+            {currentProject ? currentProject.name : "未选择项目"}
+            {!canManageMembers && " · 仅归属人或管理员可修改"}
+          </span>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {!currentProjectId ? (
+            <p className="text-[13px] text-slate-400">请先在左上角选择一个项目。</p>
+          ) : members.length === 0 ? (
+            <p className="text-[13px] text-slate-400">该项目暂无成员记录。</p>
+          ) : (
+            <div className="space-y-1.5">
+              {members.map((m) => (
+                <div
+                  key={m.userId}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-100 px-3 py-2 text-[13px]"
+                >
+                  <span className="min-w-0">
+                    <span className="font-medium text-slate-800">{m.displayName || m.account}</span>
+                    <span className="ml-2 text-slate-400">{m.account}</span>
+                    {m.userId === user?.id && (
+                      <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[10px] text-slate-500">你</span>
+                    )}
+                  </span>
+                  <span className="flex items-center gap-2">
+                    {m.role === "owner" || !canManageMembers ? (
+                      <span className="rounded-md bg-[#7E67F6]/10 px-2 py-0.5 text-[11px] font-medium text-[#7E67F6]">
+                        {MEMBER_ROLE_LABEL[m.role] ?? m.role}
+                      </span>
+                    ) : (
+                      <>
+                        <select
+                          value={m.role}
+                          disabled={memberBusy}
+                          onChange={(e) => void setMemberRoleOf(m.userId, e.target.value)}
+                          className="h-7 rounded-md border border-slate-200 bg-white px-1.5 text-[12px]"
+                        >
+                          <option value="editor">可读写</option>
+                          <option value="viewer">只读</option>
+                        </select>
+                        <Button variant="outline" size="sm" disabled={memberBusy} onClick={() => void removeMember(m.userId, m.account)}>
+                          移出
+                        </Button>
+                      </>
+                    )}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {canManageMembers && currentProjectId && (
+            <div className="flex flex-wrap gap-2">
+              <Input
+                placeholder="按账号添加成员(邮箱或用户名)"
+                value={memberAccount}
+                onChange={(e) => setMemberAccount(e.target.value)}
+                className="max-w-[280px]"
+              />
+              <select
+                value={memberRole}
+                onChange={(e) => setMemberRole(e.target.value)}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700"
+              >
+                <option value="editor">可读写</option>
+                <option value="viewer">只读</option>
+              </select>
+              <Button onClick={() => void addMember()} disabled={memberBusy || !memberAccount.trim()}>
+                {memberBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <UserPlus className="mr-1 size-3.5" />}
+                添加成员
+              </Button>
+            </div>
           )}
         </CardContent>
       </Card>

@@ -321,6 +321,17 @@ export class AuthService implements OnModuleInit {
     return rows.map((u) => this.toPublic(u))
   }
 
+  /**
+   * 按账号(邮箱或用户名)精确查一个用户,供「把某人加进项目」这类操作使用。
+   * 项目归属人不一定是全局管理员,不该为了加成员就拿到全站用户列表。
+   */
+  async findByAccount(account: string): Promise<PublicUser | null> {
+    const key = (account || '').trim().toLowerCase()
+    if (!key) return null
+    const user = await this.users.findOne({ where: { email: key } })
+    return user ? this.toPublic(user) : null
+  }
+
   async updateUser(
     id: number,
     patch: { role?: string; isActive?: boolean; displayName?: string; password?: string },

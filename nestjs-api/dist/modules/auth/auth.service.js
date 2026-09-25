@@ -244,6 +244,13 @@ let AuthService = AuthService_1 = class AuthService {
         const rows = await this.users.find({ order: { id: 'ASC' } });
         return rows.map((u) => this.toPublic(u));
     }
+    async findByAccount(account) {
+        const key = (account || '').trim().toLowerCase();
+        if (!key)
+            return null;
+        const user = await this.users.findOne({ where: { email: key } });
+        return user ? this.toPublic(user) : null;
+    }
     async updateUser(id, patch, actor) {
         const user = await this.users.findOne({ where: { id } });
         if (!user)
