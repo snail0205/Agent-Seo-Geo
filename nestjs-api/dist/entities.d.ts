@@ -168,3 +168,28 @@ export declare class Session {
     userAgent: string | null;
     createdAt: Date;
 }
+export declare class CmsSite {
+    id: number;
+    projectId: number;
+    name: string;
+    kind: string;
+    baseUrl: string | null;
+    username: string | null;
+    secretCipher: string | null;
+    defaultStatus: string;
+    isActive: boolean;
+    createdAt: Date;
+}
+export declare class CmsPublishRecord {
+    id: number;
+    projectId: number;
+    articleId: number;
+    siteId: number | null;
+    siteKind: string;
+    remoteId: string | null;
+    remoteUrl: string | null;
+    status: string;
+    errorMessage: string | null;
+    durationMs: number | null;
+    createdAt: Date;
+}

@@ -66,6 +66,29 @@ import { useCallback, useEffect, useState } from "react"
     }
   }
 
+  /** CMS 站点(来自 /api/cms/sites;凭证只回传 hasSecret,不回传密钥) */
+  interface CmsSiteRow {
+    id: number
+    name: string
+    kind: string
+    baseUrl: string | null
+    hasSecret: boolean
+    defaultStatus: string
+    isActive: boolean
+  }
+
+  interface PublishRecordRow {
+    id: number
+    siteId: number | null
+    siteKind: string
+    remoteId: string | null
+    remoteUrl: string | null
+    status: string
+    errorMessage: string | null
+    durationMs: number | null
+    createdAt: string
+  }
+
   export default function ArticleLibrary() {
     const [articles, setArticles] = useState<ArticleRow[]>([])
     const [loading, setLoading] = useState(true)
@@ -81,6 +104,11 @@ import { useCallback, useEffect, useState } from "react"
     const [editing, setEditing] = useState(false)
     const [editTitle, setEditTitle] = useState("")
     const [editHtml, setEditHtml] = useState("")
+    // CMS 发布:选择站点(留空=站内发布) + 推送状态 + 该文章的发布历史
+    const [cmsSites, setCmsSites] = useState<CmsSiteRow[]>([])
+    const [cmsSiteId, setCmsSiteId] = useState("")
+    const [cmsStatus, setCmsStatus] = useState<"draft" | "publish">("publish")
+    const [publishRecords, setPublishRecords] = useState<PublishRecordRow[]>([])
 
     const { currentProjectId } = useProject()
 
@@ -100,6 +128,34 @@ import { useCallback, useEffect, useState } from "react"
     useEffect(() => {
       load()
     }, [load])
+
+    // CMS 站点列表(随当前项目变化;无权限时静默为空)
+    useEffect(() => {
+      if (!currentProjectId) {
+        setCmsSites([])
+        return
+      }
+      api<CmsSiteRow[]>(`/api/cms/sites?project_id=${currentProjectId}`)
+        .then((rows) => setCmsSites(rows.filter((s) => s.isActive)))
+        .catch(() => setCmsSites([]))
+    }, [currentProjectId])
+
+    // 当前文章的发布历史(每次发布后重新拉取)
+    const loadRecords = useCallback(async () => {
+      if (!selected || !currentProjectId) {
+        setPublishRecords([])
+        return
+      }
+      try {
+        setPublishRecords(await api<PublishRecordRow[]>(`/api/cms/records/article/${selected.id}?project_id=${currentProjectId}`))
+      } catch {
+        setPublishRecords([])
+      }
+    }, [selected, currentProjectId])
+
+    useEffect(() => {
+      void loadRecords()
+    }, [loadRecords])
 
     const openDetail = (a: ArticleRow) => {
       setSelected(a)
@@ -149,13 +205,34 @@ import { useCallback, useEffect, useState } from "react"
         }),
       )
     }
-    const doPublish = () =>
-      runAction(() =>
-        api(`/api/articles/${selected!.id}/publish`, {
-          method: "POST",
-          body: JSON.stringify({ url: publishUrl.trim() || undefined }),
-        }),
-      )
+    const doPublish = async () => {
+      if (!selected || !currentProjectId) return
+      setActionError(null)
+      try {
+        if (cmsSiteId) {
+          // 发布到外部 CMS:状态由站点默认值/用户选择决定,草稿不会改本站状态
+          await api("/api/cms/publish", {
+            method: "POST",
+            body: JSON.stringify({
+              project_id: currentProjectId,
+              article_id: selected.id,
+              site_id: Number(cmsSiteId),
+              status: cmsStatus,
+            }),
+          })
+        } else {
+          await api(`/api/articles/${selected.id}/publish`, {
+            method: "POST",
+            body: JSON.stringify({ url: publishUrl.trim() || undefined }),
+          })
+        }
+        await load()
+        await loadRecords()
+        setConfirming(null)
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e))
+      }
+    }
     const doDelete = () => {
       if (!window.confirm("确认删除该文章？此操作不可恢复。")) return
       runAction(() => api(`/api/articles/${selected!.id}`, { method: "DELETE" }))
@@ -475,14 +552,53 @@ import { useCallback, useEffect, useState } from "react"
                 {confirming === "publish" && (
                   <div className="space-y-2 rounded-lg border border-blue-100 bg-blue-50/50 p-3">
                     <label className="block text-sm">
-                      <span className="text-xs text-slate-500">发布链接（可选，如站点 URL 或 CMS 文章地址）</span>
-                      <Input
-                        className="mt-1 bg-white"
-                        value={publishUrl}
-                        onChange={(e) => setPublishUrl(e.target.value)}
-                        placeholder="https://example.com/blog/my-post"
-                      />
+                      <span className="text-xs text-slate-500">发布目标</span>
+                      <select
+                        className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"
+                        value={cmsSiteId}
+                        onChange={(e) => setCmsSiteId(e.target.value)}
+                      >
+                        <option value="">站内发布（/blog/文章ID）</option>
+                        {cmsSites.map((s) => (
+                          <option key={s.id} value={String(s.id)}>
+                            {s.name}（{s.kind}）
+                          </option>
+                        ))}
+                      </select>
                     </label>
+
+                    {cmsSiteId ? (
+                      <label className="block text-sm">
+                        <span className="text-xs text-slate-500">
+                          推送状态：草稿不会改变本站文章状态，发布才会标记为已发布
+                        </span>
+                        <select
+                          className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"
+                          value={cmsStatus}
+                          onChange={(e) => setCmsStatus(e.target.value === "draft" ? "draft" : "publish")}
+                        >
+                          <option value="publish">直接发布（publish）</option>
+                          <option value="draft">推为草稿（draft）</option>
+                        </select>
+                      </label>
+                    ) : (
+                      <label className="block text-sm">
+                        <span className="text-xs text-slate-500">发布链接（可选，如站点 URL 或 CMS 文章地址）</span>
+                        <Input
+                          className="mt-1 bg-white"
+                          value={publishUrl}
+                          onChange={(e) => setPublishUrl(e.target.value)}
+                          placeholder="https://example.com/blog/my-post"
+                        />
+                      </label>
+                    )}
+
+                    {cmsSites.length === 0 && (
+                      <p className="text-[11px] text-slate-500">
+                        还没有配置外部站点。可在「设置 → CMS 发布目标」里添加 WordPress 或 webhook 站点。
+                      </p>
+                    )}
+
                     <div className="flex justify-end gap-2">
                       <Button size="sm" variant="outline" onClick={() => setConfirming(null)} disabled={busy}>
                         取消
@@ -491,6 +607,37 @@ import { useCallback, useEffect, useState } from "react"
                         {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Rocket className="mr-1 size-3.5" />}
                         确认发布
                       </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 发布历史(CMS 发布审计) */}
+                {publishRecords.length > 0 && (
+                  <div className="rounded-lg border border-slate-100 p-3">
+                    <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">发布记录</p>
+                    <div className="space-y-1.5">
+                      {publishRecords.slice(0, 5).map((r) => (
+                        <div key={r.id} className="flex flex-wrap items-center gap-2 text-[12px]">
+                          <span
+                            className={
+                              r.status === "success"
+                                ? "rounded bg-emerald-50 px-1.5 py-0.5 font-medium text-emerald-700"
+                                : "rounded bg-red-50 px-1.5 py-0.5 font-medium text-red-700"
+                            }
+                          >
+                            {r.status === "success" ? "成功" : "失败"}
+                          </span>
+                          <span className="text-slate-500">{r.siteKind}</span>
+                          {r.remoteUrl ? (
+                            <a href={r.remoteUrl} target="_blank" rel="noreferrer" className="max-w-[240px] truncate text-[#7E67F6] hover:underline">
+                              {r.remoteUrl}
+                            </a>
+                          ) : (
+                            <span className="max-w-[240px] truncate text-slate-400">{r.errorMessage ?? "—"}</span>
+                          )}
+                          <span className="text-slate-400">{fmtDate(r.createdAt)}</span>
+                        </div>
+                      ))}
                     </div>
                   </div>
                 )}

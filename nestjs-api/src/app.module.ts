@@ -8,6 +8,7 @@ import { QueueModule } from './common/queue.module'
 import { AuthModule } from './modules/auth/auth.module'
 import { AuthGuard } from './modules/auth/auth.guard'
 import { ProjectScopeGuard } from './modules/projects/project-scope.guard'
+import { CmsModule } from './modules/cms/cms.module'
 import { ArticlesModule } from './modules/articles/articles.module'
 import { KeywordsModule } from './modules/keywords/keywords.module'
 import { ProjectsModule } from './modules/projects/projects.module'
@@ -47,6 +48,8 @@ import { SerpModule } from './modules/serp/serp.module'
         QueueModule,
         // 用户与权限(PRD 5.1):提供全局 AuthGuard 与 /api/auth/*
         AuthModule,
+        // CMS 发布(PRD v2.0):站点配置、发布器与发布审计
+        CmsModule,
       ],
       providers: [
         // 全局鉴权:Cookie / Bearer 会话,取代原先的共享静态令牌

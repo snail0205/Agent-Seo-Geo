@@ -17,6 +17,7 @@ const queue_module_1 = require("./common/queue.module");
 const auth_module_1 = require("./modules/auth/auth.module");
 const auth_guard_1 = require("./modules/auth/auth.guard");
 const project_scope_guard_1 = require("./modules/projects/project-scope.guard");
+const cms_module_1 = require("./modules/cms/cms.module");
 const articles_module_1 = require("./modules/articles/articles.module");
 const keywords_module_1 = require("./modules/keywords/keywords.module");
 const projects_module_1 = require("./modules/projects/projects.module");
@@ -57,6 +58,7 @@ exports.AppModule = AppModule = __decorate([
             serp_module_1.SerpModule,
             queue_module_1.QueueModule,
             auth_module_1.AuthModule,
+            cms_module_1.CmsModule,
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: auth_guard_1.AuthGuard },

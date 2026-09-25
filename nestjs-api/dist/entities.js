@@ -9,7 +9,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
     if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
 };
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.Session = exports.User = exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.ProjectMember = exports.Project = void 0;
+exports.CmsPublishRecord = exports.CmsSite = exports.Session = exports.User = exports.Citation = exports.Competitor = exports.Backlink = exports.ModelConfig = exports.AuditReport = exports.ArticleRevision = exports.AiTask = exports.Article = exports.Keyword = exports.ProjectMember = exports.Project = void 0;
 const typeorm_1 = require("typeorm");
 let Project = class Project {
 };
@@ -708,4 +708,120 @@ __decorate([
 exports.Session = Session = __decorate([
     (0, typeorm_1.Entity)('sessions')
 ], Session);
+let CmsSite = class CmsSite {
+};
+exports.CmsSite = CmsSite;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], CmsSite.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], CmsSite.prototype, "projectId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 128 }),
+    __metadata("design:type", String)
+], CmsSite.prototype, "name", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32 }),
+    __metadata("design:type", String)
+], CmsSite.prototype, "kind", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'base_url', type: 'varchar', length: 512, nullable: true }),
+    __metadata("design:type", Object)
+], CmsSite.prototype, "baseUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], CmsSite.prototype, "username", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'secret_cipher', type: 'varchar', length: 2048, nullable: true }),
+    __metadata("design:type", Object)
+], CmsSite.prototype, "secretCipher", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'default_status', length: 16, default: 'draft' }),
+    __metadata("design:type", String)
+], CmsSite.prototype, "defaultStatus", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'is_active', type: 'boolean', default: true }),
+    __metadata("design:type", Boolean)
+], CmsSite.prototype, "isActive", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], CmsSite.prototype, "createdAt", void 0);
+exports.CmsSite = CmsSite = __decorate([
+    (0, typeorm_1.Entity)('cms_sites')
+], CmsSite);
+let CmsPublishRecord = class CmsPublishRecord {
+};
+exports.CmsPublishRecord = CmsPublishRecord;
+__decorate([
+    (0, typeorm_1.PrimaryGeneratedColumn)(),
+    __metadata("design:type", Number)
+], CmsPublishRecord.prototype, "id", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], CmsPublishRecord.prototype, "projectId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'article_id',
+        type: 'bigint',
+        transformer: { to: (v) => v, from: (v) => Number(v) },
+    }),
+    __metadata("design:type", Number)
+], CmsPublishRecord.prototype, "articleId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({
+        name: 'site_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+            to: (v) => v,
+            from: (v) => (v == null ? null : Number(v)),
+        },
+    }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "siteId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'site_kind', length: 32 }),
+    __metadata("design:type", String)
+], CmsPublishRecord.prototype, "siteKind", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'remote_id', type: 'varchar', length: 128, nullable: true }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "remoteId", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'remote_url', type: 'varchar', length: 2048, nullable: true }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "remoteUrl", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ length: 32 }),
+    __metadata("design:type", String)
+], CmsPublishRecord.prototype, "status", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'error_message', type: 'text', nullable: true }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "errorMessage", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'duration_ms', type: 'int', nullable: true }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "durationMs", void 0);
+__decorate([
+    (0, typeorm_1.CreateDateColumn)({ name: 'created_at', type: 'timestamptz' }),
+    __metadata("design:type", Date)
+], CmsPublishRecord.prototype, "createdAt", void 0);
+exports.CmsPublishRecord = CmsPublishRecord = __decorate([
+    (0, typeorm_1.Entity)('cms_publish_records')
+], CmsPublishRecord);
 //# sourceMappingURL=entities.js.map

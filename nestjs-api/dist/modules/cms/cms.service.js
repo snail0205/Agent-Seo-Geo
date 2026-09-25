@@ -1,0 +1,238 @@
+"use strict";
+var __decorate = (this && this.__decorate) || function (decorators, target, key, desc) {
+    var c = arguments.length, r = c < 3 ? target : desc === null ? desc = Object.getOwnPropertyDescriptor(target, key) : desc, d;
+    if (typeof Reflect === "object" && typeof Reflect.decorate === "function") r = Reflect.decorate(decorators, target, key, desc);
+    else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
+    return c > 3 && r && Object.defineProperty(target, key, r), r;
+};
+var __metadata = (this && this.__metadata) || function (k, v) {
+    if (typeof Reflect === "object" && typeof Reflect.metadata === "function") return Reflect.metadata(k, v);
+};
+var __param = (this && this.__param) || function (paramIndex, decorator) {
+    return function (target, key) { decorator(target, key, paramIndex); }
+};
+var CmsService_1;
+Object.defineProperty(exports, "__esModule", { value: true });
+exports.CmsService = void 0;
+const common_1 = require("@nestjs/common");
+const typeorm_1 = require("@nestjs/typeorm");
+const typeorm_2 = require("typeorm");
+const entities_1 = require("../../entities");
+const secret_box_1 = require("../../common/secret-box");
+const cms_publishers_1 = require("./cms-publishers");
+let CmsService = CmsService_1 = class CmsService {
+    constructor(sites, records, articles) {
+        this.sites = sites;
+        this.records = records;
+        this.articles = articles;
+        this.logger = new common_1.Logger(CmsService_1.name);
+    }
+    onModuleInit() {
+        if ((0, secret_box_1.secretStorageMode)() === 'plaintext') {
+            this.logger.warn('未配置 CMS_SECRET_KEY:CMS 站点凭证将以明文存储(带 plain: 前缀)。' +
+                '建议设置该环境变量以启用 AES-256-GCM 加密。');
+        }
+    }
+    async listSites(projectId) {
+        const rows = await this.sites.find({ where: { projectId }, order: { id: 'ASC' } });
+        return rows.map((r) => this.toView(r));
+    }
+    async createSite(projectId, dto) {
+        this.assertKind(dto.kind);
+        const name = (dto.name || '').trim();
+        if (!name)
+            throw new common_1.BadRequestException('站点名称不能为空');
+        if (await this.sites.findOne({ where: { projectId, name } })) {
+            throw new common_1.ConflictException('同名站点已存在');
+        }
+        const saved = await this.sites.save(this.sites.create({
+            projectId,
+            name,
+            kind: dto.kind,
+            baseUrl: dto.base_url?.trim() || null,
+            username: dto.username?.trim() || null,
+            secretCipher: (0, secret_box_1.encryptSecret)(dto.secret),
+            defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
+            isActive: true,
+        }));
+        return this.toView(saved);
+    }
+    async updateSite(id, dto) {
+        const site = await this.sites.findOne({ where: { id } });
+        if (!site)
+            throw new common_1.NotFoundException('站点不存在');
+        if (dto.name !== undefined)
+            site.name = dto.name.trim();
+        if (dto.base_url !== undefined)
+            site.baseUrl = dto.base_url.trim() || null;
+        if (dto.username !== undefined)
+            site.username = dto.username.trim() || null;
+        if (dto.secret !== undefined)
+            site.secretCipher = dto.secret ? (0, secret_box_1.encryptSecret)(dto.secret) : null;
+        if (dto.default_status !== undefined)
+            site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft';
+        if (dto.is_active !== undefined)
+            site.isActive = dto.is_active;
+        return this.toView(await this.sites.save(site));
+    }
+    async removeSite(id) {
+        const site = await this.sites.findOne({ where: { id } });
+        if (!site)
+            throw new common_1.NotFoundException('站点不存在');
+        await this.sites.remove(site);
+        return { id };
+    }
+    async testSite(id) {
+        const site = await this.loadConfig(id);
+        const outcome = await (0, cms_publishers_1.publisherFor)(site.kind).test(site);
+        this.logger.log(`站点连接测试 #${id}(${site.kind}):${outcome.ok ? '通过' : '失败'} - ${outcome.message}`);
+        return { siteId: id, kind: site.kind, ...outcome };
+    }
+    async publishArticle(input) {
+        const article = await this.articles.findOne({
+            where: { id: input.articleId },
+            relations: { project: true, keyword: true },
+        });
+        if (!article)
+            throw new common_1.NotFoundException('文章不存在');
+        if (!article.contentHtml?.trim())
+            throw new common_1.BadRequestException('文章正文为空,不能发布');
+        if (!['approved', 'published'].includes(article.status)) {
+            throw new common_1.BadRequestException(`当前状态「${article.status}」不允许发布(需先审核通过)`);
+        }
+        const site = await this.loadConfig(input.siteId);
+        const projectId = article.project?.id ?? null;
+        if (projectId == null)
+            throw new common_1.BadRequestException('文章缺少项目归属,无法发布');
+        const outline = (article.outlineJson ?? {});
+        const payload = {
+            articleId: article.id,
+            title: article.title?.trim() || (article.keyword?.keyword ?? `Article ${article.id}`),
+            html: article.contentHtml,
+            slug: input.slug?.trim() || this.slugify(article.title, article.keyword?.keyword, article.id),
+            status: input.status ?? (site.defaultStatus === 'publish' ? 'publish' : 'draft'),
+            excerpt: outline.meta_description ?? null,
+        };
+        const started = Date.now();
+        try {
+            const outcome = await (0, cms_publishers_1.publisherFor)(site.kind).publish(site, payload);
+            const durationMs = Date.now() - started;
+            if (payload.status === 'publish') {
+                await this.articles.update(article.id, {
+                    status: 'published',
+                    publishedUrl: outcome.remoteUrl ?? null,
+                    publishedAt: new Date(),
+                });
+            }
+            else if (outcome.remoteUrl) {
+                await this.articles.update(article.id, { publishedUrl: outcome.remoteUrl });
+            }
+            const record = await this.records.save(this.records.create({
+                projectId,
+                articleId: article.id,
+                siteId: site.id,
+                siteKind: site.kind,
+                remoteId: outcome.remoteId,
+                remoteUrl: outcome.remoteUrl,
+                status: 'success',
+                durationMs,
+            }));
+            this.logger.log(`发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})`);
+            return {
+                recordId: record.id,
+                status: 'success',
+                site: { id: site.id, name: site.name, kind: site.kind },
+                remoteId: outcome.remoteId,
+                remoteUrl: outcome.remoteUrl,
+                articleStatus: payload.status === 'publish' ? 'published' : article.status,
+                durationMs,
+            };
+        }
+        catch (e) {
+            const message = e instanceof Error ? e.message : String(e);
+            const durationMs = Date.now() - started;
+            await this.records.save(this.records.create({
+                projectId,
+                articleId: article.id,
+                siteId: site.id,
+                siteKind: site.kind,
+                status: 'failed',
+                errorMessage: message,
+                durationMs,
+            }));
+            this.logger.warn(`发布失败:文章 #${article.id} → ${site.kind}#${site.id}:${message}`);
+            throw new common_1.BadGatewayException(`发布失败(${site.kind}):${message}`);
+        }
+    }
+    async articleRecords(articleId) {
+        return this.records.find({ where: { articleId }, order: { id: 'DESC' }, take: 50 });
+    }
+    async projectRecords(projectId, limit = 50) {
+        return this.records.find({ where: { projectId }, order: { id: 'DESC' }, take: Math.min(limit, 200) });
+    }
+    assertKind(kind) {
+        if (!cms_publishers_1.PUBLISHER_KINDS.includes(kind)) {
+            throw new common_1.BadRequestException(`不支持的站点类型:${kind}(可选 ${cms_publishers_1.PUBLISHER_KINDS.join(' / ')})`);
+        }
+    }
+    async loadConfig(id) {
+        const site = await this.sites.findOne({ where: { id } });
+        if (!site)
+            throw new common_1.NotFoundException('站点不存在');
+        if (!site.isActive)
+            throw new common_1.BadRequestException(`站点「${site.name}」已停用`);
+        let secret = null;
+        try {
+            secret = (0, secret_box_1.decryptSecret)(site.secretCipher);
+        }
+        catch (e) {
+            throw new common_1.BadRequestException(`站点「${site.name}」凭证无法解密(${e instanceof Error ? e.message : e})。` +
+                '请确认 CMS_SECRET_KEY 未变更,或重新填写密钥。');
+        }
+        return {
+            id: site.id,
+            name: site.name,
+            kind: site.kind,
+            baseUrl: site.baseUrl,
+            username: site.username,
+            secret,
+            defaultStatus: site.defaultStatus,
+        };
+    }
+    slugify(title, keyword, id) {
+        const source = (title || keyword || '').toLowerCase();
+        const slug = source
+            .replace(/[^a-z0-9\s-]/g, ' ')
+            .trim()
+            .replace(/\s+/g, '-')
+            .replace(/-+/g, '-')
+            .slice(0, 80)
+            .replace(/^-|-$/g, '');
+        return slug || `article-${id}`;
+    }
+    toView(row) {
+        return {
+            id: row.id,
+            projectId: row.projectId,
+            name: row.name,
+            kind: row.kind,
+            baseUrl: row.baseUrl,
+            username: row.username,
+            hasSecret: !!row.secretCipher,
+            defaultStatus: row.defaultStatus,
+            isActive: row.isActive,
+            createdAt: row.createdAt,
+        };
+    }
+};
+exports.CmsService = CmsService;
+exports.CmsService = CmsService = CmsService_1 = __decorate([
+    (0, common_1.Injectable)(),
+    __param(0, (0, typeorm_1.InjectRepository)(entities_1.CmsSite)),
+    __param(1, (0, typeorm_1.InjectRepository)(entities_1.CmsPublishRecord)),
+    __param(2, (0, typeorm_1.InjectRepository)(entities_1.Article)),
+    __metadata("design:paramtypes", [typeorm_2.Repository,
+        typeorm_2.Repository,
+        typeorm_2.Repository])
+], CmsService);
+//# sourceMappingURL=cms.service.js.map

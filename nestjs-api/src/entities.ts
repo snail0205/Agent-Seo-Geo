@@ -559,3 +559,105 @@
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }
+
+    /**
+     * CMS 发布目标(PRD v2.0「CMS 发布」/ 5.1「CMS 集成」)。
+     *
+     * 配置放数据库而不是硬编码,理由同 model_configs:同一套代码要能对接不同站点。
+     * secret_cipher 存加密后的应用密码/令牌(见 common/secret-box.ts),
+     * 接口永远不会把它回传给前端。
+     */
+    @Entity('cms_sites')
+    export class CmsSite {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      projectId: number
+
+      @Column({ length: 128 })
+      name: string
+
+      /** wordpress | webhook | internal */
+      @Column({ length: 32 })
+      kind: string
+
+      /** wordpress: 站点根地址;webhook: 接收地址;internal: 可空 */
+      @Column({ name: 'base_url', type: 'varchar', length: 512, nullable: true })
+      baseUrl: string | null
+
+      @Column({ type: 'varchar', length: 255, nullable: true })
+      username: string | null
+
+      /** 加密后的密钥(enc:v1:...)或标记为明文的 plain:... */
+      @Column({ name: 'secret_cipher', type: 'varchar', length: 2048, nullable: true })
+      secretCipher: string | null
+
+      /** 默认发布状态: draft | publish */
+      @Column({ name: 'default_status', length: 16, default: 'draft' })
+      defaultStatus: string
+
+      @Column({ name: 'is_active', type: 'boolean', default: true })
+      isActive: boolean
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    /** 发布审计(PRD 11 可观测性):每次发布尝试都留痕,成功失败都能追溯 */
+    @Entity('cms_publish_records')
+    export class CmsPublishRecord {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      projectId: number
+
+      @Column({
+        name: 'article_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      articleId: number
+
+      @Column({
+        name: 'site_id',
+        type: 'bigint',
+        nullable: true,
+        transformer: {
+          to: (v: number | null) => v,
+          from: (v: string | number | null) => (v == null ? null : Number(v)),
+        },
+      })
+      siteId: number | null
+
+      @Column({ name: 'site_kind', length: 32 })
+      siteKind: string
+
+      @Column({ name: 'remote_id', type: 'varchar', length: 128, nullable: true })
+      remoteId: string | null
+
+      @Column({ name: 'remote_url', type: 'varchar', length: 2048, nullable: true })
+      remoteUrl: string | null
+
+      /** success | failed */
+      @Column({ length: 32 })
+      status: string
+
+      @Column({ name: 'error_message', type: 'text', nullable: true })
+      errorMessage: string | null
+
+      @Column({ name: 'duration_ms', type: 'int', nullable: true })
+      durationMs: number | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }

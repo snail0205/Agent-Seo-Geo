@@ -281,5 +281,40 @@ UPDATE projects
  WHERE owner_id IS NULL
    AND EXISTS (SELECT 1 FROM users WHERE role = 'admin');
 
+-- CMS 发布对接(PRD v2.0):站点配置放库(理由同 model_configs,不硬编码),
+-- secret_cipher 是加密后的应用密码/令牌(见 common/secret-box.ts),接口不回传。
+CREATE TABLE IF NOT EXISTS cms_sites (
+    id             BIGSERIAL PRIMARY KEY,
+    project_id     BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    name           VARCHAR(128) NOT NULL,
+    kind           VARCHAR(32) NOT NULL,            -- wordpress | webhook | internal
+    base_url       VARCHAR(512),
+    username       VARCHAR(255),
+    secret_cipher  VARCHAR(2048),
+    default_status VARCHAR(16) NOT NULL DEFAULT 'draft',  -- draft | publish
+    is_active      BOOLEAN NOT NULL DEFAULT true,
+    created_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (project_id, name)
+);
+CREATE INDEX IF NOT EXISTS idx_cms_sites_project ON cms_sites(project_id);
+
+-- 发布审计:每次尝试都留痕(PRD 11 可观测性)
+CREATE TABLE IF NOT EXISTS cms_publish_records (
+    id            BIGSERIAL PRIMARY KEY,
+    project_id    BIGINT NOT NULL,
+    article_id    BIGINT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    site_id       BIGINT REFERENCES cms_sites(id) ON DELETE SET NULL,
+    site_kind     VARCHAR(32) NOT NULL,
+    remote_id     VARCHAR(128),
+    remote_url    VARCHAR(2048),
+    status        VARCHAR(32) NOT NULL,             -- success | failed
+    error_message TEXT,
+    duration_ms   INT,
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS idx_cms_records_article ON cms_publish_records(article_id);
+CREATE INDEX IF NOT EXISTS idx_cms_records_project ON cms_publish_records(project_id);
+
+
 
 

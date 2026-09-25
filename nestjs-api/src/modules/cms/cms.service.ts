@@ -1,0 +1,266 @@
+import {
+  BadGatewayException,
+  BadRequestException,
+  ConflictException,
+  Injectable,
+  Logger,
+  NotFoundException,
+  OnModuleInit,
+} from '@nestjs/common'
+import { InjectRepository } from '@nestjs/typeorm'
+import { Repository } from 'typeorm'
+import { Article, CmsPublishRecord, CmsSite } from '../../entities'
+import { decryptSecret, encryptSecret, secretStorageMode } from '../../common/secret-box'
+import { publisherFor, PUBLISHER_KINDS, type CmsSiteConfig, type PublishInput } from './cms-publishers'
+
+export interface SiteView {
+  id: number
+  projectId: number
+  name: string
+  kind: string
+  baseUrl: string | null
+  username: string | null
+  /** 只回传「是否已配置密钥」,绝不回传密钥本身 */
+  hasSecret: boolean
+  defaultStatus: string
+  isActive: boolean
+  createdAt: Date
+}
+
+@Injectable()
+export class CmsService implements OnModuleInit {
+  private readonly logger = new Logger(CmsService.name)
+
+  constructor(
+    @InjectRepository(CmsSite) private readonly sites: Repository<CmsSite>,
+    @InjectRepository(CmsPublishRecord) private readonly records: Repository<CmsPublishRecord>,
+    @InjectRepository(Article) private readonly articles: Repository<Article>,
+  ) {}
+
+  onModuleInit(): void {
+    if (secretStorageMode() === 'plaintext') {
+      this.logger.warn(
+        '未配置 CMS_SECRET_KEY:CMS 站点凭证将以明文存储(带 plain: 前缀)。' +
+          '建议设置该环境变量以启用 AES-256-GCM 加密。',
+      )
+    }
+  }
+
+  // ---------- 站点管理 ----------
+
+  async listSites(projectId: number): Promise<SiteView[]> {
+    const rows = await this.sites.find({ where: { projectId }, order: { id: 'ASC' } })
+    return rows.map((r) => this.toView(r))
+  }
+
+  async createSite(
+    projectId: number,
+    dto: { name: string; kind: string; base_url?: string; username?: string; secret?: string; default_status?: string },
+  ): Promise<SiteView> {
+    this.assertKind(dto.kind)
+    const name = (dto.name || '').trim()
+    if (!name) throw new BadRequestException('站点名称不能为空')
+    if (await this.sites.findOne({ where: { projectId, name } })) {
+      throw new ConflictException('同名站点已存在')
+    }
+    const saved = await this.sites.save(
+      this.sites.create({
+        projectId,
+        name,
+        kind: dto.kind,
+        baseUrl: dto.base_url?.trim() || null,
+        username: dto.username?.trim() || null,
+        secretCipher: encryptSecret(dto.secret),
+        defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
+        isActive: true,
+      }),
+    )
+    return this.toView(saved)
+  }
+
+  async updateSite(
+    id: number,
+    dto: { name?: string; base_url?: string; username?: string; secret?: string; default_status?: string; is_active?: boolean },
+  ): Promise<SiteView> {
+    const site = await this.sites.findOne({ where: { id } })
+    if (!site) throw new NotFoundException('站点不存在')
+    if (dto.name !== undefined) site.name = dto.name.trim()
+    if (dto.base_url !== undefined) site.baseUrl = dto.base_url.trim() || null
+    if (dto.username !== undefined) site.username = dto.username.trim() || null
+    // 传空字符串表示清空密钥;不传则保持原值(避免前端把掩码回写覆盖真密钥)
+    if (dto.secret !== undefined) site.secretCipher = dto.secret ? encryptSecret(dto.secret) : null
+    if (dto.default_status !== undefined) site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft'
+    if (dto.is_active !== undefined) site.isActive = dto.is_active
+    return this.toView(await this.sites.save(site))
+  }
+
+  async removeSite(id: number): Promise<{ id: number }> {
+    const site = await this.sites.findOne({ where: { id } })
+    if (!site) throw new NotFoundException('站点不存在')
+    await this.sites.remove(site)
+    return { id }
+  }
+
+  async testSite(id: number) {
+    const site = await this.loadConfig(id)
+    const outcome = await publisherFor(site.kind).test(site)
+    this.logger.log(`站点连接测试 #${id}(${site.kind}):${outcome.ok ? '通过' : '失败'} - ${outcome.message}`)
+    return { siteId: id, kind: site.kind, ...outcome }
+  }
+
+  // ---------- 发布 ----------
+
+  async publishArticle(input: { articleId: number; siteId: number; status?: 'draft' | 'publish'; slug?: string }) {
+    const article = await this.articles.findOne({
+      where: { id: input.articleId },
+      relations: { project: true, keyword: true },
+    })
+    if (!article) throw new NotFoundException('文章不存在')
+    if (!article.contentHtml?.trim()) throw new BadRequestException('文章正文为空,不能发布')
+    // 与站内发布保持同一道审核闸门:只有审核通过(或已发布)的文章才能对外发布
+    if (!['approved', 'published'].includes(article.status)) {
+      throw new BadRequestException(`当前状态「${article.status}」不允许发布(需先审核通过)`)
+    }
+
+    const site = await this.loadConfig(input.siteId)
+    const projectId = article.project?.id ?? null
+    if (projectId == null) throw new BadRequestException('文章缺少项目归属,无法发布')
+
+    const outline = (article.outlineJson ?? {}) as Record<string, unknown>
+    const payload: PublishInput = {
+      articleId: article.id,
+      title: article.title?.trim() || (article.keyword?.keyword ?? `Article ${article.id}`),
+      html: article.contentHtml,
+      slug: input.slug?.trim() || this.slugify(article.title, article.keyword?.keyword, article.id),
+      status: input.status ?? (site.defaultStatus === 'publish' ? 'publish' : 'draft'),
+      excerpt: (outline.meta_description as string) ?? null,
+    }
+
+    const started = Date.now()
+    try {
+      const outcome = await publisherFor(site.kind).publish(site, payload)
+      const durationMs = Date.now() - started
+
+      // 只有真正发布(publish)才改文章状态;推草稿到外部 CMS 时保持本站状态不变
+      if (payload.status === 'publish') {
+        await this.articles.update(article.id, {
+          status: 'published',
+          publishedUrl: outcome.remoteUrl ?? null,
+          publishedAt: new Date(),
+        })
+      } else if (outcome.remoteUrl) {
+        await this.articles.update(article.id, { publishedUrl: outcome.remoteUrl })
+      }
+
+      const record = await this.records.save(
+        this.records.create({
+          projectId,
+          articleId: article.id,
+          siteId: site.id,
+          siteKind: site.kind,
+          remoteId: outcome.remoteId,
+          remoteUrl: outcome.remoteUrl,
+          status: 'success',
+          durationMs,
+        }),
+      )
+      this.logger.log(`发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})`)
+      return {
+        recordId: record.id,
+        status: 'success',
+        site: { id: site.id, name: site.name, kind: site.kind },
+        remoteId: outcome.remoteId,
+        remoteUrl: outcome.remoteUrl,
+        articleStatus: payload.status === 'publish' ? 'published' : article.status,
+        durationMs,
+      }
+    } catch (e) {
+      const message = e instanceof Error ? e.message : String(e)
+      const durationMs = Date.now() - started
+      // 失败也要留痕:发布失败如果只在日志里,用户无从判断"到底发出去没有"
+      await this.records.save(
+        this.records.create({
+          projectId,
+          articleId: article.id,
+          siteId: site.id,
+          siteKind: site.kind,
+          status: 'failed',
+          errorMessage: message,
+          durationMs,
+        }),
+      )
+      this.logger.warn(`发布失败:文章 #${article.id} → ${site.kind}#${site.id}:${message}`)
+      throw new BadGatewayException(`发布失败(${site.kind}):${message}`)
+    }
+  }
+
+  async articleRecords(articleId: number) {
+    return this.records.find({ where: { articleId }, order: { id: 'DESC' }, take: 50 })
+  }
+
+  async projectRecords(projectId: number, limit = 50) {
+    return this.records.find({ where: { projectId }, order: { id: 'DESC' }, take: Math.min(limit, 200) })
+  }
+
+  // ---------- 内部 ----------
+
+  private assertKind(kind: string): void {
+    if (!(PUBLISHER_KINDS as readonly string[]).includes(kind)) {
+      throw new BadRequestException(`不支持的站点类型:${kind}(可选 ${PUBLISHER_KINDS.join(' / ')})`)
+    }
+  }
+
+  /** 取站点并把密钥解密成运行时配置(仅服务端内部使用) */
+  private async loadConfig(id: number): Promise<CmsSiteConfig & { name: string }> {
+    const site = await this.sites.findOne({ where: { id } })
+    if (!site) throw new NotFoundException('站点不存在')
+    if (!site.isActive) throw new BadRequestException(`站点「${site.name}」已停用`)
+    let secret: string | null = null
+    try {
+      secret = decryptSecret(site.secretCipher)
+    } catch (e) {
+      // 解密失败通常是换了 CMS_SECRET_KEY:要给出可操作的提示,而不是一个 500
+      throw new BadRequestException(
+        `站点「${site.name}」凭证无法解密(${e instanceof Error ? e.message : e})。` +
+          '请确认 CMS_SECRET_KEY 未变更,或重新填写密钥。',
+      )
+    }
+    return {
+      id: site.id,
+      name: site.name,
+      kind: site.kind,
+      baseUrl: site.baseUrl,
+      username: site.username,
+      secret,
+      defaultStatus: site.defaultStatus,
+    }
+  }
+
+  private slugify(title: string | null, keyword: string | null | undefined, id: number): string {
+    const source = (title || keyword || '').toLowerCase()
+    const slug = source
+      .replace(/[^a-z0-9\s-]/g, ' ')
+      .trim()
+      .replace(/\s+/g, '-')
+      .replace(/-+/g, '-')
+      .slice(0, 80)
+      .replace(/^-|-$/g, '')
+    // 中文标题 slug 化后会变空,退化成稳定可读的 id 形式
+    return slug || `article-${id}`
+  }
+
+  private toView(row: CmsSite): SiteView {
+    return {
+      id: row.id,
+      projectId: row.projectId,
+      name: row.name,
+      kind: row.kind,
+      baseUrl: row.baseUrl,
+      username: row.username,
+      hasSecret: !!row.secretCipher,
+      defaultStatus: row.defaultStatus,
+      isActive: row.isActive,
+      createdAt: row.createdAt,
+    }
+  }
+}

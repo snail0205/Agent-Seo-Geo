@@ -38,6 +38,24 @@ interface MemberRow {
 
 const MEMBER_ROLE_LABEL: Record<string, string> = { owner: "归属人", editor: "可读写", viewer: "只读" }
 
+/** CMS 发布目标(凭证只回传 hasSecret,不回传密钥) */
+interface CmsSiteRow {
+  id: number
+  name: string
+  kind: string
+  baseUrl: string | null
+  username: string | null
+  hasSecret: boolean
+  defaultStatus: string
+  isActive: boolean
+}
+
+const CMS_KIND_LABEL: Record<string, string> = {
+  internal: "站内发布",
+  wordpress: "WordPress",
+  webhook: "Webhook",
+}
+
 const ROLE_LABEL: Record<string, string> = { admin: "管理员", member: "成员" }
 
 function fmtTime(iso: string | null): string {
@@ -119,6 +137,112 @@ export default function Settings() {
 
   const amOwner = members.some((m) => m.userId === user?.id && m.role === "owner")
   const canManageMembers = admin || amOwner
+
+  // ---- CMS 发布目标 ----
+  const [cmsSites, setCmsSites] = useState<CmsSiteRow[]>([])
+  const [cmsTest, setCmsTest] = useState<Record<number, string>>({})
+  const [newSiteName, setNewSiteName] = useState("")
+  const [newSiteKind, setNewSiteKind] = useState("wordpress")
+  const [newSiteUrl, setNewSiteUrl] = useState("")
+  const [newSiteUser, setNewSiteUser] = useState("")
+  const [newSiteSecret, setNewSiteSecret] = useState("")
+  const [newSiteStatus, setNewSiteStatus] = useState("draft")
+  const [cmsBusy, setCmsBusy] = useState(false)
+
+  const loadCmsSites = useCallback(async () => {
+    if (!currentProjectId) {
+      setCmsSites([])
+      return
+    }
+    try {
+      setCmsSites(await api<CmsSiteRow[]>(`/api/cms/sites?project_id=${currentProjectId}`))
+    } catch {
+      setCmsSites([])
+    }
+  }, [currentProjectId])
+
+  useEffect(() => {
+    void loadCmsSites()
+  }, [loadCmsSites])
+
+  async function addCmsSite() {
+    if (!currentProjectId || cmsBusy) return
+    if (!newSiteName.trim()) return
+    setCmsBusy(true)
+    setError(null)
+    setNotice(null)
+    try {
+      await api("/api/cms/sites", {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: currentProjectId,
+          name: newSiteName.trim(),
+          kind: newSiteKind,
+          base_url: newSiteUrl.trim() || undefined,
+          username: newSiteUser.trim() || undefined,
+          secret: newSiteSecret || undefined,
+          default_status: newSiteStatus,
+        }),
+      })
+      setNotice(`已添加发布目标「${newSiteName.trim()}」`)
+      setNewSiteName("")
+      setNewSiteUrl("")
+      setNewSiteUser("")
+      setNewSiteSecret("")
+      await loadCmsSites()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCmsBusy(false)
+    }
+  }
+
+  async function testCmsSite(id: number) {
+    if (!currentProjectId) return
+    setCmsBusy(true)
+    try {
+      const res = await api<{ ok: boolean; message: string }>(`/api/cms/sites/${id}/test`, {
+        method: "POST",
+        body: JSON.stringify({ project_id: currentProjectId }),
+      })
+      setCmsTest((prev) => ({ ...prev, [id]: `${res.ok ? "✅" : "❌"} ${res.message}` }))
+    } catch (e) {
+      setCmsTest((prev) => ({ ...prev, [id]: `❌ ${e instanceof Error ? e.message : String(e)}` }))
+    } finally {
+      setCmsBusy(false)
+    }
+  }
+
+  async function removeCmsSite(id: number, name: string) {
+    if (!currentProjectId) return
+    if (!window.confirm(`删除发布目标「${name}」?`)) return
+    setCmsBusy(true)
+    try {
+      await api(`/api/cms/sites/${id}?project_id=${currentProjectId}`, { method: "DELETE" })
+      setNotice(`已删除「${name}」`)
+      await loadCmsSites()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCmsBusy(false)
+    }
+  }
+
+  async function toggleCmsSite(site: CmsSiteRow) {
+    if (!currentProjectId) return
+    setCmsBusy(true)
+    try {
+      await api(`/api/cms/sites/${site.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ project_id: currentProjectId, is_active: !site.isActive }),
+      })
+      await loadCmsSites()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCmsBusy(false)
+    }
+  }
 
   async function addMember() {
     if (!currentProjectId || memberBusy) return
@@ -378,6 +502,102 @@ export default function Settings() {
               </Button>
             </div>
           )}
+        </CardContent>
+      </Card>
+
+      <Card className="ring-slate-900/5">
+        <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+          <CardTitle>CMS 发布目标</CardTitle>
+          <span className="text-[12px] text-slate-400">
+            凭证以 AES-256-GCM 加密入库，接口不回传 · 仅归属人或管理员可维护
+          </span>
+        </CardHeader>
+        <CardContent className="space-y-3">
+          {cmsSites.length === 0 ? (
+            <p className="text-[13px] text-slate-400">
+              还没有配置发布目标。添加后可在「文章库 → 发布」里选择它，把文章推到 WordPress 或任意 webhook 接收端。
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {cmsSites.map((s) => (
+                <div key={s.id} className="rounded-lg border border-slate-100 px-3 py-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[13px]">
+                    <span className="min-w-0">
+                      <span className="font-medium text-slate-800">{s.name}</span>
+                      <span className="ml-2 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] text-slate-600">
+                        {CMS_KIND_LABEL[s.kind] ?? s.kind}
+                      </span>
+                      {!s.isActive && <span className="ml-2 text-[11px] text-slate-400">已停用</span>}
+                      {!s.hasSecret && s.kind !== "internal" && (
+                        <span className="ml-2 text-[11px] text-amber-600">未配置密钥</span>
+                      )}
+                    </span>
+                    <span className="flex items-center gap-1.5">
+                      <Button variant="outline" size="sm" disabled={cmsBusy} onClick={() => void testCmsSite(s.id)}>
+                        测试连接
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={cmsBusy} onClick={() => void toggleCmsSite(s)}>
+                        {s.isActive ? "停用" : "启用"}
+                      </Button>
+                      <Button variant="outline" size="sm" disabled={cmsBusy} onClick={() => void removeCmsSite(s.id, s.name)}>
+                        删除
+                      </Button>
+                    </span>
+                  </div>
+                  {s.baseUrl && (
+                    <p className="mt-1 truncate text-[11px] text-slate-400">
+                      {s.baseUrl}
+                      {s.username ? ` · ${s.username}` : ""} · 默认推送为 {s.defaultStatus === "publish" ? "发布" : "草稿"}
+                    </p>
+                  )}
+                  {cmsTest[s.id] && <p className="mt-1 text-[11px] text-slate-600">{cmsTest[s.id]}</p>}
+                </div>
+              ))}
+            </div>
+          )}
+
+          <div className="grid gap-2 sm:grid-cols-3">
+            <Input placeholder="名称(如 主站 WordPress)" value={newSiteName} onChange={(e) => setNewSiteName(e.target.value)} />
+            <select
+              value={newSiteKind}
+              onChange={(e) => setNewSiteKind(e.target.value)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700"
+            >
+              <option value="wordpress">WordPress</option>
+              <option value="webhook">Webhook</option>
+              <option value="internal">站内发布</option>
+            </select>
+            <select
+              value={newSiteStatus}
+              onChange={(e) => setNewSiteStatus(e.target.value)}
+              className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700"
+            >
+              <option value="draft">默认推草稿</option>
+              <option value="publish">默认直接发布</option>
+            </select>
+            <Input
+              placeholder={newSiteKind === "webhook" ? "接收地址 https://…/hook" : "站点根地址 https://blog.example.com"}
+              value={newSiteUrl}
+              onChange={(e) => setNewSiteUrl(e.target.value)}
+              className="sm:col-span-2"
+            />
+            <Input placeholder="用户名(WordPress 用)" value={newSiteUser} onChange={(e) => setNewSiteUser(e.target.value)} />
+            <Input
+              placeholder="应用密码 / 令牌"
+              type="password"
+              value={newSiteSecret}
+              onChange={(e) => setNewSiteSecret(e.target.value)}
+              className="sm:col-span-2"
+            />
+            <Button onClick={() => void addCmsSite()} disabled={cmsBusy || !newSiteName.trim()}>
+              {cmsBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
+              添加发布目标
+            </Button>
+          </div>
+          <p className="text-[11px] text-slate-400">
+            WordPress 需在「用户资料 → 应用程序密码」生成应用密码；Webhook 会把文章以 JSON POST 到接收地址
+            （带 <code>Authorization: Bearer &lt;令牌&gt;</code>），便于接 n8n / Zapier / 自建构建钩子。
+          </p>
         </CardContent>
       </Card>
 
