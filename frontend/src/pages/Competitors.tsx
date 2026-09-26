@@ -136,6 +136,8 @@ export default function Competitors() {
   const [formError, setFormError] = useState<string | null>(null)
   const [busyIds, setBusyIds] = useState<number[]>([])
   const [analyzingAll, setAnalyzingAll] = useState(false)
+  // 后台执行:交给 worker 逐个抓取分析,页面不阻塞
+  const [asyncAnalyzeAll, setAsyncAnalyzeAll] = useState(false)
   const [analyzeNote, setAnalyzeNote] = useState<string | null>(null)
 
   const [gapUrl, setGapUrl] = useState("")
@@ -211,6 +213,22 @@ export default function Competitors() {
     setAnalyzingAll(true)
     setAnalyzeNote(null)
     try {
+      // 后台执行:批量分析是"逐个抓取 + 审计",竞品多时会跑很久
+      if (asyncAnalyzeAll) {
+        const enq = await api<{ taskId: number; queuePosition: number }>("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            task_type: "competitor_analyze_all",
+            project_id: currentProjectId ?? undefined,
+            payload: {
+              project_id: currentProjectId ?? undefined,
+              keyword: keyword.trim() || undefined,
+            },
+          }),
+        })
+        setAnalyzeNote(`已提交后台分析(任务 #${enq.taskId}),进度见「任务中心」`)
+        return
+      }
       const res = await api<{ total: number; succeeded: number; failed: number }>("/api/competitors/analyze-all", {
         method: "POST",
         body: JSON.stringify({ project_id: currentProjectId ?? undefined, keyword: keyword.trim() || undefined }),
@@ -341,8 +359,17 @@ export default function Competitors() {
               />
               <Button variant="outline" onClick={handleAnalyzeAll} disabled={analyzingAll || rows.length === 0}>
                 {analyzingAll ? <Loader2 className="mr-1 size-4 animate-spin" /> : <RefreshCw className="mr-1 size-4" />}
-                {analyzingAll ? "分析中…" : "全部分析"}
+                {analyzingAll ? "分析中…" : asyncAnalyzeAll ? "提交后台分析" : "全部分析"}
               </Button>
+              <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                <input
+                  type="checkbox"
+                  className="size-3.5"
+                  checked={asyncAnalyzeAll}
+                  onChange={(e) => setAsyncAnalyzeAll(e.target.checked)}
+                />
+                后台执行
+              </label>
               {formError && <p className="text-sm text-red-600">{formError}</p>}
             </div>
             {analyzeNote && <p className="text-xs text-slate-600">{analyzeNote}</p>}

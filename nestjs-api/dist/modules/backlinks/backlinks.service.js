@@ -17,12 +17,14 @@ const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const projects_service_1 = require("../projects/projects.service");
 exports.BACKLINK_STATUSES = ['live', 'nofollow', 'pending', 'lost'];
 let BacklinksService = class BacklinksService {
-    constructor(backlinks, projects) {
+    constructor(backlinks, projects, progress) {
         this.backlinks = backlinks;
         this.projects = projects;
+        this.progress = progress;
     }
     async list(projectId, status, domain, q) {
         const project = projectId
@@ -121,7 +123,7 @@ let BacklinksService = class BacklinksService {
         }
         return { created, failed, total: rows.length };
     }
-    async check(ids, projectId) {
+    async check(ids, projectId, taskId) {
         const project = projectId
             ? await this.projects.findById(projectId)
             : await this.projects.findOrCreateDefault();
@@ -129,27 +131,55 @@ let BacklinksService = class BacklinksService {
         if (ids && ids.length > 0)
             qb.andWhere('b.id IN (:...ids)', { ids });
         const rows = await qb.getMany();
-        const results = [];
-        for (const r of rows) {
-            const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl);
-            r.lastCheckedAt = new Date();
-            if (live) {
-                r.checkResult = 'found';
-                if (r.status === 'lost' || r.status === 'pending')
-                    r.status = 'live';
+        const task = taskId
+            ? { id: taskId }
+            : await this.progress.createRunning({
+                taskType: 'backlink_check',
+                stage: 'check',
+                inputJson: { project_id: project.id, ids: ids ?? null, count: rows.length },
+            });
+        const started = Date.now();
+        try {
+            await this.progress.stage(task.id, 'check', 5, `准备检查 ${rows.length} 条外链`);
+            const results = [];
+            for (const [index, r] of rows.entries()) {
+                await this.progress.stage(task.id, 'check', Math.round(5 + (85 * index) / Math.max(1, rows.length)), `${index + 1}/${rows.length}:${r.referringDomain ?? r.sourceUrl}`);
+                const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl);
+                r.lastCheckedAt = new Date();
+                if (live) {
+                    r.checkResult = 'found';
+                    if (r.status === 'lost' || r.status === 'pending')
+                        r.status = 'live';
+                }
+                else if (error) {
+                    r.checkResult = 'fetch_failed';
+                }
+                else {
+                    r.checkResult = 'not_found';
+                    if (r.status === 'live' || r.status === 'pending' || r.status === 'nofollow')
+                        r.status = 'lost';
+                }
+                await this.backlinks.save(r);
+                results.push({ id: r.id, found: live, status: r.status, checkResult: r.checkResult, ...(error ? { error } : {}) });
             }
-            else if (error) {
-                r.checkResult = 'fetch_failed';
-            }
-            else {
-                r.checkResult = 'not_found';
-                if (r.status === 'live' || r.status === 'pending' || r.status === 'nofollow')
-                    r.status = 'lost';
-            }
-            await this.backlinks.save(r);
-            results.push({ id: r.id, found: live, status: r.status, checkResult: r.checkResult, ...(error ? { error } : {}) });
+            const live = results.filter((x) => x.found).length;
+            await this.progress.finish(task.id, {
+                status: 'completed',
+                stage: 'done',
+                outputJson: {
+                    total: rows.length,
+                    live,
+                    lost: results.filter((x) => x.checkResult === 'not_found').length,
+                    fetchFailed: results.filter((x) => x.checkResult === 'fetch_failed').length,
+                },
+                durationMs: Date.now() - started,
+            }, `检查完成:存活 ${live}/${rows.length}`);
+            return results;
         }
-        return results;
+        catch (e) {
+            await this.progress.fail(task.id, e);
+            throw e;
+        }
     }
     async isBacklinkLive(sourceUrl, targetUrl) {
         let parsed;
@@ -241,6 +271,7 @@ exports.BacklinksService = BacklinksService = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.Backlink)),
     __metadata("design:paramtypes", [typeorm_2.Repository,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], BacklinksService);
 //# sourceMappingURL=backlinks.service.js.map

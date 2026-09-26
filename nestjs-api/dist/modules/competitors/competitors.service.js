@@ -18,14 +18,16 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const page_fetch_1 = require("../../common/page-fetch");
 const projects_service_1 = require("../projects/projects.service");
 let CompetitorsService = class CompetitorsService {
-    constructor(competitors, tasks, ai, projects) {
+    constructor(competitors, tasks, ai, projects, progress) {
         this.competitors = competitors;
         this.tasks = tasks;
         this.ai = ai;
         this.projects = projects;
+        this.progress = progress;
     }
     async list(projectId) {
         const project = projectId
@@ -143,7 +145,7 @@ let CompetitorsService = class CompetitorsService {
             throw new common_1.BadRequestException(message);
         }
     }
-    async analyzeAll(projectId, ids, keyword) {
+    async analyzeAll(projectId, ids, keyword, taskId) {
         const project = projectId
             ? await this.projects.findById(projectId)
             : await this.projects.findOrCreateDefault();
@@ -153,22 +155,46 @@ let CompetitorsService = class CompetitorsService {
         if (ids && ids.length > 0)
             qb.andWhere('c.id IN (:...ids)', { ids });
         const rows = await qb.orderBy('c.id', 'ASC').getMany();
-        const results = [];
-        for (const row of rows) {
-            try {
-                await this.analyze(row.id, keyword);
-                results.push({ id: row.id, ok: true });
+        const task = taskId
+            ? { id: taskId }
+            : await this.progress.createRunning({
+                taskType: 'competitor_analyze_all',
+                stage: 'analyze',
+                inputJson: { project_id: project.id, ids: ids ?? null, keyword: keyword ?? null, count: rows.length },
+            });
+        const started = Date.now();
+        try {
+            await this.progress.stage(task.id, 'analyze', 5, `准备分析 ${rows.length} 个竞品`);
+            const results = [];
+            for (const [index, row] of rows.entries()) {
+                const label = row.domain ?? row.url;
+                await this.progress.stage(task.id, 'analyze', Math.round(5 + (85 * index) / Math.max(1, rows.length)), `竞品 ${index + 1}/${rows.length}:${label}`);
+                try {
+                    await this.analyze(row.id, keyword);
+                    results.push({ id: row.id, ok: true });
+                }
+                catch (e) {
+                    results.push({ id: row.id, ok: false, error: e instanceof Error ? e.message : String(e) });
+                }
             }
-            catch (e) {
-                results.push({ id: row.id, ok: false, error: e instanceof Error ? e.message : String(e) });
-            }
+            const payload = {
+                total: rows.length,
+                succeeded: results.filter((r) => r.ok).length,
+                failed: results.filter((r) => !r.ok).length,
+                results,
+            };
+            await this.progress.finish(task.id, {
+                status: 'completed',
+                stage: 'done',
+                outputJson: payload,
+                durationMs: Date.now() - started,
+            }, `完成 ${payload.succeeded}/${payload.total}(失败 ${payload.failed})`);
+            return payload;
         }
-        return {
-            total: rows.length,
-            succeeded: results.filter((r) => r.ok).length,
-            failed: results.filter((r) => !r.ok).length,
-            results,
-        };
+        catch (e) {
+            await this.progress.fail(task.id, e);
+            throw e;
+        }
     }
     async gap(dto) {
         const project = dto.project_id
@@ -305,6 +331,7 @@ exports.CompetitorsService = CompetitorsService = __decorate([
     __metadata("design:paramtypes", [typeorm_2.Repository,
         typeorm_2.Repository,
         ai_client_service_1.AiClientService,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], CompetitorsService);
 //# sourceMappingURL=competitors.service.js.map

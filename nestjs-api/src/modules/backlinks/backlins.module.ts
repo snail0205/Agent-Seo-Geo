@@ -9,5 +9,7 @@ import { Module } from '@nestjs/common'
     imports: [TypeOrmModule.forFeature([Backlink]), ProjectsModule],
     controllers: [BacklinksController],
     providers: [BacklinksService],
+    // worker 进程复用批量外链检查
+    exports: [BacklinksService],
   })
   export class BacklinksModule {}

@@ -102,6 +102,8 @@ import { useEffect, useState } from "react"
     const [batchResult, setBatchResult] = useState<{ created: number; failed: number; errors: string[] } | null>(null)
 
     const [checking, setChecking] = useState(false)
+    // 后台执行:把批量检测交给 worker,页面不阻塞
+    const [asyncCheck, setAsyncCheck] = useState(false)
     const [checkMsg, setCheckMsg] = useState<string | null>(null)
 
     const { currentProjectId } = useProject()
@@ -231,6 +233,20 @@ import { useEffect, useState } from "react"
       setChecking(true)
       setCheckMsg(null)
       try {
+        // 后台执行:批量检测是网络型长任务(每条最多 8s),交给 worker 跑,
+        // 页面立即拿到 taskId,进度去任务中心看
+        if (asyncCheck) {
+          const enq = await api<{ taskId: number; queuePosition: number }>("/api/tasks", {
+            method: "POST",
+            body: JSON.stringify({
+              task_type: "backlink_check",
+              project_id: currentProjectId ?? undefined,
+              payload: { ids, project_id: currentProjectId ?? undefined },
+            }),
+          })
+          setCheckMsg(`已提交后台检测(任务 #${enq.taskId}),进度见「任务中心」`)
+          return
+        }
         const res = await api<Array<{ id: number; status: string; checkResult: string; error?: string }>>(
           "/api/backlinks/check",
           { method: "POST", body: JSON.stringify({ ids, project_id: currentProjectId ?? undefined }) },
@@ -437,8 +453,17 @@ import { useEffect, useState } from "react"
                 {checkMsg && <p className="text-xs text-slate-500">{checkMsg}</p>}
                 <Button variant="outline" size="sm" onClick={() => handleCheck([])} disabled={checking || rows.length === 0}>
                   {checking ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Scan className="mr-1 size-3.5" />}
-                  {checking ? "检测中…" : "检测全部"}
+                  {checking ? "检测中…" : asyncCheck ? "提交后台检测" : "检测全部"}
                 </Button>
+                <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                  <input
+                    type="checkbox"
+                    className="size-3.5"
+                    checked={asyncCheck}
+                    onChange={(e) => setAsyncCheck(e.target.checked)}
+                  />
+                  后台执行
+                </label>
                 <Button variant="outline" size="sm" onClick={load} disabled={loading}>
                   <RefreshCw className="mr-1 size-3.5" /> 刷新
                 </Button>

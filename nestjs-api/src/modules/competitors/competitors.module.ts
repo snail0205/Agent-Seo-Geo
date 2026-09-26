@@ -10,5 +10,7 @@ import { CompetitorsService } from './competitors.service'
   imports: [TypeOrmModule.forFeature([Competitor, AiTask]), ProjectsModule],
   controllers: [CompetitorsController],
   providers: [CompetitorsService, AiClientService],
+  // worker 进程复用批量分析
+  exports: [CompetitorsService],
 })
 export class CompetitorsModule {}

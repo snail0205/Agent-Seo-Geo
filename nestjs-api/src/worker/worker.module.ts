@@ -3,6 +3,8 @@ import { AppModule } from '../app.module'
 import { ArticlesModule } from '../modules/articles/articles.module'
 import { KeywordsModule } from '../modules/keywords/keywords.module'
 import { SerpModule } from '../modules/serp/serp.module'
+import { CompetitorsModule } from '../modules/competitors/competitors.module'
+import { BacklinksModule } from '../modules/backlinks/backlins.module'
 import { WorkerService } from './worker.service'
 
 /**
@@ -15,7 +17,14 @@ import { WorkerService } from './worker.service'
  * 的子模块导出,而 AppModule 自己什么都没 export)。
  */
 @Module({
-  imports: [AppModule, ArticlesModule, KeywordsModule, SerpModule],
+  imports: [
+    AppModule,
+    ArticlesModule,
+    KeywordsModule,
+    SerpModule,
+    CompetitorsModule,
+    BacklinksModule,
+  ],
   providers: [WorkerService],
   exports: [WorkerService],
 })

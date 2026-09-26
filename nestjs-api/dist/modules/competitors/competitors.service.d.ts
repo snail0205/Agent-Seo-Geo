@@ -1,6 +1,7 @@
 import { Repository } from 'typeorm';
 import { AiTask, Competitor } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
 export interface CreateCompetitorInput {
     url: string;
@@ -49,7 +50,8 @@ export declare class CompetitorsService {
     private readonly tasks;
     private readonly ai;
     private readonly projects;
-    constructor(competitors: Repository<Competitor>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
+    private readonly progress;
+    constructor(competitors: Repository<Competitor>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
     list(projectId?: number): Promise<{
         id: number;
         url: string;
@@ -155,7 +157,7 @@ export declare class CompetitorsService {
         lastAnalyzedAt: Date | null;
         createdAt: Date;
     }>;
-    analyzeAll(projectId?: number, ids?: number[], keyword?: string): Promise<{
+    analyzeAll(projectId?: number, ids?: number[], keyword?: string, taskId?: number): Promise<{
         total: number;
         succeeded: number;
         failed: number;

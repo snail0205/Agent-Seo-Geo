@@ -22,6 +22,7 @@ exports.CompetitorsModule = CompetitorsModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Competitor, entities_1.AiTask]), projects_module_1.ProjectsModule],
         controllers: [competitors_controller_1.CompetitorsController],
         providers: [competitors_service_1.CompetitorsService, ai_client_service_1.AiClientService],
+        exports: [competitors_service_1.CompetitorsService],
     })
 ], CompetitorsModule);
 //# sourceMappingURL=competitors.module.js.map

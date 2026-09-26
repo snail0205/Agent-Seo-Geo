@@ -4,6 +4,8 @@ import { TaskProgressService } from '../common/task-progress.service'
 import { ArticlesService } from '../modules/articles/articles.service'
 import { KeywordsService } from '../modules/keywords/keywords.service'
 import { SerpService } from '../modules/serp/serp.service'
+import { CompetitorsService } from '../modules/competitors/competitors.service'
+import { BacklinksService } from '../modules/backlinks/backlinks.service'
 
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled']
 
@@ -37,6 +39,8 @@ export class WorkerService implements OnModuleDestroy {
     private readonly articles: ArticlesService,
     private readonly keywords: KeywordsService,
     private readonly serp: SerpService,
+    private readonly competitors: CompetitorsService,
+    private readonly backlinks: BacklinksService,
   ) {}
 
   async start(): Promise<void> {
@@ -209,6 +213,21 @@ export class WorkerService implements OnModuleDestroy {
           models: Array.isArray(payload.models) ? (payload.models as Array<{ provider: string; model: string }>) : [],
           task_id: taskId,
         })
+        return
+      case 'competitor_analyze_all':
+        await this.competitors.analyzeAll(
+          payload.project_id ? Number(payload.project_id) : undefined,
+          Array.isArray(payload.ids) ? (payload.ids as number[]) : undefined,
+          payload.keyword ? String(payload.keyword) : undefined,
+          taskId,
+        )
+        return
+      case 'backlink_check':
+        await this.backlinks.check(
+          Array.isArray(payload.ids) ? (payload.ids as number[]) : undefined,
+          payload.project_id ? Number(payload.project_id) : undefined,
+          taskId,
+        )
         return
       default:
         throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`)

@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
 import { AiTask, Competitor } from '../../entities'
 import { AiClientService } from '../../common/ai-client.service'
+import { TaskProgressService } from '../../common/task-progress.service'
 import { fetchPageHtml } from '../../common/page-fetch'
 import { ProjectsService } from '../projects/projects.service'
 
@@ -40,6 +41,7 @@ export class CompetitorsService {
     @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
     private readonly ai: AiClientService,
     private readonly projects: ProjectsService,
+    private readonly progress: TaskProgressService,
   ) {}
 
   async list(projectId?: number) {
@@ -172,7 +174,7 @@ export class CompetitorsService {
     }
   }
 
-  async analyzeAll(projectId?: number, ids?: number[], keyword?: string) {
+  async analyzeAll(projectId?: number, ids?: number[], keyword?: string, taskId?: number) {
     const project = projectId
       ? await this.projects.findById(projectId)
       : await this.projects.findOrCreateDefault()
@@ -183,20 +185,55 @@ export class CompetitorsService {
     if (ids && ids.length > 0) qb.andWhere('c.id IN (:...ids)', { ids })
     const rows = await qb.orderBy('c.id', 'ASC').getMany()
 
-    const results: Array<{ id: number; ok: boolean; error?: string }> = []
-    for (const row of rows) {
-      try {
-        await this.analyze(row.id, keyword)
-        results.push({ id: row.id, ok: true })
-      } catch (e) {
-        results.push({ id: row.id, ok: false, error: e instanceof Error ? e.message : String(e) })
+    // 批量分析此前没有自己的任务行,"跑了几分钟但任务中心什么都看不到"。
+    // 现在建一条 competitor_analyze_all 作为父任务,逐条推进度(子任务仍由 analyze 各自记录)。
+    const task = taskId
+      ? { id: taskId }
+      : await this.progress.createRunning({
+          taskType: 'competitor_analyze_all',
+          stage: 'analyze',
+          inputJson: { project_id: project.id, ids: ids ?? null, keyword: keyword ?? null, count: rows.length },
+        })
+
+    const started = Date.now()
+    try {
+      await this.progress.stage(task.id, 'analyze', 5, `准备分析 ${rows.length} 个竞品`)
+      const results: Array<{ id: number; ok: boolean; error?: string }> = []
+      for (const [index, row] of rows.entries()) {
+        const label = row.domain ?? row.url
+        await this.progress.stage(
+          task.id,
+          'analyze',
+          Math.round(5 + (85 * index) / Math.max(1, rows.length)),
+          `竞品 ${index + 1}/${rows.length}:${label}`,
+        )
+        try {
+          await this.analyze(row.id, keyword)
+          results.push({ id: row.id, ok: true })
+        } catch (e) {
+          results.push({ id: row.id, ok: false, error: e instanceof Error ? e.message : String(e) })
+        }
       }
-    }
-    return {
-      total: rows.length,
-      succeeded: results.filter((r) => r.ok).length,
-      failed: results.filter((r) => !r.ok).length,
-      results,
+      const payload = {
+        total: rows.length,
+        succeeded: results.filter((r) => r.ok).length,
+        failed: results.filter((r) => !r.ok).length,
+        results,
+      }
+      await this.progress.finish(
+        task.id,
+        {
+          status: 'completed',
+          stage: 'done',
+          outputJson: payload as any,
+          durationMs: Date.now() - started,
+        },
+        `完成 ${payload.succeeded}/${payload.total}(失败 ${payload.failed})`,
+      )
+      return payload
+    } catch (e) {
+      await this.progress.fail(task.id, e)
+      throw e
     }
   }
 

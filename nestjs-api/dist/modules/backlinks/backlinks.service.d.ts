@@ -1,5 +1,6 @@
 import { Repository } from 'typeorm';
 import { Backlink } from '../../entities';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from '../projects/projects.service';
 export declare const BACKLINK_STATUSES: readonly ["live", "nofollow", "pending", "lost"];
 export interface CreateBacklinkInput {
@@ -20,7 +21,8 @@ export interface UpdateBacklinkInput {
 export declare class BacklinksService {
     private readonly backlinks;
     private readonly projects;
-    constructor(backlinks: Repository<Backlink>, projects: ProjectsService);
+    private readonly progress;
+    constructor(backlinks: Repository<Backlink>, projects: ProjectsService, progress: TaskProgressService);
     list(projectId?: number, status?: string, domain?: string, q?: string): Promise<{
         id: number;
         sourceUrl: string;
@@ -70,7 +72,7 @@ export declare class BacklinksService {
         }[];
         total: number;
     }>;
-    check(ids?: number[], projectId?: number): Promise<{
+    check(ids?: number[], projectId?: number, taskId?: number): Promise<{
         id: number;
         found: boolean;
         status: string;

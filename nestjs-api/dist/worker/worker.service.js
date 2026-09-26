@@ -17,15 +17,19 @@ const task_progress_service_1 = require("../common/task-progress.service");
 const articles_service_1 = require("../modules/articles/articles.service");
 const keywords_service_1 = require("../modules/keywords/keywords.service");
 const serp_service_1 = require("../modules/serp/serp.service");
+const competitors_service_1 = require("../modules/competitors/competitors.service");
+const backlinks_service_1 = require("../modules/backlinks/backlinks.service");
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled'];
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let WorkerService = WorkerService_1 = class WorkerService {
-    constructor(queue, progress, articles, keywords, serp) {
+    constructor(queue, progress, articles, keywords, serp, competitors, backlinks) {
         this.queue = queue;
         this.progress = progress;
         this.articles = articles;
         this.keywords = keywords;
         this.serp = serp;
+        this.competitors = competitors;
+        this.backlinks = backlinks;
         this.logger = new common_1.Logger(WorkerService_1.name);
         this.workerId = process.env.WORKER_ID || 'worker-1';
         this.concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2));
@@ -178,6 +182,12 @@ let WorkerService = WorkerService_1 = class WorkerService {
                     task_id: taskId,
                 });
                 return;
+            case 'competitor_analyze_all':
+                await this.competitors.analyzeAll(payload.project_id ? Number(payload.project_id) : undefined, Array.isArray(payload.ids) ? payload.ids : undefined, payload.keyword ? String(payload.keyword) : undefined, taskId);
+                return;
+            case 'backlink_check':
+                await this.backlinks.check(Array.isArray(payload.ids) ? payload.ids : undefined, payload.project_id ? Number(payload.project_id) : undefined, taskId);
+                return;
             default:
                 throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`);
         }
@@ -190,6 +200,8 @@ exports.WorkerService = WorkerService = WorkerService_1 = __decorate([
         task_progress_service_1.TaskProgressService,
         articles_service_1.ArticlesService,
         keywords_service_1.KeywordsService,
-        serp_service_1.SerpService])
+        serp_service_1.SerpService,
+        competitors_service_1.CompetitorsService,
+        backlinks_service_1.BacklinksService])
 ], WorkerService);
 //# sourceMappingURL=worker.service.js.map

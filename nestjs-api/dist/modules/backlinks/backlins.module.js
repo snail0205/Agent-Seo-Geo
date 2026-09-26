@@ -21,6 +21,7 @@ exports.BacklinksModule = BacklinksModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.Backlink]), projects_module_1.ProjectsModule],
         controllers: [backlinks_controller_1.BacklinksController],
         providers: [backlinks_service_1.BacklinksService],
+        exports: [backlinks_service_1.BacklinksService],
     })
 ], BacklinksModule);
 //# sourceMappingURL=backlins.module.js.map
