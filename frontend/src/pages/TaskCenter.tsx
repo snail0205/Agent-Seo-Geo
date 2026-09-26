@@ -99,6 +99,9 @@ const FILTERS = [
     { value: "pending_review", label: "待审核" },
 ]
 
+// 输出面板里单个字符串的展示上限(完整 HTML 产物见 jsonBlock 注释)
+const MAX_JSON_STRING = 200
+
 const SUMMARY_KEYS = [
     "seed",
     "keyword",
@@ -157,8 +160,23 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
   }
 
+  /**
+   * 输出面板渲染。geo_enhance / article_compare 会把完整产物(整篇 HTML)写进
+   * output_json —— 异步路径下这是前端唯一的取回处。直接 stringify 会让页面
+   * 铺开几万字符,所以对超长字符串逐个截断(截断只影响展示,DB 里仍是全文)。
+   */
   function jsonBlock(obj: Record<string, unknown> | null): string {
-    return obj ? JSON.stringify(obj, null, 2) : "无"
+    if (!obj) return "无"
+    return JSON.stringify(
+      obj,
+      (_key, value) => {
+        if (typeof value === "string" && value.length > MAX_JSON_STRING) {
+          return `${value.slice(0, MAX_JSON_STRING)}…(共 ${value.length} 字符,已截断展示)`
+        }
+        return value
+      },
+      2,
+    )
   }
 
   /**

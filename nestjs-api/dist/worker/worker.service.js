@@ -20,6 +20,7 @@ const serp_service_1 = require("../modules/serp/serp.service");
 const competitors_service_1 = require("../modules/competitors/competitors.service");
 const backlinks_service_1 = require("../modules/backlinks/backlinks.service");
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled'];
+const NO_RETRY_TYPES = new Set(['competitor_analyze_all', 'backlink_check']);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let WorkerService = WorkerService_1 = class WorkerService {
     constructor(queue, progress, articles, keywords, serp, competitors, backlinks) {
@@ -47,6 +48,7 @@ let WorkerService = WorkerService_1 = class WorkerService {
         await this.queue.recoverOrphans(this.workerId);
         const reclaimed = await this.reclaim();
         this.logger.log(`worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`);
+        this.logger.log(`批量类型不做整任务重试(条目级已收敛): ${[...NO_RETRY_TYPES].join(', ')}`);
         this.slots = Array.from({ length: this.concurrency }, (_, i) => this.loop(`${this.workerId}#${i + 1}`));
         this.sweeper = setInterval(() => {
             void this.reclaim().catch((e) => this.logger.warn(`僵尸任务巡检失败: ${e}`));
@@ -106,7 +108,8 @@ let WorkerService = WorkerService_1 = class WorkerService {
         }
         const payload = (row.inputJson ?? {});
         let lastError = null;
-        for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+        const attempts = NO_RETRY_TYPES.has(row.taskType) ? 1 : this.maxAttempts;
+        for (let attempt = 1; attempt <= attempts; attempt++) {
             try {
                 if (attempt > 1)
                     this.logger.warn(`任务 ${taskId} 重试第 ${attempt} 次`);
@@ -117,9 +120,12 @@ let WorkerService = WorkerService_1 = class WorkerService {
             catch (e) {
                 lastError = e;
                 this.logger.warn(`任务 ${taskId} 第 ${attempt} 次执行失败: ${e instanceof Error ? e.message : e}`);
-                if (attempt < this.maxAttempts)
+                if (attempt < attempts)
                     await sleep(1000);
             }
+        }
+        if (attempts === 1 && this.maxAttempts > 1) {
+            this.logger.warn(`任务 ${taskId}(${row.taskType})属于批量类型,不再整任务重试,已按失败落库`);
         }
         await this.progress.fail(taskId, lastError ?? '未知错误');
     }

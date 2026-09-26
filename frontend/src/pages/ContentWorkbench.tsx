@@ -1,4 +1,4 @@
-  import { useEffect, useState } from "react"
+  import { useEffect, useRef, useState } from "react"
   import { useSearchParams } from "react-router-dom"
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
@@ -168,6 +168,63 @@
         failed: Array<{ source_name: string; error: string }>
   }
 
+  /** 后台执行的任务归属哪一块 UI —— 终态后要按它把产物回填到对应面板 */
+  type AsyncKind = "article" | "geo" | "compare"
+
+  interface BackgroundTask {
+    id: number
+    kind: AsyncKind
+    status: string
+    stage: string | null
+    progress: number
+    message: string | null
+  }
+
+  /** GET /api/tasks/:id 的返回(只取这里用得到的字段) */
+  interface TaskDetail {
+    id: number
+    taskType: string
+    status: string
+    outputJson: Record<string, unknown> | null
+    errorMessage: string | null
+  }
+
+  /**
+   * 后台任务进度条(PRD 4:入队即返回,进度走 SSE)。
+   * 三处「后台执行」共用同一块 UI,避免每个面板各写一份状态显示。
+   */
+  function AsyncTaskPanel({ task, doneHint }: { task: BackgroundTask; doneHint: string }) {
+    const busy = !isTerminalStatus(task.status)
+    return (
+      <div className="rounded-md bg-indigo-50 p-3 text-xs text-indigo-800 ring-1 ring-indigo-100">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <span className="flex items-center gap-1.5">
+            {busy && <Loader2 className="size-3 animate-spin" />}
+            后台任务 #{task.id} · {task.stage ?? "—"} · {task.progress}%
+          </span>
+          <span className="font-medium">
+            {task.status === "completed"
+              ? doneHint
+              : task.status === "failed"
+                ? "执行失败,详情见任务中心"
+                : task.status === "canceled"
+                  ? "已取消"
+                  : task.status === "queued"
+                    ? "排队中"
+                    : "执行中"}
+          </span>
+        </div>
+        {task.message && <p className="mt-1 text-indigo-700">{task.message}</p>}
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/70">
+          <div
+            className="h-full rounded-full bg-indigo-500 transition-all duration-500"
+            style={{ width: `${task.progress}%` }}
+          />
+        </div>
+      </div>
+    )
+  }
+
   const INTENTS = [
     { value: "", label: "自动判断" },
     { value: "informational", label: "信息型" },
@@ -267,13 +324,13 @@
     // 后台执行(PRD 4 异步化):正文生成是本地模型最慢的一段(十几秒到几分钟),
     // 勾选后交给 worker 跑,页面只订阅 SSE 进度,不再阻塞
     const [asyncArticle, setAsyncArticle] = useState(false)
-    const [asyncTask, setAsyncTask] = useState<{
-      id: number
-      status: string
-      stage: string | null
-      progress: number
-      message: string | null
-    } | null>(null)
+    // 另外两条长任务通道:GEO 增强 = 一次模型改写 + 两次审计;
+    // 多模型对比 = 顺序跑两个模型的生成 + 自检。都是分钟级,同样给「后台执行」开关。
+    const [asyncGeo, setAsyncGeo] = useState(false)
+    const [asyncCompare, setAsyncCompare] = useState(false)
+    const [asyncTask, setAsyncTask] = useState<BackgroundTask | null>(null)
+    // 已回填过结果的任务 id:终态事件可能重复到达(SSE 首帧快照 + 尾帧),避免重复取产物
+    const appliedTaskRef = useRef<number | null>(null)
     const [error, setError] = useState<string | null>(null)
     const [copied, setCopied] = useState(false)
     const [chatModels, setChatModels] = useState<ChatModelOption[]>([])
@@ -365,15 +422,93 @@
       asyncTask && !isTerminalStatus(asyncTask.status) ? asyncTask.id : null,
       true,
       (e: TaskProgressEvent) => {
-        setAsyncTask({
+        setAsyncTask((prev) => ({
           id: e.taskId,
+          // 首帧快照也可能直接是终态,此时 prev 已经有了 kind
+          kind: prev?.kind ?? "article",
           status: e.status,
           stage: e.stage,
           progress: e.progress,
           message: e.message ?? null,
-        })
+        }))
       },
     )
+
+    /** 某类后台任务是否正在跑(用来禁用重复入队的按钮) */
+    function asyncBusy(kind: AsyncKind): boolean {
+      return !!asyncTask && asyncTask.kind === kind && !isTerminalStatus(asyncTask.status)
+    }
+
+    /**
+     * 后台任务终态后回填产物。
+     *
+     * worker 是独立进程,结果不会顺着 HTTP 响应回来:异步路径只有一个 taskId,
+     * 产物只能从 ai_tasks.output_json 取(worker 侧已把 html / 审计一并落库)。
+     * 这里按任务类型还原成与同步接口同形的结构,后面的渲染、「采用此版本」
+     * 「保存为草稿」逻辑全部复用,不需要为异步分叉一套 UI。
+     */
+    async function applyAsyncResult(taskId: number, kind: AsyncKind) {
+      try {
+        const row = await api<TaskDetail>(`/api/tasks/${taskId}`)
+        const out = (row.outputJson ?? {}) as Record<string, any>
+        if (row.taskType === "geo_enhance" || kind === "geo") {
+          setGeoResult({
+            taskId,
+            html: String(out.html ?? ""),
+            changes: (out.changes ?? []) as GeoEnhanceResult["changes"],
+            geoBefore: (out.geo_before ?? null) as GeoReport | null,
+            geoAfter: (out.geo_after ?? null) as GeoReport | null,
+            auditBefore: (out.audit_before ?? null) as SeoResult | null,
+            auditAfter: (out.audit_after ?? null) as SeoResult | null,
+            provider: (out.provider ?? null) as string | null,
+            model: (out.model ?? null) as string | null,
+            latencyMs: Number(out.latency_ms ?? 0),
+          })
+          return
+        }
+        if (row.taskType === "article_compare" || kind === "compare") {
+          const raw = Array.isArray(out.results) ? (out.results as any[]) : []
+          setPreviewIndex(null)
+          setCompareResult({
+            taskId,
+            projectId: Number(out.project_id ?? 0),
+            bestIndex: Number(out.best_index ?? -1),
+            results: raw.map((r) => {
+              const seo = (r.seo ?? {}) as any
+              const geo = (seo.geo ?? {}) as any
+              return {
+                provider: String(r.provider ?? ""),
+                model: String(r.model ?? ""),
+                html: String(r.html ?? ""),
+                latencyMs: Number(r.latency_ms ?? 0),
+                error: r.error ?? undefined,
+                // 老任务的 output_json 只有汇总字段(seo_score/geo_score),一并兼容
+                seo: {
+                  score: Number(seo.score ?? r.seo_score ?? 0),
+                  geo: {
+                    score: Number(geo.score ?? r.geo_score ?? 0),
+                    checks: (geo.checks ?? []) as GeoReport["checks"],
+                  },
+                  issues: (seo.issues ?? []) as AuditIssue[],
+                  suggestions: (seo.suggestions ?? []) as string[],
+                },
+              }
+            }),
+          })
+        }
+      } catch (e) {
+        setError(`后台任务已结束,但结果回填失败:${e instanceof Error ? e.message : String(e)}(可在任务中心查看)`)
+      }
+    }
+
+    // 终态事件到达后取一次产物。重复的终态事件用 appliedTaskRef 去重。
+    useEffect(() => {
+      const t = asyncTask
+      if (!t || !isTerminalStatus(t.status)) return
+      if (t.status !== "completed" || appliedTaskRef.current === t.id) return
+      appliedTaskRef.current = t.id
+      void applyAsyncResult(t.id, t.kind)
+    }, [asyncTask])
 
     /**
      * 异步生成正文(PRD 4):立即拿到 taskId,真实执行在 worker 进程,
@@ -398,6 +533,77 @@
         })
         setAsyncTask({
           id: data.taskId,
+          kind: "article",
+          status: "queued",
+          stage: "queued",
+          progress: 0,
+          message: `已入队,前方还有 ${data.queuePosition} 个任务`,
+        })
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      }
+    }
+
+    /** 多模型对比的异步入口:两个模型顺序生成 + 各自 SEO/GEO 自检,分钟级 */
+    async function handleCompareAsync() {
+      if (!editableOutline) return
+      const a = parseModel(modelA)
+      const b = parseModel(modelB)
+      if (!a || !b) return
+      setError(null)
+      try {
+        const data = await api<{ taskId: number; queuePosition: number }>("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            task_type: "article_compare",
+            project_id: currentProjectId ?? outlineSource?.projectId,
+            payload: {
+              keyword: keyword.trim(),
+              outline: editableOutline,
+              with_rag: withRag,
+              // 模型在入队时定死:跑的过程中改下拉框不会影响已提交的任务
+              models: [a, b],
+            },
+          }),
+        })
+        setCompareResult(null)
+        setPreviewIndex(null)
+        setAsyncTask({
+          id: data.taskId,
+          kind: "compare",
+          status: "queued",
+          stage: "queued",
+          progress: 0,
+          message: `已入队,前方还有 ${data.queuePosition} 个任务`,
+        })
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      }
+    }
+
+    /** GEO 增强的异步入口:一次模型改写 + 增强前后两次审计 */
+    async function handleGeoEnhanceAsync() {
+      if (!article) return
+      setError(null)
+      try {
+        const data = await api<{ taskId: number; queuePosition: number }>("/api/tasks", {
+          method: "POST",
+          body: JSON.stringify({
+            task_type: "geo_enhance",
+            project_id: currentProjectId ?? outlineSource?.projectId,
+            payload: {
+              // 正文随 payload 入队(worker 不回查文章),因此后台跑的就是入队那一刻的版本
+              html: article.html,
+              keyword: keyword.trim() || undefined,
+              provider: article.provider || undefined,
+              model: article.model || undefined,
+            },
+          }),
+        })
+        setGeoResult(null)
+        setAsyncTask({
+          id: data.taskId,
+          kind: "geo",
           status: "queued",
           stage: "queued",
           progress: 0,
@@ -1039,7 +1245,10 @@
               </div>
 
               <div className="flex flex-wrap items-center gap-3">
-                <Button onClick={asyncArticle ? handleArticleAsync : handleArticle} disabled={articleLoading}>
+                <Button
+                  onClick={asyncArticle ? handleArticleAsync : handleArticle}
+                  disabled={articleLoading || asyncBusy("article")}
+                >
                   {articleLoading ? (
                     <Loader2 className="mr-1 size-4 animate-spin" />
                   ) : (
@@ -1058,32 +1267,9 @@
                 </label>
               </div>
 
-              {asyncTask && (
-                <div className="mt-3 rounded-md bg-indigo-50 p-3 text-xs text-indigo-800 ring-1 ring-indigo-100">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="flex items-center gap-1.5">
-                      {(asyncTask.status === "queued" || asyncTask.status === "running") && (
-                        <Loader2 className="size-3 animate-spin" />
-                      )}
-                      后台任务 #{asyncTask.id} · {asyncTask.stage ?? "—"} · {asyncTask.progress}%
-                    </span>
-                    <span className="font-medium">
-                      {asyncTask.status === "completed"
-                        ? "已完成,请到「文章库」查看"
-                        : asyncTask.status === "failed"
-                          ? "执行失败,详情见任务中心"
-                          : asyncTask.status === "queued"
-                            ? "排队中"
-                            : "执行中"}
-                    </span>
-                  </div>
-                  {asyncTask.message && <p className="mt-1 text-indigo-700">{asyncTask.message}</p>}
-                  <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-white/70">
-                    <div
-                      className="h-full rounded-full bg-indigo-500 transition-all duration-500"
-                      style={{ width: `${asyncTask.progress}%` }}
-                    />
-                  </div>
+              {asyncTask?.kind === "article" && (
+                <div className="mt-3">
+                  <AsyncTaskPanel task={asyncTask} doneHint="已完成,请到「文章库」查看" />
                 </div>
               )}
             </CardContent>
@@ -1137,11 +1323,27 @@
                           ))}
                         </select>
                       </label>
-                      <Button onClick={handleCompare} disabled={comparing || !modelA || !modelB || modelA === modelB}>
+                      <Button
+                        onClick={asyncCompare ? handleCompareAsync : handleCompare}
+                        disabled={comparing || asyncBusy("compare") || !modelA || !modelB || modelA === modelB}
+                      >
                         {comparing ? <Loader2 className="mr-1 size-4 animate-spin" /> : <Scale className="mr-1 size-4" />}
-                        {comparing ? "对比生成中…" : "对比生成"}
+                        {comparing ? "对比生成中…" : asyncCompare ? "交给后台对比" : "对比生成"}
                       </Button>
+                      <label className="flex items-center gap-1.5 pb-2 text-xs text-slate-500">
+                        <input
+                          type="checkbox"
+                          className="size-3.5"
+                          checked={asyncCompare}
+                          onChange={(e) => setAsyncCompare(e.target.checked)}
+                        />
+                        后台执行(两个模型顺序跑,可关页面稍后回来)
+                      </label>
                     </div>
+
+                    {asyncTask?.kind === "compare" && (
+                      <AsyncTaskPanel task={asyncTask} doneHint="已完成,结果已回填下方" />
+                    )}
 
                     {compareResult && (
                       <>
@@ -1256,15 +1458,33 @@
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
-              <div className="flex gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                   <Button variant="outline" size="sm" onClick={copyHtml}>
                     {copied ? "已复制" : "复制 HTML"}
                   </Button>
-                  <Button variant="outline" size="sm" onClick={handleGeoEnhance} disabled={geoEnhancing}>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={asyncGeo ? handleGeoEnhanceAsync : handleGeoEnhance}
+                    disabled={geoEnhancing || asyncBusy("geo")}
+                  >
                     {geoEnhancing ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Sparkles className="mr-1 size-3.5" />}
-                    {geoEnhancing ? "增强中…" : "GEO 增强"}
+                    {geoEnhancing ? "增强中…" : asyncGeo ? "交给后台增强" : "GEO 增强"}
                   </Button>
+                  <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <input
+                      type="checkbox"
+                      className="size-3.5"
+                      checked={asyncGeo}
+                      onChange={(e) => setAsyncGeo(e.target.checked)}
+                    />
+                    后台执行(可关掉页面稍后到任务中心看进度)
+                  </label>
                 </div>
+
+              {asyncTask?.kind === "geo" && (
+                <AsyncTaskPanel task={asyncTask} doneHint="已完成,增强结果已回填下方" />
+              )}
               <div className="rounded-md border bg-muted/30 p-4">
                 <iframe
                   title="文章预览"

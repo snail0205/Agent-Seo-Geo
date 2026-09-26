@@ -9,6 +9,16 @@ import { BacklinksService } from '../modules/backlinks/backlinks.service'
 
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled']
 
+/**
+ * 不做整任务重试的类型(PRD 8.3 的「失败重试」在条目级已经实现)。
+ *
+ * 这两类是批量任务:内部逐条 try/catch,失败条目的原因一并写进
+ * output_json.results,任务本身仍算完成。只有系统性错误(Redis/DB/ai-service
+ * 整体不可用)才会让 dispatch 抛出,此时把整批重跑一遍,等于把已经成功的条目
+ * (竞品抓取 + 审计、外链 HEAD 探测)再烧一次算力和带宽,收益极小代价极大。
+ */
+const NO_RETRY_TYPES = new Set(['competitor_analyze_all', 'backlink_check'])
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 
 /**
@@ -52,6 +62,7 @@ export class WorkerService implements OnModuleDestroy {
     this.logger.log(
       `worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`,
     )
+    this.logger.log(`批量类型不做整任务重试(条目级已收敛): ${[...NO_RETRY_TYPES].join(', ')}`)
 
     this.slots = Array.from({ length: this.concurrency }, (_, i) => this.loop(`${this.workerId}#${i + 1}`))
     this.sweeper = setInterval(() => {
@@ -119,7 +130,10 @@ export class WorkerService implements OnModuleDestroy {
     const payload = (row.inputJson ?? {}) as Record<string, any>
     let lastError: unknown = null
 
-    for (let attempt = 1; attempt <= this.maxAttempts; attempt++) {
+    // 批量类型的重试在条目级已经做过(见 NO_RETRY_TYPES),这里不再整任务重跑
+    const attempts = NO_RETRY_TYPES.has(row.taskType) ? 1 : this.maxAttempts
+
+    for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
         if (attempt > 1) this.logger.warn(`任务 ${taskId} 重试第 ${attempt} 次`)
         await this.progress.begin(
@@ -132,8 +146,11 @@ export class WorkerService implements OnModuleDestroy {
       } catch (e) {
         lastError = e
         this.logger.warn(`任务 ${taskId} 第 ${attempt} 次执行失败: ${e instanceof Error ? e.message : e}`)
-        if (attempt < this.maxAttempts) await sleep(1000)
+        if (attempt < attempts) await sleep(1000)
       }
+    }
+    if (attempts === 1 && this.maxAttempts > 1) {
+      this.logger.warn(`任务 ${taskId}(${row.taskType})属于批量类型,不再整任务重试,已按失败落库`)
     }
 
     // 业务方法内部通常已标记失败;这里兜底,保证队列里的任务不会停在 running

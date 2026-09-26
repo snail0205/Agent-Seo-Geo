@@ -590,6 +590,11 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
+                  project_id: project.id,
+                  best_index: bestIndex,
+                  rag_chunks: contextChunks.length,
+                  // html 一并落库:异步对比结束后前端只能从 ai_tasks 取回候选版本,
+                  // 否则「预览 / 采用此版本」两个按钮都没有内容可用(同步路径不读这里)。
                   results: results.map((r) => ({
                     provider: r.provider,
                     model: r.model,
@@ -597,9 +602,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                     seo_score: r.seo.score,
                     geo_score: r.seo.geo.score,
                     latency_ms: r.latencyMs,
+                    html_chars: r.html.length,
+                    html: r.html,
+                    seo: r.seo,
                   })),
-                  best_index: bestIndex,
-                  rag_chunks: contextChunks.length,
                 } as any,
                 durationMs: Date.now() - start,
               },
@@ -719,9 +725,24 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
+                  // 汇总字段:任务中心/报表直接读,不解析大字段
                   geo_before_score: data.geo_before?.score ?? null,
                   geo_after_score: data.geo_after?.score ?? null,
                   changes: data.changes ?? [],
+                  html_chars: (data.html ?? '').length,
+                  // 完整产物:同步路径把结果放在 HTTP 响应体里,异步路径只有 ai_tasks
+                  // 这一处可回填,少了 html / audit_after 前端就无法预览与「保存为草稿」。
+                  // 代价是单行 jsonb 会带上正文(实测一篇 6~20KB);任务中心的输出面板
+                  // 已对长字符串做截断,避免整篇 HTML 铺满页面。
+                  html: data.html ?? '',
+                  geo_before: data.geo_before ?? null,
+                  geo_after: data.geo_after ?? null,
+                  audit_before: data.audit_before ?? null,
+                  audit_after: data.audit_after ?? null,
+                  provider: res.data?.provider ?? null,
+                  model: res.data?.model ?? null,
+                  project_id: project.id,
+                  latency_ms: res.duration_ms ?? Date.now() - start,
                 } as any,
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
