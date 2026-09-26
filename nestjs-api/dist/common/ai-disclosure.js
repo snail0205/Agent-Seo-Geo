@@ -1,7 +1,9 @@
 "use strict";
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.DEFAULT_AI_DISCLOSURE = exports.AI_DISCLOSURE_LABELS = exports.AI_DISCLOSURE_MODES = exports.LOW_CONFIDENCE_THRESHOLD = void 0;
+exports.DEFAULT_AI_DISCLOSURE = exports.AI_DISCLOSURE_LABELS = exports.AI_DISCLOSURE_MODES = exports.HUMAN_TRUST_ACTIONS = exports.LOW_CONFIDENCE_THRESHOLD = void 0;
 exports.scoreTrust = scoreTrust;
+exports.applyHumanAdjustment = applyHumanAdjustment;
+exports.trustFromStored = trustFromStored;
 exports.isAiDisclosureMode = isAiDisclosureMode;
 exports.normalizeAiDisclosure = normalizeAiDisclosure;
 exports.injectAiDisclosure = injectAiDisclosure;
@@ -48,8 +50,71 @@ function scoreTrust(input) {
         });
     }
     const penalty = reasons.reduce((sum, r) => sum + r.penalty, 0);
-    const confidence = Math.max(0, Math.min(100, 100 - penalty));
+    const confidence = clampConfidence(100 - penalty);
     return { confidence, lowConfidence: confidence <= exports.LOW_CONFIDENCE_THRESHOLD, reasons };
+}
+function clampConfidence(value) {
+    return Math.max(0, Math.min(100, Math.round(value)));
+}
+exports.HUMAN_TRUST_ACTIONS = {
+    human_reviewed: { label: '人工审核通过', credit: 20 },
+    human_rewrite: { label: '正文经人工改写', credit: 10 },
+    manual_override: { label: '人工复核后手工设定', credit: 0 },
+};
+function applyHumanAdjustment(current, input) {
+    const reasons = (current.reasons ?? []).filter((r) => !!r && typeof r.code === 'string');
+    if (input.kind === 'manual_override') {
+        const target = clampConfidence(Number(input.target ?? current.confidence));
+        const base = reasons.filter((r) => r.code !== 'manual_override');
+        const baseSum = base.reduce((sum, r) => sum + r.penalty, 0);
+        const previous = current.confidence;
+        const actor = input.actor ? `${input.actor} ` : '';
+        const next = [
+            ...base,
+            {
+                code: 'manual_override',
+                detail: `${actor}人工设定为 ${target} 分${input.note ? `:${input.note}` : ''}(原 ${previous} 分)`,
+                penalty: 100 - baseSum - target,
+            },
+        ];
+        const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0));
+        return { confidence, lowConfidence: confidence <= exports.LOW_CONFIDENCE_THRESHOLD, reasons: next };
+    }
+    const meta = exports.HUMAN_TRUST_ACTIONS[input.kind];
+    if (reasons.some((r) => r.code === input.kind)) {
+        const next = reasons.map((r) => r.code === input.kind ? { ...r, detail: `${input.actor ? `${input.actor} ` : ''}${meta.label}(可信度 +${meta.credit})` } : r);
+        const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0));
+        return { confidence, lowConfidence: confidence <= exports.LOW_CONFIDENCE_THRESHOLD, reasons: next };
+    }
+    const next = [
+        ...reasons,
+        {
+            code: input.kind,
+            detail: `${input.actor ? `${input.actor} ` : ''}${meta.label}(可信度 +${meta.credit})`,
+            penalty: -meta.credit,
+        },
+    ];
+    const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0));
+    return { confidence, lowConfidence: confidence <= exports.LOW_CONFIDENCE_THRESHOLD, reasons: next };
+}
+function trustFromStored(confidence, reasons) {
+    const list = Array.isArray(reasons)
+        ? reasons.filter((r) => r && typeof r.code === 'string' && typeof r.penalty === 'number')
+        : [];
+    const value = confidence == null ? null : clampConfidence(Number(confidence));
+    if (list.length === 0 && value != null) {
+        return {
+            confidence: value,
+            lowConfidence: value <= exports.LOW_CONFIDENCE_THRESHOLD,
+            reasons: [{ code: 'legacy_score', detail: '历史数据仅有分数,无扣分明细', penalty: 100 - value }],
+        };
+    }
+    const computed = clampConfidence(100 - list.reduce((sum, r) => sum + r.penalty, 0));
+    return {
+        confidence: value ?? computed,
+        lowConfidence: (value ?? computed) <= exports.LOW_CONFIDENCE_THRESHOLD,
+        reasons: list,
+    };
 }
 exports.AI_DISCLOSURE_MODES = ['none', 'meta', 'jsonld', 'visible'];
 exports.AI_DISCLOSURE_LABELS = {

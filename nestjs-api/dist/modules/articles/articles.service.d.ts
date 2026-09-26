@@ -34,12 +34,23 @@ export declare class ArticlesService {
         content_html?: string;
         review_notes?: string;
     }): Promise<Article>;
+    private adjustConfidenceFor;
+    adjustConfidence(id: number, dto: {
+        confidence: number;
+        note: string;
+    }, actor?: string | null): Promise<{
+        articleId: number;
+        confidence: number;
+        changed: boolean;
+        reasons: import("../../common/ai-disclosure").TrustReason[];
+        aiGenerated: boolean;
+    }>;
+    approve(id: number, note?: string): Promise<Article>;
     remove(id: number): Promise<{
         id: number;
     }>;
     private assertTransition;
     submitReview(id: number): Promise<Article>;
-    approve(id: number, note?: string): Promise<Article>;
     reject(id: number, note: string): Promise<Article>;
     publish(id: number, url?: string): Promise<Article>;
     generateOutline(dto: {

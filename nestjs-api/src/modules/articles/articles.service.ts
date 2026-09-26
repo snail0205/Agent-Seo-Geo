@@ -4,7 +4,13 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
   import { AiTask, Article, ArticleRevision } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
   import { TaskProgressService } from '../../common/task-progress.service'
-  import { scoreTrust, DEFAULT_AI_DISCLOSURE } from '../../common/ai-disclosure'
+  import {
+    applyHumanAdjustment,
+    DEFAULT_AI_DISCLOSURE,
+    scoreTrust,
+    trustFromStored,
+    type HumanTrustAction,
+  } from '../../common/ai-disclosure'
   import { ProjectsService } from '../projects/projects.service'
   import type { AuditIssue } from '../audits/audits.service'
 
@@ -50,7 +56,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       private async recordRevision(input: {
         articleId: number
         projectId?: number | null
-        kind: 'stage_regen' | 'manual_html' | 'status_reject'
+        kind: 'stage_regen' | 'manual_html' | 'status_reject' | 'confidence_adjust'
         stageKey?: string | null
         notes?: string | null
       }): Promise<void> {
@@ -102,7 +108,84 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             kind: 'manual_html',
             notes: '人工提交整篇正文',
           })
+          // 人工动过正文 → 可信度不再只是「生成时的依据」,补一条人工加分
+          await this.adjustConfidenceFor(id, 'human_rewrite', {})
         }
+        return this.findOne(id)
+      }
+
+      /**
+       * 人工修正可信度(审核通过 / 人工改写 / 手工设定)。
+       *
+       * 为什么要有这条入口:可信度原本是生成那一刻的「依据评分」,写完就冻结 ——
+       * 一篇因为素材库空而降级生成的文章,人工补齐事实并审核通过之后,分数却永远
+       * 停在 60,报表与文章库会一直把它当低可信度。人工动作必须能反映进这个数字,
+       * 而且必须留痕(谁、什么时候、依据是什么),否则分数就成了不可追溯的臆断。
+       */
+      private async adjustConfidenceFor(
+        articleId: number,
+        kind: HumanTrustAction,
+        opts: { target?: number; note?: string; actor?: string | null },
+      ) {
+        const article = await this.findOne(articleId)
+        const before = trustFromStored(article.confidence, article.confidenceReasons)
+        const after = applyHumanAdjustment(before, { kind, ...opts })
+        if (after.confidence === before.confidence && after.reasons.length === before.reasons.length) {
+          return { confidence: after.confidence, changed: false, reasons: after.reasons }
+        }
+        await this.articles.update(articleId, {
+          confidence: after.confidence,
+          // jsonb 数组过不了 TypeORM 的 DeepPartial 类型检查,整体断言(既有代码同样做法)
+          confidenceReasons: after.reasons,
+          confidenceAdjustedAt: new Date(),
+          confidenceAdjustedBy: opts.actor ?? null,
+        } as any)
+        await this.recordRevision({
+          articleId,
+          projectId: article.project?.id ?? null,
+          kind: 'confidence_adjust',
+          notes: `${kind}:${before.confidence} → ${after.confidence}${opts.note ? ` · ${opts.note}` : ''}`,
+        })
+        return { confidence: after.confidence, changed: true, reasons: after.reasons, before: before.confidence }
+      }
+
+      /** 对外的手工修正入口:目标分 + 必填说明 */
+      async adjustConfidence(
+        id: number,
+        dto: { confidence: number; note: string },
+        actor?: string | null,
+      ) {
+        const article = await this.findOne(id)
+        const target = Number(dto.confidence)
+        if (!Number.isFinite(target) || target < 0 || target > 100) {
+          throw new BadRequestException('可信度分数必须是 0~100 的整数')
+        }
+        const note = (dto.note ?? '').trim()
+        if (note.length < 4) throw new BadRequestException('人工修正可信度必须填写说明(至少 4 个字),用于回溯')
+        const result = await this.adjustConfidenceFor(id, 'manual_override', {
+          target: Math.round(target),
+          note,
+          actor: actor ?? null,
+        })
+        return {
+          articleId: id,
+          confidence: result.confidence,
+          changed: result.changed,
+          reasons: result.reasons,
+          aiGenerated: article.aiGenerated,
+        }
+      }
+
+      async approve(id: number, note?: string) {
+        const article = await this.findOne(id)
+        this.assertTransition(article, '审核通过', 'approved')
+        await this.articles.update(id, {
+          status: 'approved',
+          reviewNotes: note?.trim() || article.reviewNotes,
+          reviewedAt: new Date(),
+        })
+        // 审核通过 = 有人对内容负责了,给可信度加回一档(幂等:重复审核不叠加)
+        await this.adjustConfidenceFor(id, 'human_reviewed', { actor: note?.trim() ? `审核人:${note.trim()}` : null })
         return this.findOne(id)
       }
 
@@ -123,17 +206,6 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         const article = await this.findOne(id)
         this.assertTransition(article, '提交审核', 'in_review')
         await this.articles.update(id, { status: 'in_review' })
-        return this.findOne(id)
-      }
-
-      async approve(id: number, note?: string) {
-        const article = await this.findOne(id)
-        this.assertTransition(article, '审核通过', 'approved')
-        await this.articles.update(id, {
-          status: 'approved',
-          reviewNotes: note?.trim() || article.reviewNotes,
-          reviewedAt: new Date(),
-        })
         return this.findOne(id)
       }
 

@@ -84,7 +84,62 @@ let ArticlesService = class ArticlesService {
                 kind: 'manual_html',
                 notes: '人工提交整篇正文',
             });
+            await this.adjustConfidenceFor(id, 'human_rewrite', {});
         }
+        return this.findOne(id);
+    }
+    async adjustConfidenceFor(articleId, kind, opts) {
+        const article = await this.findOne(articleId);
+        const before = (0, ai_disclosure_1.trustFromStored)(article.confidence, article.confidenceReasons);
+        const after = (0, ai_disclosure_1.applyHumanAdjustment)(before, { kind, ...opts });
+        if (after.confidence === before.confidence && after.reasons.length === before.reasons.length) {
+            return { confidence: after.confidence, changed: false, reasons: after.reasons };
+        }
+        await this.articles.update(articleId, {
+            confidence: after.confidence,
+            confidenceReasons: after.reasons,
+            confidenceAdjustedAt: new Date(),
+            confidenceAdjustedBy: opts.actor ?? null,
+        });
+        await this.recordRevision({
+            articleId,
+            projectId: article.project?.id ?? null,
+            kind: 'confidence_adjust',
+            notes: `${kind}:${before.confidence} → ${after.confidence}${opts.note ? ` · ${opts.note}` : ''}`,
+        });
+        return { confidence: after.confidence, changed: true, reasons: after.reasons, before: before.confidence };
+    }
+    async adjustConfidence(id, dto, actor) {
+        const article = await this.findOne(id);
+        const target = Number(dto.confidence);
+        if (!Number.isFinite(target) || target < 0 || target > 100) {
+            throw new common_1.BadRequestException('可信度分数必须是 0~100 的整数');
+        }
+        const note = (dto.note ?? '').trim();
+        if (note.length < 4)
+            throw new common_1.BadRequestException('人工修正可信度必须填写说明(至少 4 个字),用于回溯');
+        const result = await this.adjustConfidenceFor(id, 'manual_override', {
+            target: Math.round(target),
+            note,
+            actor: actor ?? null,
+        });
+        return {
+            articleId: id,
+            confidence: result.confidence,
+            changed: result.changed,
+            reasons: result.reasons,
+            aiGenerated: article.aiGenerated,
+        };
+    }
+    async approve(id, note) {
+        const article = await this.findOne(id);
+        this.assertTransition(article, '审核通过', 'approved');
+        await this.articles.update(id, {
+            status: 'approved',
+            reviewNotes: note?.trim() || article.reviewNotes,
+            reviewedAt: new Date(),
+        });
+        await this.adjustConfidenceFor(id, 'human_reviewed', { actor: note?.trim() ? `审核人:${note.trim()}` : null });
         return this.findOne(id);
     }
     async remove(id) {
@@ -102,16 +157,6 @@ let ArticlesService = class ArticlesService {
         const article = await this.findOne(id);
         this.assertTransition(article, '提交审核', 'in_review');
         await this.articles.update(id, { status: 'in_review' });
-        return this.findOne(id);
-    }
-    async approve(id, note) {
-        const article = await this.findOne(id);
-        this.assertTransition(article, '审核通过', 'approved');
-        await this.articles.update(id, {
-            status: 'approved',
-            reviewNotes: note?.trim() || article.reviewNotes,
-            reviewedAt: new Date(),
-        });
         return this.findOne(id);
     }
     async reject(id, note) {

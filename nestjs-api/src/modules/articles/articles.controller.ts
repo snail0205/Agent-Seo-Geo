@@ -1,7 +1,11 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common'
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query, Req } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { ArrayNotEmpty, IsArray, IsBoolean, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator'
+import { ArrayNotEmpty, IsArray, IsBoolean, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, Max, Min, MinLength, ValidateNested } from 'class-validator'
+import type { Request } from 'express'
+import type { AuthUser } from '../auth/auth.service'
 import { ArticlesService } from './articles.service'
+
+type AuthedRequest = Request & { user?: AuthUser }
 
     export class OutlineDto {
       @IsString()
@@ -264,6 +268,20 @@ import { ArticlesService } from './articles.service'
       note?: string
     }
 
+    /** 人工修正可信度:目标分必填,说明必填(留痕用,也是回溯的唯一依据) */
+    export class AdjustConfidenceDto {
+      @Type(() => Number)
+      @IsInt()
+      @Min(0)
+      @Max(100)
+      confidence: number
+
+      @IsString()
+      @IsNotEmpty()
+      @MinLength(4)
+      note: string
+    }
+
     export class PublishDto {
       @IsOptional()
       @IsString()
@@ -361,6 +379,19 @@ import { ArticlesService } from './articles.service'
       @Post(':id/reject')
       reject(@Param('id', ParseIntPipe) id: number, @Body() dto: ReviewActionDto) {
         return this.articles.reject(id, dto.note ?? '')
+      }
+
+      /**
+       * 人工修正可信度(PRD 8.1 低可信度标记的可修复路径)。
+       * 审核通过、人工改写会自动加分;这里是「人已经核实过、就该是这个分」的手工入口。
+       */
+      @Post(':id/confidence')
+      adjustConfidence(
+        @Param('id', ParseIntPipe) id: number,
+        @Body() dto: AdjustConfidenceDto,
+        @Req() req: AuthedRequest,
+      ) {
+        return this.articles.adjustConfidence(id, dto, req.user?.email ?? null)
       }
 
       @Post(':id/publish')

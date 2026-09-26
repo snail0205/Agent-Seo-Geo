@@ -225,6 +225,14 @@ __decorate([
     __metadata("design:type", Object)
 ], Article.prototype, "confidenceReasons", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'confidence_adjusted_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "confidenceAdjustedAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'confidence_adjusted_by', type: 'varchar', length: 255, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "confidenceAdjustedBy", void 0);
+__decorate([
     (0, typeorm_1.Column)({ name: 'review_notes', type: 'text', nullable: true }),
     __metadata("design:type", Object)
 ], Article.prototype, "reviewNotes", void 0);

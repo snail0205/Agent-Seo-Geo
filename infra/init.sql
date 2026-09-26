@@ -2,7 +2,16 @@
 -- 兼容手动执行：psql -h localhost -p 5433 -U postgres -d seogeo -f infra/init.sql
 -- 幂等：全部使用 IF NOT EXISTS
 
-CREATE EXTENSION IF NOT EXISTS vector;
+-- pgvector 不是硬依赖:装了就用向量索引,没装就走 JSONB 存向量 + Python 侧算相似度
+-- (documents 表在下面按扩展是否存在二选一建表)。
+-- 这里必须吞掉异常:否则在一台没装 pgvector 的 Postgres 上,整个初始化脚本会直接中断,
+-- 连 CREATE TABLE 都执行不到(CI 里用纯 postgres 镜像时就会踩到)。
+DO $$
+BEGIN
+  CREATE EXTENSION IF NOT EXISTS vector;
+EXCEPTION WHEN OTHERS THEN
+  RAISE NOTICE 'pgvector 不可用,退化为 JSONB 向量存储:%', SQLERRM;
+END $$;
 
 -- 项目/站点
 CREATE TABLE IF NOT EXISTS projects (
@@ -147,9 +156,11 @@ CREATE TABLE IF NOT EXISTS model_configs (
 );
 
 -- 种子：Ollama 生成 + 向量模型（模型可稍后再 pull）
+-- 第二个 chat 模型是多模型对比(PRD 7.2)的前提:没有两条启用记录,对比面板直接不可用
 INSERT INTO model_configs (provider, model_name, base_url, capability, temperature, max_tokens, is_default, is_active)
 VALUES
     ('ollama', 'qwen3.5:0.8b',      'http://localhost:11434', 'chat',  0.7, 2048, true,  true),
+    ('ollama', 'llama3.2:1b',       'http://localhost:11434', 'chat',  0.7, 2048, false, true),
     ('ollama', 'nomic-embed-text','http://localhost:11434', 'embed', 0.0, 512,  false, true)
 ON CONFLICT (provider, model_name) DO NOTHING;
 
@@ -324,6 +335,9 @@ ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_generated       BOOLEAN NOT NUL
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_disclosure      VARCHAR(16);   -- none | meta | jsonld | visible
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_marked_at       TIMESTAMPTZ;   -- 最近一次注入披露标记的时间
 ALTER TABLE articles ADD COLUMN IF NOT EXISTS confidence_reasons JSONB;         -- [{code, detail, penalty}]
+-- 人工修正留痕:谁在什么时候动过可信度(审核通过/人工改写自动记,手工设定必填说明)
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS confidence_adjusted_at TIMESTAMPTZ;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS confidence_adjusted_by VARCHAR(255);
 
 -- 站点级披露策略:默认 meta(机器可读、不影响页面渲染),可显式关掉
 ALTER TABLE cms_sites ADD COLUMN IF NOT EXISTS ai_disclosure VARCHAR(16) NOT NULL DEFAULT 'meta';

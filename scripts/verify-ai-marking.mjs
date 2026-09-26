@@ -196,6 +196,63 @@ function pureAssertions() {
     `前端=[${feModes.join(',')}] 后端=[${mod.AI_DISCLOSURE_MODES.join(',')}]`,
   )
   check('A19 前端默认披露方式与后端一致', feDefault === mod.DEFAULT_AI_DISCLOSURE, `前端=${feDefault} 后端=${mod.DEFAULT_AI_DISCLOSURE}`)
+
+  // ---- 人工修正(PRD 8.1 低可信度标记的可修复路径) ----
+  const { applyHumanAdjustment, trustFromStored, HUMAN_TRUST_ACTIONS } = mod
+  const base = scoreTrust({ ragRequested: true, ragChunks: 0 })
+  const reviewed = applyHumanAdjustment(base, { kind: 'human_reviewed', actor: 'admin@user.com' })
+  check(
+    'A20 审核通过把低可信度抬到 80,并留下可读依据',
+    reviewed.confidence === 80 &&
+      !reviewed.lowConfidence &&
+      reviewed.reasons.some((r) => r.code === 'human_reviewed' && r.penalty === -20),
+    `60 → ${reviewed.confidence},原因 ${reviewed.reasons.map((r) => `${r.code}${r.penalty > 0 ? `-${r.penalty}` : `+${-r.penalty}`}`).join(' ')}`,
+  )
+  const reviewedTwice = applyHumanAdjustment(reviewed, { kind: 'human_reviewed' })
+  check('A21 同一人工动作重复触发不叠分(幂等)', reviewedTwice.confidence === reviewed.confidence, `仍为 ${reviewedTwice.confidence}`)
+
+  const rewritten = applyHumanAdjustment(reviewed, { kind: 'human_rewrite' })
+  check(
+    'A22 人工改写再叠加一档(80 → 90)',
+    rewritten.confidence === 90 && rewritten.reasons.length === 3,
+    `80 → ${rewritten.confidence}`,
+  )
+
+  const overridden = applyHumanAdjustment(rewritten, {
+    kind: 'manual_override',
+    target: 35,
+    note: '事实核对后下调',
+    actor: 'admin@user.com',
+  })
+  check(
+    'A23 手工设定精确生效,且能下调(人工也可能认为不可信)',
+    overridden.confidence === 35 && overridden.lowConfidence,
+    `90 → ${overridden.confidence},账本 ${overridden.reasons.map((r) => `${r.code}${r.penalty >= 0 ? `-${r.penalty}` : `+${-r.penalty}`}`).join(' ')}`,
+  )
+  const reOverridden = applyHumanAdjustment(overridden, { kind: 'manual_override', target: 88, note: '补齐来源后重新评估' })
+  check(
+    'A24 重复手工设定只保留一条 manual_override 且分数准确',
+    reOverridden.confidence === 88 &&
+      reOverridden.reasons.filter((r) => r.code === 'manual_override').length === 1 &&
+      reOverridden.reasons.some((r) => r.detail.includes('原 35 分')),
+    `35 → ${reOverridden.confidence}(记录差额与原分)`,
+  )
+  check(
+    'A25 账本自洽:confidence 恒等于 100 - sum(penalty)',
+    reOverridden.reasons.reduce((s, r) => s + r.penalty, 0) === 100 - reOverridden.confidence,
+    `sum=${reOverridden.reasons.reduce((s, r) => s + r.penalty, 0)} → ${reOverridden.confidence}`,
+  )
+  const legacy = trustFromStored(70, null)
+  check(
+    'A26 只有分数没有原因清单的历史数据可被修正(补一条 legacy_score)',
+    legacy.confidence === 70 && legacy.reasons[0]?.code === 'legacy_score',
+    `confidence=${legacy.confidence}`,
+  )
+  check(
+    'A27 人工动作的加分档位对外可读',
+    HUMAN_TRUST_ACTIONS.human_reviewed.credit === 20 && HUMAN_TRUST_ACTIONS.human_rewrite.credit === 10,
+    `审核 +${HUMAN_TRUST_ACTIONS.human_reviewed.credit} / 改写 +${HUMAN_TRUST_ACTIONS.human_rewrite.credit}`,
+  )
   console.log('')
 }
 
@@ -392,8 +449,8 @@ async function main() {
       `html=${got1?.html?.length ?? 0} 字符`,
     )
     check(
-      'B13 webhook 收到结构化合规副本(generated/lowConfidence/confidence)',
-      got1?.ai?.generated === true && got1.ai.lowConfidence === true && Number(got1.ai.confidence) === 60,
+      'B13 webhook 收到结构化合规副本(审核已把可信度抬到 80)',
+      got1?.ai?.generated === true && got1.ai.lowConfidence === false && Number(got1.ai.confidence) === 80,
       JSON.stringify(got1?.ai),
     )
 
@@ -455,8 +512,12 @@ async function main() {
     const coverMetric = kpi.compliance?.metrics?.find((m) => m.key === 'ai_disclosure_coverage')
     check(
       'B19 报表新增「低可信度内容占比」且与 PRD 六项指标分开统计',
-      !!lowMetric && lowMetric.samples >= 1 && lowMetric.actual === 100,
-      `samples=${lowMetric?.samples} actual=${lowMetric?.actual}% status=${lowMetric?.status}`,
+      !!lowMetric &&
+        lowMetric.samples >= 1 &&
+        // B6 的审核通过已经给这篇加回 20 分(80 分),所以此刻它不再算低可信度
+        lowMetric.actual === 0 &&
+        lowMetric.status === 'pass',
+      `samples=${lowMetric?.samples} actual=${lowMetric?.actual}% status=${lowMetric?.status}(审核已将 60 抬到 80)`,
     )
 
     // 覆盖率必须与文章数据自洽:分母=已对外发布的 AI 文章,分子=其中带披露的
@@ -488,6 +549,116 @@ async function main() {
       'B24 PRD 2.2 六项指标不受影响(仍为 6 条)',
       Array.isArray(kpi.metrics) && kpi.metrics.length === 6,
       `metrics=${kpi.metrics?.map((m) => m.key).join(',')}`,
+    )
+
+    // ---- 9. 人工修正可信度(PRD 8.1 低可信度的可修复路径) ----
+    const kpiBefore = unwrap((await call(`/api/reports/kpi?project_id=${projectId}`)).json)
+    const humanBefore = kpiBefore.metrics.find((m) => m.key === 'human_edit_rate')
+
+    const edited = unwrap(
+      (
+        await call(`/api/articles/${articleId}`, {
+          method: 'PATCH',
+          body: JSON.stringify({ content_html: `${articleAfterInternal.contentHtml}\n<p>人工补充来源说明。</p>` }),
+        })
+      ).json,
+    )
+    check(
+      'C1 人工改写正文 → 再自动加回一档(80 → 90)并留痕',
+      Number(edited.confidence) === 90 &&
+        (edited.confidenceReasons ?? []).some((r) => r.code === 'human_rewrite') &&
+        !!edited.confidenceAdjustedAt,
+      `confidence=${edited.confidence} 原因=${(edited.confidenceReasons ?? []).map((r) => r.code).join(',')}`,
+    )
+
+    const lowered = unwrap(
+      (
+        await call(`/api/articles/${articleId}/confidence`, {
+          method: 'POST',
+          body: JSON.stringify({ confidence: 35, note: '核对后发现关键数据无来源，先下调' }),
+        })
+      ).json,
+    )
+    check(
+      'C2 手工设定精确生效并可下调(90 → 35,重新标为低可信度)',
+      Number(lowered.confidence) === 35 && lowered.reasons.some((r) => r.code === 'manual_override'),
+      `confidence=${lowered.confidence}`,
+    )
+    const afterAdjust = unwrap((await call(`/api/articles/${articleId}`)).json)
+    check(
+      'C3 修正留痕可追溯(操作者 + 原因 + 时间)',
+      afterAdjust.confidenceAdjustedBy === email &&
+        afterAdjust.confidenceReasons.some((r) => r.code === 'manual_override' && r.detail.includes('admin@user.com')),
+      `by=${afterAdjust.confidenceAdjustedBy} detail="${afterAdjust.confidenceReasons.find((r) => r.code === 'manual_override')?.detail}"`,
+    )
+
+    const badNote = await call(`/api/articles/${articleId}/confidence`, {
+      method: 'POST',
+      body: JSON.stringify({ confidence: 90, note: '短' }),
+    })
+    const badScore = await call(`/api/articles/${articleId}/confidence`, {
+      method: 'POST',
+      body: JSON.stringify({ confidence: 130, note: '超出范围的分值' }),
+    })
+    check(
+      'C4 缺说明或分值越界一律拒绝(避免出现无法回溯的分数)',
+      badNote.status === 400 && badScore.status === 400,
+      `短说明=${badNote.status} 越界分值=${badScore.status}`,
+    )
+
+    const kpiAfter = unwrap((await call(`/api/reports/kpi?project_id=${projectId}`)).json)
+    const humanAfter = kpiAfter.metrics.find((m) => m.key === 'human_edit_rate')
+    check(
+      'C5 人工修改比例只认正文改写,不被可信度修正污染',
+      Number(humanAfter.details.manualHtmlSubmits) - Number(humanBefore.details.manualHtmlSubmits) === 1 &&
+        Number(humanAfter.details.rewrittenSections) === Number(humanBefore.details.rewrittenSections),
+      `整篇提交 +${Number(humanAfter.details.manualHtmlSubmits) - Number(humanBefore.details.manualHtmlSubmits)}(仅 1 次正文编辑),段落改写未变`,
+    )
+    const lowAfter = kpiAfter.compliance.metrics.find((m) => m.key === 'low_confidence_rate')
+    check(
+      'C6 修正后报表可信度口径同步(人工修正篇数被统计)',
+      Number(lowAfter.details.humanAdjusted) >= 1 && lowAfter.actual === 100,
+      `humanAdjusted=${lowAfter.details.humanAdjusted} actual=${lowAfter.actual}%`,
+    )
+
+    // 审核通过自动加分:另生成一篇走完整流程(提交审核 → 通过)
+    const gen2 = unwrap(
+      (
+        await call('/api/articles', {
+          method: 'POST',
+          body: JSON.stringify({
+            keyword: `${keyword} 审核路径`,
+            outline: { ...outline, title: '审核路径校验用文章' },
+            with_rag: true,
+            staged: false,
+            project_id: projectId,
+          }),
+        })
+      ).json,
+    )
+    const article2 = gen2.article.id
+    created.articles.push(article2)
+    check('C7 第二篇文章初始也是低可信度(60)', gen2.trust?.confidence === 60, `confidence=${gen2.trust?.confidence}`)
+    await call(`/api/articles/${article2}/submit`, { method: 'POST', body: JSON.stringify({}) })
+    const approved2 = unwrap(
+      (await call(`/api/articles/${article2}/approve`, { method: 'POST', body: JSON.stringify({ note: '人工核对通过' }) })).json,
+    )
+    check(
+      'C8 审核通过 → 可信度自动抬到 80 且不再标低可信度',
+      Number(approved2.confidence) === 80 &&
+        (approved2.confidenceReasons ?? []).some((r) => r.code === 'human_reviewed' && r.penalty === -20),
+      `60 → ${approved2.confidence}`,
+    )
+    const approvedAgain = unwrap(
+      (await call(`/api/articles/${article2}/confidence`, {
+        method: 'POST',
+        body: JSON.stringify({ confidence: 80, note: '再次确认分值不变' }),
+      })).json,
+    )
+    check(
+      'C9 修正到相同分值不会把人工加分算两遍',
+      Number(approvedAgain.confidence) === 80,
+      `仍为 ${approvedAgain.confidence}`,
     )
   } finally {
     if (KEEP) {

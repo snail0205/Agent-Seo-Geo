@@ -601,13 +601,15 @@ export class ReportsService {
     const rows = (await this.articles.query(
       `SELECT count(*)::int AS scored,
               count(*) FILTER (WHERE confidence <= $2)::int AS low,
-              count(*) FILTER (WHERE ai_generated)::int AS ai_generated
+              count(*) FILTER (WHERE ai_generated)::int AS ai_generated,
+              count(*) FILTER (WHERE confidence_adjusted_at IS NOT NULL)::int AS human_adjusted
          FROM articles WHERE ${where}`,
       params,
-    )) as Array<{ scored: number; low: number; ai_generated: number }>
+    )) as Array<{ scored: number; low: number; ai_generated: number; human_adjusted: number }>
     const scored = Number(rows[0]?.scored ?? 0)
     const low = Number(rows[0]?.low ?? 0)
     const aiGenerated = Number(rows[0]?.ai_generated ?? 0)
+    const humanAdjusted = Number(rows[0]?.human_adjusted ?? 0)
     const rate = scored ? Math.round((1000 * low) / scored) / 10 : null
     const unscored = Number(
       (
@@ -629,9 +631,9 @@ export class ReportsService {
       samples: scored,
       basis:
         `已评分文章 ${scored} 篇中低可信度(≤${LOW_CONFIDENCE_THRESHOLD} 分)${low} 篇(${rate ?? '—'}%);` +
-        `其中 AI 生成 ${aiGenerated} 篇` +
+        `其中 AI 生成 ${aiGenerated} 篇,经人工修正过可信度的 ${humanAdjusted} 篇` +
         (unscored > 0 ? `;另有 ${unscored} 篇历史文章没有可信度分(改动前生成),未计入分母` : ''),
-      details: { scored, lowConfidence: low, aiGenerated, unscored },
+      details: { scored, lowConfidence: low, aiGenerated, humanAdjusted, unscored },
     }
   }
 

@@ -17,7 +17,11 @@ export interface TrustReason {
   code: string
   /** 人类可读的说明,直接展示在文章库 tooltip 上 */
   detail: string
-  /** 扣分(正数) */
+  /**
+   * 对可信度的作用量:正数 = 扣分,负数 = 人工加回的分。
+   * 允许为负是为了让「生成依据」与「人工干预」共用同一份账本 ——
+   * confidence 恒等于 100 - sum(penalty),不会出现两套分数互相打架。
+   */
   penalty: number
 }
 
@@ -99,8 +103,115 @@ export function scoreTrust(input: TrustInput): TrustResult {
   }
 
   const penalty = reasons.reduce((sum, r) => sum + r.penalty, 0)
-  const confidence = Math.max(0, Math.min(100, 100 - penalty))
+  const confidence = clampConfidence(100 - penalty)
   return { confidence, lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD, reasons }
+}
+
+function clampConfidence(value: number): number {
+  return Math.max(0, Math.min(100, Math.round(value)))
+}
+
+// ---------- 人工修正 ----------
+
+/** 人工干预的种类。credit 为「加回多少分」,以负 penalty 形式记入原因清单 */
+export const HUMAN_TRUST_ACTIONS = {
+  /** 人工审核通过:审过的人对内容负责,给一个下限(60 → 80) */
+  human_reviewed: { label: '人工审核通过', credit: 20 },
+  /** 人工改写正文:整篇或分段重写后依据性提升 */
+  human_rewrite: { label: '正文经人工改写', credit: 10 },
+  /** 显式手工设定目标分:分值由人给,账本记录差额 */
+  manual_override: { label: '人工复核后手工设定', credit: 0 },
+} as const
+
+export type HumanTrustAction = keyof typeof HUMAN_TRUST_ACTIONS
+
+export interface HumanAdjustmentInput {
+  kind: HumanTrustAction
+  /** 仅 manual_override 使用:期望的目标分 */
+  target?: number
+  /** 说明(manual_override 必填,写进留痕) */
+  note?: string
+  /** 操作者(账号邮箱),写进原因与留痕 */
+  actor?: string | null
+}
+
+/**
+ * 把人工干预叠加到生成时的可信度账本上。
+ *
+ * 为什么用「负扣分」而不是另存一个人工分:可信度只应该有一个数字,但它必须能
+ * 回答「为什么是这个数」。把人工动作作为一条带负 penalty 的原因记进同一份清单,
+ * 分数与账本天然自洽(confidence = 100 - sum),审核通过从 60 抬到 80 时,
+ * 界面上能同时看到「检索无命中 -40」和「人工审核通过 +20」两条依据。
+ *
+ * 幂等:同一动作重复触发(例如正文被多次保存)不会叠加第二份加分。
+ */
+export function applyHumanAdjustment(current: TrustResult, input: HumanAdjustmentInput): TrustResult {
+  const reasons = (current.reasons ?? []).filter((r) => !!r && typeof r.code === 'string')
+
+  if (input.kind === 'manual_override') {
+    const target = clampConfidence(Number(input.target ?? current.confidence))
+    // 先摘掉上一次的人工设定,再按「差额」记账:重复设定永远只留一条 manual_override。
+    // 注意这里不能把差额算成「当前分 - 目标分」的简单差,因为其余原因的合计分可能
+    // 因为人工加分而超过 100(例如 60 分被审核抬到 80 再改写抬到 90),必须直接解
+    // 100 - (baseSum + penalty) = target 这个方程,否则重复设定后分数会漂移。
+    const base = reasons.filter((r) => r.code !== 'manual_override')
+    const baseSum = base.reduce((sum, r) => sum + r.penalty, 0)
+    const previous = current.confidence
+    const actor = input.actor ? `${input.actor} ` : ''
+    const next = [
+      ...base,
+      {
+        code: 'manual_override',
+        detail: `${actor}人工设定为 ${target} 分${input.note ? `:${input.note}` : ''}(原 ${previous} 分)`,
+        penalty: 100 - baseSum - target,
+      },
+    ]
+    const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0))
+    return { confidence, lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD, reasons: next }
+  }
+
+  const meta = HUMAN_TRUST_ACTIONS[input.kind]
+  if (reasons.some((r) => r.code === input.kind)) {
+    // 已有该动作:只刷新说明(操作者可能变了),不再加一次分
+    const next = reasons.map((r) =>
+      r.code === input.kind ? { ...r, detail: `${input.actor ? `${input.actor} ` : ''}${meta.label}(可信度 +${meta.credit})` } : r,
+    )
+    const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0))
+    return { confidence, lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD, reasons: next }
+  }
+
+  const next = [
+    ...reasons,
+    {
+      code: input.kind,
+      detail: `${input.actor ? `${input.actor} ` : ''}${meta.label}(可信度 +${meta.credit})`,
+      penalty: -meta.credit,
+    },
+  ]
+  const confidence = clampConfidence(100 - next.reduce((sum, r) => sum + r.penalty, 0))
+  return { confidence, lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD, reasons: next }
+}
+
+/** 从库里已有的分数 + 原因重建账本(供修正时叠加),原因缺失时以分数兜底 */
+export function trustFromStored(confidence: number | null, reasons: unknown): TrustResult {
+  const list = Array.isArray(reasons)
+    ? (reasons as TrustReason[]).filter((r) => r && typeof r.code === 'string' && typeof r.penalty === 'number')
+    : []
+  const value = confidence == null ? null : clampConfidence(Number(confidence))
+  if (list.length === 0 && value != null) {
+    // 老数据只有分数没有原因清单:补一条说明,避免修正后账本对不上分数
+    return {
+      confidence: value,
+      lowConfidence: value <= LOW_CONFIDENCE_THRESHOLD,
+      reasons: [{ code: 'legacy_score', detail: '历史数据仅有分数,无扣分明细', penalty: 100 - value }],
+    }
+  }
+  const computed = clampConfidence(100 - list.reduce((sum, r) => sum + r.penalty, 0))
+  return {
+    confidence: value ?? computed,
+    lowConfidence: (value ?? computed) <= LOW_CONFIDENCE_THRESHOLD,
+    reasons: list,
+  }
 }
 
 // ---------- 披露标记 ----------

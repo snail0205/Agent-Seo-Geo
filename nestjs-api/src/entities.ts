@@ -187,6 +187,13 @@
         @Column({ name: 'confidence_reasons', type: 'jsonb', nullable: true })
         confidenceReasons: Array<Record<string, unknown>> | null
 
+        /** 最近一次人工修正可信度的时间与操作者(审核通过/人工改写/手工设定都会写) */
+        @Column({ name: 'confidence_adjusted_at', type: 'timestamptz', nullable: true })
+        confidenceAdjustedAt: Date | null
+
+        @Column({ name: 'confidence_adjusted_by', type: 'varchar', length: 255, nullable: true })
+        confidenceAdjustedBy: string | null
+
         @Column({ name: 'review_notes', type: 'text', nullable: true })
         reviewNotes: string | null
 
@@ -270,10 +277,11 @@
      * 人工改写留痕。
      *
      * PRD 2.2 把「人工修改比例 <30%」定义为「以正文段落改写比例衡量」,而这需要
-     * 事件级数据才能算:只靠 articles 表看不出哪一段被人工重写过。这里记录三类事件:
-     * - stage_regen  : 人工针对某个章节重新生成(可定位到 stage_key → 段落)
-     * - manual_html   : 人工直接提交整篇正文(无法定位段落,单独统计)
-     * - status_reject: 审核驳回(意味着要返工,作为返工信号单独统计)
+     * 事件级数据才能算:只靠 articles 表看不出哪一段被人工重写过。这里记录四类事件:
+     * - stage_regen     : 人工针对某个章节重新生成(可定位到 stage_key → 段落)
+     * - manual_html     : 人工直接提交整篇正文(无法定位段落,单独统计)
+     * - status_reject   : 审核驳回(意味着要返工,作为返工信号单独统计)
+     * - confidence_adjust: 人工修正可信度(不计入人工修改比例,只作为合规回溯凭据)
      */
     @Entity('article_revisions')
     export class ArticleRevision {
@@ -298,7 +306,7 @@
       })
       projectId: number | null
 
-      /** stage_regen | manual_html | status_reject */
+      /** stage_regen | manual_html | status_reject | confidence_adjust */
       @Column({ length: 32 })
       kind: string
 

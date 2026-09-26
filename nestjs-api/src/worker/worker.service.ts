@@ -57,10 +57,12 @@ export class WorkerService implements OnModuleDestroy {
     if (this.running) return
     this.running = true
 
-    await this.queue.recoverOrphans(this.workerId)
+    const orphans = await this.queue.recoverOrphans(this.workerId)
+    const { requeued, failed } = await this.settleOrphans(orphans)
     const reclaimed = await this.reclaim()
     this.logger.log(
-      `worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`,
+      `worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,` +
+        `回收僵尸任务 ${reclaimed} 个,重启前在途 ${orphans.length} 个(重放 ${requeued} / 判失败 ${failed})`,
     )
     this.logger.log(`批量类型不做整任务重试(条目级已收敛): ${[...NO_RETRY_TYPES].join(', ')}`)
 
@@ -92,10 +94,52 @@ export class WorkerService implements OnModuleDestroy {
     return ids.length
   }
 
+  /**
+   * 处理「重启前还挂在自己名下」的任务。
+   *
+   * 三种情况必须分开处置,不能一律重放也不能一律丢弃:
+   * - queued/pending:进程在领取后、真正开始前就死了 → 安全重放;
+   * - running:任务执行到一半被打断 → **不重放**(重放会重复消耗算力,也可能写出
+   *   半截数据),但必须给一个明确终态。之前这里只是把它放回队列,run() 又因为
+   *   DB 是 running 而跳过,结果任务从队列消失、行永远停在 running,用户既看不到
+   *   失败原因也没法在任务中心重试;
+   * - 其它(已完成/失败/取消):崩溃发生在写终态之后、ack 之前 → 直接丢弃即可。
+   */
+  private async settleOrphans(ids: number[]): Promise<{ requeued: number; failed: number }> {
+    let requeued = 0
+    let failed = 0
+    for (const taskId of ids) {
+      const row = await this.progress.load(taskId)
+      if (!row) {
+        this.logger.warn(`重启回收:任务 ${taskId} 已不存在,丢弃`)
+        continue
+      }
+      if (row.status === 'queued' || row.status === 'pending') {
+        await this.queue.enqueue(taskId)
+        requeued += 1
+        continue
+      }
+      if (row.status === 'running') {
+        await this.progress.fail(
+          taskId,
+          `worker ${this.workerId} 重启导致任务中断(未自动重放,避免重复消耗算力);` +
+            `如需重跑请在任务中心重新发起`,
+        )
+        failed += 1
+        this.logger.warn(`重启回收:任务 ${taskId} 执行中被中断,已标记失败`)
+        continue
+      }
+      this.logger.log(`重启回收:任务 ${taskId} 已是终态 ${row.status},丢弃`)
+    }
+    return { requeued, failed }
+  }
+
   private async loop(slot: string): Promise<void> {
     while (this.running) {
       try {
-        await this.queue.heartbeat(slot, `并发槽 ${slot}`)
+        // 心跳按「实例」登记而不是按槽位:运维看到的应该是"N 个 worker 在线",
+        // 而不是"N 个并发槽"(stats.workers 直接来自这些键)
+        await this.queue.heartbeat(this.workerId, `并发 ${this.concurrency}`)
         const taskId = await this.queue.claim(slot, 5)
         if (taskId == null) continue
         try {

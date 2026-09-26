@@ -140,20 +140,34 @@ export class QueueService implements OnModuleDestroy {
   }
 
   /**
-   * 启动时回收自己名下的在途任务(同一 WORKER_ID 重启)。
-   * 只回收到 pending,不直接执行:让 claim 重新走一遍,保持单一入口。
+   * 取出自己名下的在途任务(同一 WORKER_ID 重启)。
+   *
+   * 必须按前缀扫 processing:<workerId>* —— 并发槽把它自己的在途任务放在
+   * processing:<workerId>#<slot> 下(见 claim),只查精确 key 会一个都看不到:
+   * 同 ID 重启时被中断的任务既不会被重放、也不会被判失败,直接变成 running 幽灵。
+   * 这个 bug 只有"杀掉 worker 再重启"的演练才会暴露,单跑任务永远看不到。
+   *
+   * 只「取出」不「处理」:是否重放由调用方按 DB 状态决定(见 worker.service)。
    */
-  async recoverOrphans(workerId: string): Promise<number> {
+  async recoverOrphans(workerId: string): Promise<number[]> {
     const conn = this.client('cmd')
-    const key = processingKey(workerId)
-    let moved = 0
-    for (;;) {
-      const raw = await conn.rpoplpush(key, PENDING_KEY)
-      if (!raw) break
-      moved += 1
+    // workerId 来自环境变量,顺手把 glob 元字符转义掉,避免误扫别的 worker
+    const pattern = `seogeo:q:ai:processing:${workerId.replace(/[*?[\]]/g, '?')}*`
+    const keys = await conn.keys(pattern)
+    const ids: number[] = []
+    for (const key of keys) {
+      for (;;) {
+        const raw = await conn.rpop(key)
+        if (!raw) break
+        const taskId = Number(raw)
+        if (Number.isFinite(taskId)) ids.push(taskId)
+        await conn.zrem(LEASE_KEY, raw)
+      }
     }
-    if (moved > 0) this.logger.warn(`worker ${workerId} 启动回收在途任务 ${moved} 个`)
-    return moved
+    if (ids.length > 0) {
+      this.logger.warn(`worker ${workerId} 启动发现自己的在途任务 ${ids.length} 个: ${ids.join(', ')}`)
+    }
+    return ids
   }
 
   /**

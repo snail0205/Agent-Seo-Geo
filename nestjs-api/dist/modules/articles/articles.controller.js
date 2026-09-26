@@ -11,8 +11,9 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
+var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ArticlesController = exports.PublishDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagClearDto = exports.RagSourceDeleteDto = exports.RagIndexTextDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
+exports.ArticlesController = exports.PublishDto = exports.AdjustConfidenceDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagClearDto = exports.RagSourceDeleteDto = exports.RagIndexTextDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
@@ -335,6 +336,22 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], ReviewActionDto.prototype, "note", void 0);
+class AdjustConfidenceDto {
+}
+exports.AdjustConfidenceDto = AdjustConfidenceDto;
+__decorate([
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    (0, class_validator_1.Min)(0),
+    (0, class_validator_1.Max)(100),
+    __metadata("design:type", Number)
+], AdjustConfidenceDto.prototype, "confidence", void 0);
+__decorate([
+    (0, class_validator_1.IsString)(),
+    (0, class_validator_1.IsNotEmpty)(),
+    (0, class_validator_1.MinLength)(4),
+    __metadata("design:type", String)
+], AdjustConfidenceDto.prototype, "note", void 0);
 class PublishDto {
 }
 exports.PublishDto = PublishDto;
@@ -400,6 +417,9 @@ let ArticlesController = class ArticlesController {
     }
     reject(id, dto) {
         return this.articles.reject(id, dto.note ?? '');
+    }
+    adjustConfidence(id, dto, req) {
+        return this.articles.adjustConfidence(id, dto, req.user?.email ?? null);
     }
     publish(id, dto) {
         return this.articles.publish(id, dto.url);
@@ -535,6 +555,15 @@ __decorate([
     __metadata("design:paramtypes", [Number, ReviewActionDto]),
     __metadata("design:returntype", void 0)
 ], ArticlesController.prototype, "reject", null);
+__decorate([
+    (0, common_1.Post)(':id/confidence'),
+    __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Body)()),
+    __param(2, (0, common_1.Req)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, AdjustConfidenceDto, typeof (_a = typeof AuthedRequest !== "undefined" && AuthedRequest) === "function" ? _a : Object]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "adjustConfidence", null);
 __decorate([
     (0, common_1.Post)(':id/publish'),
     __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),

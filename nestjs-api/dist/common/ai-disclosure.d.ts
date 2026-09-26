@@ -17,6 +17,29 @@ export interface TrustResult {
     reasons: TrustReason[];
 }
 export declare function scoreTrust(input: TrustInput): TrustResult;
+export declare const HUMAN_TRUST_ACTIONS: {
+    readonly human_reviewed: {
+        readonly label: "人工审核通过";
+        readonly credit: 20;
+    };
+    readonly human_rewrite: {
+        readonly label: "正文经人工改写";
+        readonly credit: 10;
+    };
+    readonly manual_override: {
+        readonly label: "人工复核后手工设定";
+        readonly credit: 0;
+    };
+};
+export type HumanTrustAction = keyof typeof HUMAN_TRUST_ACTIONS;
+export interface HumanAdjustmentInput {
+    kind: HumanTrustAction;
+    target?: number;
+    note?: string;
+    actor?: string | null;
+}
+export declare function applyHumanAdjustment(current: TrustResult, input: HumanAdjustmentInput): TrustResult;
+export declare function trustFromStored(confidence: number | null, reasons: unknown): TrustResult;
 export declare const AI_DISCLOSURE_MODES: readonly ["none", "meta", "jsonld", "visible"];
 export type AiDisclosureMode = (typeof AI_DISCLOSURE_MODES)[number];
 export declare const AI_DISCLOSURE_LABELS: Record<AiDisclosureMode, string>;

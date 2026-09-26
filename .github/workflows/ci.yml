@@ -1,0 +1,172 @@
+name: CI
+
+# 这套流水线此前完全不存在:仓库里没有任何自动化检查,校验靠人肉敲命令。
+# 现在的分工是——
+#   static      : 类型检查 + 构建(不需要任何服务,最快,先给反馈)
+#   integration : PG + Redis 起真实依赖,AI 服务用桩顶替(无 GPU / 无 Ollama),
+#                 跑三套端到端校验:内容可信度与合规标记 / 异步长任务 / 队列并发实测
+#   ui          : 在上面基础上再跑无头 Chrome 点击校验(依赖 runner 自带 Chrome)
+# 三者的入口都是 scripts/ci-local.mjs —— 本地 `node scripts/ci-local.mjs` 跑的是同一套,
+# 避免出现"CI 里跑的和本地跑的不是一回事"。
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  NODE_VERSION: '24'
+  # 桩服务用的内部令牌;真机由 .env 提供,CI 里显式给出
+  INTERNAL_API_TOKEN: dev-internal-token
+  CMS_SECRET_KEY: ci-cms-secret-key-0123456789ab
+  AI_SERVICE_URL: http://127.0.0.1:8100
+  PUBLIC_BASE_URL: http://localhost:3000
+  # 全新库里没有任何用户,登录态由这个引导账号创建(密码需 ≥8 位)
+  BOOTSTRAP_ADMIN_EMAIL: admin@user.com
+  BOOTSTRAP_ADMIN_PASSWORD: '12345678'
+  # 校验脚本用的账号;仅测试数据,不涉及任何真实凭据
+  SEOGEO_EMAIL: admin@user.com
+  SEOGEO_PASSWORD: '12345678'
+
+jobs:
+  static:
+    name: 类型检查与构建
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            nestjs-api/package-lock.json
+            frontend/package-lock.json
+      - name: 安装依赖(后端)
+        working-directory: nestjs-api
+        run: npm ci
+      - name: 安装依赖(前端)
+        working-directory: frontend
+        run: npm ci
+      - name: 后端类型检查
+        working-directory: nestjs-api
+        run: npx tsc --noEmit
+      - name: 后端构建
+        working-directory: nestjs-api
+        run: npm run build
+      - name: 前端类型检查与生产构建
+        working-directory: frontend
+        run: npm run build
+
+  integration:
+    name: 端到端校验(桩 AI 服务)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        # 带 pgvector 的镜像:init.sql 会优先启用向量扩展
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seogeo
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/seogeo
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            nestjs-api/package-lock.json
+            frontend/package-lock.json
+      - name: 安装依赖
+        run: |
+          (cd nestjs-api && npm ci)
+          (cd frontend && npm ci)
+      - name: 初始化数据库
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
+      - name: 跑 CI 等价流水线(构建 + 三套端到端校验)
+        # 队列批次在 CI 里放小一点:100 个任务的实测由本地/发布前跑,CI 只保证不回归
+        run: node scripts/ci-local.mjs --batch=25
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-logs
+          path: .tmp-ci-logs/
+          if-no-files-found: ignore
+
+  ui:
+    name: 浏览器点击校验
+    runs-on: ubuntu-latest
+    needs: integration
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seogeo
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/seogeo
+      REDIS_URL: redis://localhost:6379
+      # ubuntu runner 自带 Chrome;显式指出来,免得脚本按 Windows 路径找不到
+      CHROME_PATH: /usr/bin/google-chrome
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            nestjs-api/package-lock.json
+            frontend/package-lock.json
+      - name: 安装依赖
+        run: |
+          (cd nestjs-api && npm ci)
+          (cd frontend && npm ci)
+      - name: 初始化数据库
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
+      - name: 无头浏览器点击校验
+        run: xvfb-run -a node scripts/ci-local.mjs --batch=10 --ui
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-logs
+          path: .tmp-ci-logs/
+          if-no-files-found: ignore

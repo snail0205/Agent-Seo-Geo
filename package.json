@@ -1,0 +1,13 @@
+{
+  "name": "seogeo-agent",
+  "private": true,
+  "description": "SeoGeo Agent 仓库级入口:只放跨子项目的脚本,依赖都在 nestjs-api / frontend 里",
+  "scripts": {
+    "ci": "node scripts/ci-local.mjs",
+    "ci:ui": "node scripts/ci-local.mjs --ui",
+    "verify:ai-marking": "node scripts/verify-ai-marking.mjs",
+    "verify:async-longtasks": "node scripts/verify-async-longtasks.mjs",
+    "verify:queue": "node scripts/verify-queue-concurrency.mjs",
+    "stub:ai": "node scripts/stub-ai-service.mjs"
+  }
+}

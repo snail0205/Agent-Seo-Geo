@@ -28,6 +28,7 @@ export declare class WorkerService implements OnModuleDestroy {
     stop(): Promise<void>;
     onModuleDestroy(): Promise<void>;
     private reclaim;
+    private settleOrphans;
     private loop;
     private run;
     private dispatch;

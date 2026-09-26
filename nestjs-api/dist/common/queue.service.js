@@ -98,17 +98,24 @@ let QueueService = QueueService_1 = class QueueService {
     }
     async recoverOrphans(workerId) {
         const conn = this.client('cmd');
-        const key = processingKey(workerId);
-        let moved = 0;
-        for (;;) {
-            const raw = await conn.rpoplpush(key, PENDING_KEY);
-            if (!raw)
-                break;
-            moved += 1;
+        const pattern = `seogeo:q:ai:processing:${workerId.replace(/[*?[\]]/g, '?')}*`;
+        const keys = await conn.keys(pattern);
+        const ids = [];
+        for (const key of keys) {
+            for (;;) {
+                const raw = await conn.rpop(key);
+                if (!raw)
+                    break;
+                const taskId = Number(raw);
+                if (Number.isFinite(taskId))
+                    ids.push(taskId);
+                await conn.zrem(LEASE_KEY, raw);
+            }
         }
-        if (moved > 0)
-            this.logger.warn(`worker ${workerId} 启动回收在途任务 ${moved} 个`);
-        return moved;
+        if (ids.length > 0) {
+            this.logger.warn(`worker ${workerId} 启动发现自己的在途任务 ${ids.length} 个: ${ids.join(', ')}`);
+        }
+        return ids;
     }
     async reclaimStale(leaseMs, isStillQueued) {
         const conn = this.client('cmd');

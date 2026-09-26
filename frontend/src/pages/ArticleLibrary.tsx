@@ -35,6 +35,8 @@ import { useCallback, useEffect, useState } from "react"
     aiGenerated: boolean
     confidence: number | null
     confidenceReasons: TrustReason[] | null
+    confidenceAdjustedAt: string | null
+    confidenceAdjustedBy: string | null
     aiDisclosure: string | null
     aiMarkedAt: string | null
     project?: { id: number; name: string } | null
@@ -130,6 +132,11 @@ import { useCallback, useEffect, useState } from "react"
     const [publishRecords, setPublishRecords] = useState<PublishRecordRow[]>([])
     // 合规复查用:只看低可信度的文章
     const [lowOnly, setLowOnly] = useState(false)
+    // 人工修正可信度:目标分 + 必填说明
+    const [adjusting, setAdjusting] = useState(false)
+    const [adjustScore, setAdjustScore] = useState("")
+    const [adjustNote, setAdjustNote] = useState("")
+    const [adjustBusy, setAdjustBusy] = useState(false)
 
     const { currentProjectId } = useProject()
 
@@ -190,6 +197,9 @@ import { useCallback, useEffect, useState } from "react"
       // 已发布过的文章沿用上次的披露方式,否则回落到全局默认
       setPublishDisclosure(a.aiDisclosure ?? DEFAULT_AI_DISCLOSURE)
       setCmsSiteId("")
+      setAdjusting(false)
+      setAdjustNote("")
+      setAdjustScore(a.confidence != null ? String(Number(a.confidence)) : "")
     }
 
     const closeDetail = () => {
@@ -270,6 +280,39 @@ import { useCallback, useEffect, useState } from "react"
           body: JSON.stringify({ title: editTitle, content_html: editHtml }),
         }),
       )
+
+    /**
+     * 人工修正可信度。审核通过 / 人工改写会自动加分,这里处理「人已经核实过、
+     * 分数就该是某个值」的情况 —— 说明是必填的,它就是这次修正的唯一回溯依据。
+     */
+    const doAdjustConfidence = async () => {
+      if (!selected) return
+      const target = Number(adjustScore)
+      if (!Number.isFinite(target) || target < 0 || target > 100) {
+        setActionError("可信度分数需要是 0~100 的整数")
+        return
+      }
+      if (adjustNote.trim().length < 4) {
+        setActionError("请填写修正说明(至少 4 个字),用于回溯")
+        return
+      }
+      setAdjustBusy(true)
+      setActionError(null)
+      try {
+        await api(`/api/articles/${selected.id}/confidence`, {
+          method: "POST",
+          body: JSON.stringify({ confidence: Math.round(target), note: adjustNote.trim() }),
+        })
+        setAdjusting(false)
+        setAdjustNote("")
+        await load()
+        await runAction(async () => {})
+      } catch (e) {
+        setActionError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setAdjustBusy(false)
+      }
+    }
 
     const filtered = articles.filter((a) => {
       if (filter !== "all" && a.status !== filter) return false
@@ -568,14 +611,69 @@ import { useCallback, useEffect, useState } from "react"
                     <ul className="mt-2 space-y-1">
                       {selected.confidenceReasons.map((r) => (
                         <li key={r.code} className="flex items-start gap-1.5 text-xs text-slate-600">
-                          <span className="mt-[3px] size-1.5 shrink-0 rounded-full bg-amber-500" />
+                          <span
+                            className={cn(
+                              "mt-[3px] size-1.5 shrink-0 rounded-full",
+                              r.penalty < 0 ? "bg-emerald-500" : "bg-amber-500",
+                            )}
+                          />
                           <span>
                             {r.detail}
-                            <span className="ml-1 text-slate-400">(-{r.penalty})</span>
+                            <span className={cn("ml-1", r.penalty < 0 ? "text-emerald-600" : "text-slate-400")}>
+                              ({r.penalty > 0 ? `-${r.penalty}` : `+${Math.abs(r.penalty)}`})
+                            </span>
                           </span>
                         </li>
                       ))}
                     </ul>
+                  )}
+
+                  <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-200/70 pt-2">
+                    <p className="text-[11px] text-slate-400">
+                      {selected.confidenceAdjustedAt
+                        ? `人工修正过：${fmtDate(selected.confidenceAdjustedAt)}${selected.confidenceAdjustedBy ? ` · ${selected.confidenceAdjustedBy}` : ""}`
+                        : "可信度来自生成时的依据；审核通过或人工改写会自动加分"}
+                    </p>
+                    {!adjusting && (
+                      <Button size="sm" variant="outline" onClick={() => setAdjusting(true)} disabled={busy}>
+                        人工修正可信度
+                      </Button>
+                    )}
+                  </div>
+
+                  {adjusting && (
+                    <div className="mt-2 space-y-2 rounded-md bg-white/70 p-2 ring-1 ring-slate-200">
+                      <div className="flex flex-wrap items-end gap-2">
+                        <label className="text-xs">
+                          <span className="block text-slate-500">目标分（0~100）</span>
+                          <Input
+                            className="mt-1 w-24 bg-white"
+                            value={adjustScore}
+                            onChange={(e) => setAdjustScore(e.target.value)}
+                            inputMode="numeric"
+                            placeholder="80"
+                          />
+                        </label>
+                        <label className="min-w-[240px] flex-1 text-xs">
+                          <span className="block text-slate-500">修正说明（必填，会写进留痕）</span>
+                          <Input
+                            className="mt-1 bg-white"
+                            value={adjustNote}
+                            onChange={(e) => setAdjustNote(e.target.value)}
+                            placeholder="例如：已补齐数据来源并人工核对事实"
+                          />
+                        </label>
+                      </div>
+                      <div className="flex justify-end gap-2">
+                        <Button size="sm" variant="outline" onClick={() => setAdjusting(false)} disabled={adjustBusy}>
+                          取消
+                        </Button>
+                        <Button size="sm" onClick={() => void doAdjustConfidence()} disabled={adjustBusy}>
+                          {adjustBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
+                          提交修正
+                        </Button>
+                      </div>
+                    </div>
                   )}
                 </div>
 

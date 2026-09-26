@@ -1,0 +1,342 @@
+/**
+ * CI 等价的本地流水线(没有 GPU / 没有 Ollama 也能跑完整套校验)。
+ *
+ * 为什么要这个东西:仓库此前零自动化测试,校验全靠人肉敲命令 —— 一旦换了机器或者
+ * 隔几天再回来,就没人能确定"上次那套东西还是好的"。这里把校验固化成一条命令,
+ * GitHub Actions 的 workflow 只是调同一脚本,两边行为一致,不会出现"CI 里跑的和
+ * 本地跑的不是一回事"。
+ *
+ * 依赖:PostgreSQL(已建表)+ Redis;AI 服务用桩顶替(scripts/stub-ai-service.mjs),
+ * 因此不需要模型与 GPU。浏览器校验需要本机 Chrome,用 --ui 打开。
+ *
+ * 用法:
+ *   node scripts/ci-local.mjs                 # 静态检查 + API 端到端 + 队列实测
+ *   node scripts/ci-local.mjs --batch=25      # 队列实测用小批量(CI 更快)
+ *   node scripts/ci-local.mjs --ui            # 额外跑浏览器点击校验
+ *   node scripts/ci-local.mjs --skip-build    # 跳过构建(已经构建过)
+ */
+import { spawn, spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
+import { fileURLToPath } from 'node:url'
+import { mkdirSync, openSync, closeSync, existsSync, readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const require = createRequire(import.meta.url)
+const ROOT = fileURLToPath(new URL('../', import.meta.url))
+const LOG_DIR = fileURLToPath(new URL('../.tmp-ci-logs/', import.meta.url))
+
+/**
+ * 本地跑的时候连接串都在 .env 里(CI 里由 workflow 直接注入环境变量)。
+ * 只补空缺,不覆盖已有变量:CI/命令行显式导出的值优先级更高。
+ */
+function loadDotEnv() {
+  const file = `${ROOT}.env`
+  if (!existsSync(file)) return 0
+  let loaded = 0
+  for (const raw of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const line = raw.trim()
+    if (!line || line.startsWith('#')) continue
+    const eq = line.indexOf('=')
+    if (eq <= 0) continue
+    const key = line.slice(0, eq).trim()
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) continue
+    if (process.env[key] !== undefined) continue
+    let value = line.slice(eq + 1).trim()
+    if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
+      value = value.slice(1, -1)
+    }
+    process.env[key] = value
+    loaded += 1
+  }
+  return loaded
+}
+
+const args = process.argv.slice(2)
+const hasFlag = (name) => args.includes(`--${name}`)
+const flagValue = (name, fallback) => {
+  const hit = args.find((a) => a.startsWith(`--${name}=`))
+  return hit ? hit.split('=')[1] : fallback
+}
+
+const BATCH = flagValue('batch', process.env.QUEUE_BATCH || '100')
+const WITH_UI = hasFlag('ui')
+const SKIP_BUILD = hasFlag('skip-build')
+const API_PORT = Number(flagValue('api-port', process.env.PORT || 3000))
+const STUB_PORT = Number(flagValue('stub-port', 8100))
+const WEB_PORT = Number(flagValue('web-port', 5600))
+const CDP_PORT = Number(flagValue('cdp-port', 9222))
+const CHROME = process.env.CHROME_PATH || 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe'
+
+const steps = []
+const children = []
+
+function step(name, ok, detail = '') {
+  steps.push({ name, ok, detail })
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  → ${detail}` : ''}`)
+}
+
+function info(msg) {
+  console.log(`      ${msg}`)
+}
+
+function run(cmd, cmdArgs, { cwd = ROOT, env = {}, label, allowFail = false, shell = false } = {}) {
+  const started = Date.now()
+  const res = spawnSync(cmd, cmdArgs, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: 'inherit',
+    // 只有 npm/npx 这类 .cmd 包装器才需要 shell;走 shell 时绝对路径里的空格会把命令拆坏
+    // (node.exe 在 "C:\Program Files\..." 下,一旦被拆就变成 'C:\Program' is not recognized)
+    shell,
+  })
+  const ms = Date.now() - started
+  const ok = res.status === 0
+  if (label) step(label, ok || allowFail, `${ok ? '通过' : `退出码 ${res.status}`} · ${(ms / 1000).toFixed(1)}s`)
+  return ok
+}
+
+function startProcess(label, cmd, cmdArgs, { cwd = ROOT, env = {}, shell = false } = {}) {
+  mkdirSync(LOG_DIR, { recursive: true })
+  const logPath = `${LOG_DIR}${label}-${Date.now()}.log`
+  const fd = openSync(logPath, 'a')
+  const child = spawn(cmd, cmdArgs, {
+    cwd,
+    env: { ...process.env, ...env },
+    // 输出落盘而不是走管道:受限环境下 spawn 管道可能被拦,日志落盘也更好排查
+    stdio: ['ignore', fd, fd],
+    // 只有 npm 这类 .cmd 包装器才需要 shell;走 shell 时绝对路径里的空格会把命令拆坏
+    shell,
+  })
+  child.on('error', (e) => console.error(`${label} 启动失败: ${e.message}`))
+  child.on('exit', () => {
+    try {
+      closeSync(fd)
+    } catch {
+      /* 已关闭 */
+    }
+  })
+  children.push({ label, child, logPath })
+  return child
+}
+
+async function stopAll() {
+  for (const c of children) {
+    if (c.child.exitCode === null) {
+      try {
+        c.child.kill('SIGTERM')
+      } catch {
+        /* 可能已退出 */
+      }
+    }
+  }
+  await delay(1500)
+  for (const c of children) {
+    if (c.child.exitCode === null) {
+      try {
+        c.child.kill('SIGKILL')
+      } catch {
+        /* 忽略 */
+      }
+    }
+  }
+  children.length = 0
+}
+
+async function stopProcess(label) {
+  const idx = children.findIndex((c) => c.label === label)
+  if (idx < 0) return false
+  const c = children[idx]
+  if (c.child.exitCode === null) {
+    c.child.kill('SIGTERM')
+    const deadline = Date.now() + 10000
+    while (c.child.exitCode === null && Date.now() < deadline) await delay(200)
+    if (c.child.exitCode === null) c.child.kill('SIGKILL')
+  }
+  children.splice(idx, 1)
+  return true
+}
+
+async function waitForHttp(url, { timeoutMs = 60000, expect = 200 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url)
+      if (res.status === expect) return true
+    } catch {
+      /* 还没起来 */
+    }
+    await delay(500)
+  }
+  return false
+}
+
+/** 等某个子进程的日志里出现关键字(用于探活"不经 HTTP 的进程",例如 worker) */
+async function waitForLog(label, pattern, timeoutMs = 30000) {
+  const entry = children.find((c) => c.label === label)
+  if (!entry) return false
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      if (pattern.test(readFileSync(entry.logPath, 'utf8'))) return true
+    } catch {
+      /* 日志还没落盘 */
+    }
+    if (entry.child.exitCode !== null) return false
+    await delay(300)
+  }
+  return false
+}
+
+async function preflight() {
+  const databaseUrl = process.env.DATABASE_URL
+  if (!databaseUrl) {
+    step('前置检查:DATABASE_URL 已配置', false, '缺少 DATABASE_URL,请参考 .env.example')
+    return false
+  }
+  try {
+    const { Client } = require('../nestjs-api/node_modules/pg')
+    const client = new Client({ connectionString: databaseUrl })
+    await client.connect()
+    const cols = await client.query(
+      `SELECT column_name FROM information_schema.columns
+        WHERE table_name = 'articles' AND column_name IN ('ai_generated','ai_disclosure','confidence_reasons','confidence_adjusted_at')`,
+    )
+    const names = cols.rows.map((r) => r.column_name)
+    const redis = require('../nestjs-api/node_modules/ioredis')
+    const r = new redis(process.env.REDIS_URL || 'redis://localhost:6379', { maxRetriesPerRequest: 1 })
+    await r.ping()
+    await r.quit()
+    await client.end()
+    step('前置检查:PostgreSQL 可连且表结构已迁移', names.length === 4, `已就位字段 ${names.length}/4`)
+    step('前置检查:Redis 可连', true)
+    return names.length === 4
+  } catch (e) {
+    step('前置检查:PostgreSQL / Redis 可连', false, e instanceof Error ? e.message : String(e))
+    return false
+  }
+}
+
+async function main() {
+  const loaded = loadDotEnv()
+  console.log(`CI 等价流水线:批次 ${BATCH}${WITH_UI ? ' + 浏览器校验' : ''}${loaded ? `(已从 .env 补入 ${loaded} 个变量)` : ''}\n`)
+
+  if (!(await preflight())) {
+    console.log('\n前置检查未通过,后续步骤无法执行')
+    process.exitCode = 1
+    return
+  }
+
+  // ---------- 1. 静态检查与构建 ----------
+  if (!SKIP_BUILD) {
+    run('npx', ['tsc', '--noEmit'], { cwd: `${ROOT}nestjs-api`, label: 'nestjs-api 类型检查(tsc --noEmit)', shell: true })
+    run('npm', ['run', 'build'], { cwd: `${ROOT}nestjs-api`, label: 'nestjs-api 构建(nest build)', shell: true })
+    run('npx', ['tsc', '-b'], { cwd: `${ROOT}frontend`, label: 'frontend 类型检查(tsc -b)', shell: true })
+    run('npm', ['run', 'build'], { cwd: `${ROOT}frontend`, label: 'frontend 生产构建(tsc -b + vite build)', shell: true })
+  } else {
+    info('--skip-build:跳过构建')
+  }
+
+  // ---------- 2. 起桩 AI 服务 + API + worker ----------
+  const stubEnv = {
+    STUB_PORT: String(STUB_PORT),
+    INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+    STUB_RAG_HITS: process.env.STUB_RAG_HITS || '0',
+  }
+  startProcess('stub-ai', process.execPath, ['scripts/stub-ai-service.mjs'], { env: stubEnv })
+  const stubOk = await waitForHttp(`http://127.0.0.1:${STUB_PORT}/healthz`)
+  step('桩 AI 服务启动(替代 Ollama,无 GPU 依赖)', stubOk, `http://127.0.0.1:${STUB_PORT}/healthz`)
+  if (!stubOk) throw new Error('桩 AI 服务未就绪')
+
+  const apiEnv = {
+    PORT: String(API_PORT),
+    AI_SERVICE_URL: `http://127.0.0.1:${STUB_PORT}`,
+    AUTH_DEV_BYPASS: 'false',
+    PUBLIC_BASE_URL: `http://localhost:${API_PORT}`,
+  }
+  startProcess('api', process.execPath, ['dist/main.js'], { cwd: `${ROOT}nestjs-api`, env: apiEnv })
+  const apiOk = await waitForHttp(`http://127.0.0.1:${API_PORT}/api/auth/status`)
+  step('BFF 启动', apiOk, `http://127.0.0.1:${API_PORT}/api`)
+  if (!apiOk) throw new Error('BFF 未就绪')
+
+  // 长任务校验需要有人消费队列;队列实测则要求"入队时没有任何 worker"以便观测积压,
+  // 所以这个 worker 在跑队列实测之前会被显式停掉(见下面 stopProcess)
+  const workerEnv = { ...apiEnv, WORKER_ID: 'ci-w1', WORKER_CONCURRENCY: '1', WORKER_SWEEP_MS: '2000' }
+  startProcess('worker', process.execPath, ['dist/worker.js'], { cwd: `${ROOT}nestjs-api`, env: workerEnv })
+  // 不能拿 /api/tasks/stats 探活:它需要登录态,匿名请求只会得到 401。
+  // 直接看 worker 自己的启动日志更可靠(它不经 HTTP,只往文件里写)。
+  const workerUp = await waitForLog('worker', /WorkerService\]/, 45000)
+  step('worker 启动(异步长任务的消费者)', workerUp, 'WORKER_ID=ci-w1')
+
+  const scriptEnv = {
+    API_BASE: `http://127.0.0.1:${API_PORT}`,
+    QUEUE_BATCH: String(BATCH),
+    // worker 子进程是校验脚本再拉起的,必须把桩地址一并传下去,否则它会去找真 ai-service
+    AI_SERVICE_URL: `http://127.0.0.1:${STUB_PORT}`,
+    INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+    DATABASE_URL: process.env.DATABASE_URL,
+    REDIS_URL: process.env.REDIS_URL,
+    CHROME_PATH: CHROME,
+  }
+  const scripts = [
+    { file: 'scripts/verify-ai-marking.mjs', name: '内容可信度与 AI 合规标记校验' },
+    { file: 'scripts/verify-async-longtasks.mjs', name: '异步长任务校验(入队→进度→产物)' },
+  ]
+  for (const s of scripts) {
+    run(process.execPath, [s.file], { env: scriptEnv, label: s.name })
+  }
+
+  // 队列实测要求独占队列:先停掉常驻 worker,由它自己按场景拉起/杀掉 worker
+  await stopProcess('worker')
+  await delay(1000)
+  run(process.execPath, ['scripts/verify-queue-concurrency.mjs'], {
+    env: scriptEnv,
+    label: `队列并发实测(${BATCH} 个任务)`,
+  })
+
+  // ---------- 4. 可选的浏览器校验 ----------
+  if (WITH_UI) {
+    if (!existsSync(CHROME)) {
+      step('浏览器校验', false, `找不到 Chrome(${CHROME}),可用 CHROME_PATH 指定`)
+    } else {
+      startProcess('vite', 'npm', ['run', 'dev', '--', '--port', String(WEB_PORT)], { cwd: `${ROOT}frontend`, shell: true })
+      const webOk = await waitForHttp(`http://localhost:${WEB_PORT}/`)
+      step('前端 dev server 启动', webOk, `http://localhost:${WEB_PORT}`)
+      const profile = fileURLToPath(new URL('../.tmp-ci-logs/chrome-profile/', import.meta.url))
+      mkdirSync(profile, { recursive: true })
+      startProcess('chrome', CHROME, [
+        '--headless=new',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--disable-gpu',
+        `--remote-debugging-port=${CDP_PORT}`,
+        `--user-data-dir=${profile}`,
+        'about:blank',
+      ])
+      const cdpOk = await waitForHttp(`http://127.0.0.1:${CDP_PORT}/json/version`)
+      step('无头 Chrome 就绪(CDP)', cdpOk, `ws://127.0.0.1:${CDP_PORT}`)
+      if (webOk && cdpOk) {
+        const uiEnv = { ...scriptEnv, UI_BASE: `http://localhost:${WEB_PORT}`, CDP_BASE: `http://127.0.0.1:${CDP_PORT}` }
+        run(process.execPath, ['scripts/ui-check-ai-marking.mjs'], { env: uiEnv, label: '浏览器:文章库/设置/报告' })
+        run(process.execPath, ['scripts/ui-check-async.mjs'], { env: uiEnv, label: '浏览器:后台执行长任务' })
+      }
+    }
+  }
+
+  await stopAll()
+
+  const failed = steps.filter((s) => !s.ok)
+  console.log(`\n流水线结果:${steps.length - failed.length}/${steps.length} 通过`)
+  for (const f of failed) console.log(`  失败:${f.name}${f.detail ? ` · ${f.detail}` : ''}`)
+  if (failed.length) process.exitCode = 1
+}
+
+main()
+  .catch(async (e) => {
+    step('流水线自身异常', false, e instanceof Error ? e.message : String(e))
+    await stopAll()
+    process.exitCode = 1
+  })
+  .finally(() => {
+    // 子进程如果还活着会拖住退出
+    void stopAll()
+  })

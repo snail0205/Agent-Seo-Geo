@@ -124,6 +124,17 @@ async function main() {
   if (!cookie) throw new Error('登录响应没有下发会话 Cookie')
   console.log(`已登录 ${email},会话已建立\n`)
 
+  // 先确认有人在消费队列:没有 worker 时任务会一直停在 queued,SSE 会等满超时才失败,
+  // 在 CI 里就是白等十几分钟才报错。这里提前判掉,报错信息直接指向该起什么。
+  const preStats = unwrap((await call('/api/tasks/stats')).json)
+  const online = preStats?.queue?.workers ?? []
+  if (online.length === 0) {
+    console.error('没有在线 worker:异步任务不会被消费。请先启动 worker(node dist/worker.js),或直接跑 node scripts/ci-local.mjs')
+    process.exitCode = 1
+    return
+  }
+  console.log(`在线 worker:${online.join(', ')}\n`)
+
   // ---------- 1. geo_enhance 异步 ----------
   const articles = (await call('/api/articles?project_id=1')).json
   const list = articles?.data ?? articles ?? []

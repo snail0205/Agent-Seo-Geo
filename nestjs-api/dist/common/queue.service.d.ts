@@ -23,7 +23,7 @@ export declare class QueueService implements OnModuleDestroy {
     enqueue(taskId: number): Promise<number>;
     claim(workerId: string, timeoutSeconds?: number): Promise<number | null>;
     ack(workerId: string, taskId: number): Promise<void>;
-    recoverOrphans(workerId: string): Promise<number>;
+    recoverOrphans(workerId: string): Promise<number[]>;
     reclaimStale(leaseMs: number, isStillQueued: (taskId: number) => Promise<boolean>): Promise<number[]>;
     heartbeat(workerId: string, note?: string): Promise<void>;
     publish(event: TaskEvent): Promise<void>;

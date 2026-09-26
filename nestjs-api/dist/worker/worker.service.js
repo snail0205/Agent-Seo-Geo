@@ -45,9 +45,11 @@ let WorkerService = WorkerService_1 = class WorkerService {
         if (this.running)
             return;
         this.running = true;
-        await this.queue.recoverOrphans(this.workerId);
+        const orphans = await this.queue.recoverOrphans(this.workerId);
+        const { requeued, failed } = await this.settleOrphans(orphans);
         const reclaimed = await this.reclaim();
-        this.logger.log(`worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,回收僵尸任务 ${reclaimed} 个`);
+        this.logger.log(`worker ${this.workerId} 启动:并发 ${this.concurrency},最多尝试 ${this.maxAttempts} 次,` +
+            `回收僵尸任务 ${reclaimed} 个,重启前在途 ${orphans.length} 个(重放 ${requeued} / 判失败 ${failed})`);
         this.logger.log(`批量类型不做整任务重试(条目级已收敛): ${[...NO_RETRY_TYPES].join(', ')}`);
         this.slots = Array.from({ length: this.concurrency }, (_, i) => this.loop(`${this.workerId}#${i + 1}`));
         this.sweeper = setInterval(() => {
@@ -72,10 +74,35 @@ let WorkerService = WorkerService_1 = class WorkerService {
         const ids = await this.queue.reclaimStale(this.leaseMs, (taskId) => this.progress.isStillQueued(taskId));
         return ids.length;
     }
+    async settleOrphans(ids) {
+        let requeued = 0;
+        let failed = 0;
+        for (const taskId of ids) {
+            const row = await this.progress.load(taskId);
+            if (!row) {
+                this.logger.warn(`重启回收:任务 ${taskId} 已不存在,丢弃`);
+                continue;
+            }
+            if (row.status === 'queued' || row.status === 'pending') {
+                await this.queue.enqueue(taskId);
+                requeued += 1;
+                continue;
+            }
+            if (row.status === 'running') {
+                await this.progress.fail(taskId, `worker ${this.workerId} 重启导致任务中断(未自动重放,避免重复消耗算力);` +
+                    `如需重跑请在任务中心重新发起`);
+                failed += 1;
+                this.logger.warn(`重启回收:任务 ${taskId} 执行中被中断,已标记失败`);
+                continue;
+            }
+            this.logger.log(`重启回收:任务 ${taskId} 已是终态 ${row.status},丢弃`);
+        }
+        return { requeued, failed };
+    }
     async loop(slot) {
         while (this.running) {
             try {
-                await this.queue.heartbeat(slot, `并发槽 ${slot}`);
+                await this.queue.heartbeat(this.workerId, `并发 ${this.concurrency}`);
                 const taskId = await this.queue.claim(slot, 5);
                 if (taskId == null)
                     continue;

@@ -44,6 +44,8 @@ export declare class Article {
     aiDisclosure: string | null;
     aiMarkedAt: Date | null;
     confidenceReasons: Array<Record<string, unknown>> | null;
+    confidenceAdjustedAt: Date | null;
+    confidenceAdjustedBy: string | null;
     reviewNotes: string | null;
     reviewedAt: Date | null;
     publishedUrl: string | null;

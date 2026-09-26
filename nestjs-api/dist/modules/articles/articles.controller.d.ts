@@ -1,4 +1,9 @@
+import type { Request } from 'express';
+import type { AuthUser } from '../auth/auth.service';
 import { ArticlesService } from './articles.service';
+type AuthedRequest = Request & {
+    user?: AuthUser;
+};
 export declare class OutlineDto {
     keyword: string;
     intent?: string;
@@ -95,6 +100,10 @@ export declare class UpdateArticleDto {
 }
 export declare class ReviewActionDto {
     note?: string;
+}
+export declare class AdjustConfidenceDto {
+    confidence: number;
+    note: string;
 }
 export declare class PublishDto {
     url?: string;
@@ -259,5 +268,13 @@ export declare class ArticlesController {
     submit(id: number): Promise<import("../../entities").Article>;
     approve(id: number, dto: ReviewActionDto): Promise<import("../../entities").Article>;
     reject(id: number, dto: ReviewActionDto): Promise<import("../../entities").Article>;
+    adjustConfidence(id: number, dto: AdjustConfidenceDto, req: AuthedRequest): Promise<{
+        articleId: number;
+        confidence: number;
+        changed: boolean;
+        reasons: import("../../common/ai-disclosure").TrustReason[];
+        aiGenerated: boolean;
+    }>;
     publish(id: number, dto: PublishDto): Promise<import("../../entities").Article>;
 }
+export {};
