@@ -11,6 +11,12 @@ import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
 import { Article, CmsPublishRecord, CmsSite } from '../../entities'
 import { decryptSecret, encryptSecret, secretStorageMode } from '../../common/secret-box'
+import {
+  AI_DISCLOSURE_LABELS,
+  injectAiDisclosure,
+  LOW_CONFIDENCE_THRESHOLD,
+  normalizeAiDisclosure,
+} from '../../common/ai-disclosure'
 import { publisherFor, PUBLISHER_KINDS, type CmsSiteConfig, type PublishInput } from './cms-publishers'
 
 export interface SiteView {
@@ -23,6 +29,8 @@ export interface SiteView {
   /** 只回传「是否已配置密钥」,绝不回传密钥本身 */
   hasSecret: boolean
   defaultStatus: string
+  /** 该站点的 AI 披露策略(none | meta | jsonld | visible) */
+  aiDisclosure: string
   isActive: boolean
   createdAt: Date
 }
@@ -55,7 +63,15 @@ export class CmsService implements OnModuleInit {
 
   async createSite(
     projectId: number,
-    dto: { name: string; kind: string; base_url?: string; username?: string; secret?: string; default_status?: string },
+    dto: {
+      name: string
+      kind: string
+      base_url?: string
+      username?: string
+      secret?: string
+      default_status?: string
+      ai_disclosure?: string
+    },
   ): Promise<SiteView> {
     this.assertKind(dto.kind)
     const name = (dto.name || '').trim()
@@ -72,6 +88,8 @@ export class CmsService implements OnModuleInit {
         username: dto.username?.trim() || null,
         secretCipher: encryptSecret(dto.secret),
         defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
+        // 默认 meta:合规优先,机器可读标记不影响页面渲染
+        aiDisclosure: normalizeAiDisclosure(dto.ai_disclosure),
         isActive: true,
       }),
     )
@@ -80,7 +98,15 @@ export class CmsService implements OnModuleInit {
 
   async updateSite(
     id: number,
-    dto: { name?: string; base_url?: string; username?: string; secret?: string; default_status?: string; is_active?: boolean },
+    dto: {
+      name?: string
+      base_url?: string
+      username?: string
+      secret?: string
+      default_status?: string
+      ai_disclosure?: string
+      is_active?: boolean
+    },
   ): Promise<SiteView> {
     const site = await this.sites.findOne({ where: { id } })
     if (!site) throw new NotFoundException('站点不存在')
@@ -90,6 +116,7 @@ export class CmsService implements OnModuleInit {
     // 传空字符串表示清空密钥;不传则保持原值(避免前端把掩码回写覆盖真密钥)
     if (dto.secret !== undefined) site.secretCipher = dto.secret ? encryptSecret(dto.secret) : null
     if (dto.default_status !== undefined) site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft'
+    if (dto.ai_disclosure !== undefined) site.aiDisclosure = normalizeAiDisclosure(dto.ai_disclosure, site.aiDisclosure as never)
     if (dto.is_active !== undefined) site.isActive = dto.is_active
     return this.toView(await this.sites.save(site))
   }
@@ -108,9 +135,23 @@ export class CmsService implements OnModuleInit {
     return { siteId: id, kind: site.kind, ...outcome }
   }
 
+  /** 站点当前的 AI 披露策略(供前端在选择发布目标时回显默认值) */
+  async siteDisclosure(id: number): Promise<{ siteId: number; aiDisclosure: string; label: string }> {
+    const site = await this.loadConfig(id)
+    const mode = normalizeAiDisclosure(site.aiDisclosure)
+    return { siteId: id, aiDisclosure: mode, label: AI_DISCLOSURE_LABELS[mode] }
+  }
+
   // ---------- 发布 ----------
 
-  async publishArticle(input: { articleId: number; siteId: number; status?: 'draft' | 'publish'; slug?: string }) {
+  async publishArticle(input: {
+    articleId: number
+    siteId: number
+    status?: 'draft' | 'publish'
+    slug?: string
+    /** 单次发布的披露方式覆盖(不传则用站点策略);只在文章确实是 AI 生成时生效 */
+    ai_disclosure?: string
+  }) {
     const article = await this.articles.findOne({
       where: { id: input.articleId },
       relations: { project: true, keyword: true },
@@ -126,14 +167,36 @@ export class CmsService implements OnModuleInit {
     const projectId = article.project?.id ?? null
     if (projectId == null) throw new BadRequestException('文章缺少项目归属,无法发布')
 
+    // AI 披露(PRD 11 合规)。两条硬规则:
+    // 1) 只对「模型参与过生成」的文章标注 —— 给人工写的文章贴 AI 标签是另一种失真;
+    // 2) 披露方式由站点策略决定,单次发布可覆盖,但已注入过的内容不重复注入(幂等)。
+    const generated = article.aiGenerated === true
+    const mode = generated
+      ? normalizeAiDisclosure(input.ai_disclosure, normalizeAiDisclosure(site.aiDisclosure))
+      : 'none'
+    const lowConfidence = article.confidence != null && Number(article.confidence) <= LOW_CONFIDENCE_THRESHOLD
+    const disclosure = injectAiDisclosure(article.contentHtml, mode, {
+      generatedAt: article.createdAt,
+      confidence: article.confidence,
+      lowConfidence,
+    })
+
     const outline = (article.outlineJson ?? {}) as Record<string, unknown>
     const payload: PublishInput = {
       articleId: article.id,
       title: article.title?.trim() || (article.keyword?.keyword ?? `Article ${article.id}`),
-      html: article.contentHtml,
+      html: disclosure.html,
       slug: input.slug?.trim() || this.slugify(article.title, article.keyword?.keyword, article.id),
       status: input.status ?? (site.defaultStatus === 'publish' ? 'publish' : 'draft'),
       excerpt: (outline.meta_description as string) ?? null,
+      ai: generated
+        ? {
+            generated: true,
+            disclosure: disclosure.applied,
+            confidence: article.confidence != null ? Number(article.confidence) : null,
+            lowConfidence,
+          }
+        : null,
     }
 
     const started = Date.now()
@@ -151,6 +214,14 @@ export class CmsService implements OnModuleInit {
       } else if (outcome.remoteUrl) {
         await this.articles.update(article.id, { publishedUrl: outcome.remoteUrl })
       }
+      // 文章上留一份「已注入的披露方式」快照:同一篇文章可能发到多个站点,
+      // 这里记录最近一次,完整历史在发布记录里
+      if (generated && disclosure.applied !== 'none') {
+        await this.articles.update(article.id, {
+          aiDisclosure: disclosure.applied,
+          aiMarkedAt: new Date(),
+        })
+      }
 
       const record = await this.records.save(
         this.records.create({
@@ -161,10 +232,14 @@ export class CmsService implements OnModuleInit {
           remoteId: outcome.remoteId,
           remoteUrl: outcome.remoteUrl,
           status: 'success',
+          disclosure: generated ? disclosure.applied : null,
           durationMs,
         }),
       )
-      this.logger.log(`发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})`)
+      this.logger.log(
+        `发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})` +
+          (generated ? `,AI 披露=${disclosure.applied}${disclosure.markers.length ? ` [${disclosure.markers.join(',')}]` : ''}` : ',非 AI 生成,不标注'),
+      )
       return {
         recordId: record.id,
         status: 'success',
@@ -173,6 +248,15 @@ export class CmsService implements OnModuleInit {
         remoteUrl: outcome.remoteUrl,
         articleStatus: payload.status === 'publish' ? 'published' : article.status,
         durationMs,
+        ai: {
+          generated,
+          disclosure: generated ? disclosure.applied : 'none',
+          disclosureLabel: generated ? AI_DISCLOSURE_LABELS[disclosure.applied] : '非 AI 生成,未标注',
+          markers: disclosure.markers,
+          alreadyMarked: disclosure.alreadyMarked,
+          confidence: article.confidence != null ? Number(article.confidence) : null,
+          lowConfidence,
+        },
       }
     } catch (e) {
       const message = e instanceof Error ? e.message : String(e)
@@ -186,6 +270,7 @@ export class CmsService implements OnModuleInit {
           siteKind: site.kind,
           status: 'failed',
           errorMessage: message,
+          disclosure: generated ? disclosure.applied : null,
           durationMs,
         }),
       )
@@ -233,6 +318,7 @@ export class CmsService implements OnModuleInit {
       username: site.username,
       secret,
       defaultStatus: site.defaultStatus,
+      aiDisclosure: site.aiDisclosure,
     }
   }
 
@@ -259,6 +345,7 @@ export class CmsService implements OnModuleInit {
       username: row.username,
       hasSecret: !!row.secretCipher,
       defaultStatus: row.defaultStatus,
+      aiDisclosure: normalizeAiDisclosure(row.aiDisclosure),
       isActive: row.isActive,
       createdAt: row.createdAt,
     }

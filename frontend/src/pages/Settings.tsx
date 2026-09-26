@@ -4,6 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { api } from "@/lib/api"
+import { AI_DISCLOSURE_LABELS, AI_DISCLOSURE_OPTIONS, DEFAULT_AI_DISCLOSURE } from "@/lib/ai-disclosure"
 import { isAdmin, useAuth } from "@/lib/auth"
 import { useProject } from "@/lib/project"
 import { cn } from "@/lib/utils"
@@ -47,6 +48,8 @@ interface CmsSiteRow {
   username: string | null
   hasSecret: boolean
   defaultStatus: string
+  /** AI 披露策略(none | meta | jsonld | visible),PRD 11 合规 */
+  aiDisclosure: string
   isActive: boolean
 }
 
@@ -147,6 +150,8 @@ export default function Settings() {
   const [newSiteUser, setNewSiteUser] = useState("")
   const [newSiteSecret, setNewSiteSecret] = useState("")
   const [newSiteStatus, setNewSiteStatus] = useState("draft")
+  // AI 披露策略:默认 meta(合规优先),站点级配置会在每次发布时套用
+  const [newSiteDisclosure, setNewSiteDisclosure] = useState<string>(DEFAULT_AI_DISCLOSURE)
   const [cmsBusy, setCmsBusy] = useState(false)
 
   const loadCmsSites = useCallback(async () => {
@@ -182,6 +187,7 @@ export default function Settings() {
           username: newSiteUser.trim() || undefined,
           secret: newSiteSecret || undefined,
           default_status: newSiteStatus,
+          ai_disclosure: newSiteDisclosure,
         }),
       })
       setNotice(`已添加发布目标「${newSiteName.trim()}」`)
@@ -236,6 +242,25 @@ export default function Settings() {
         method: "PATCH",
         body: JSON.stringify({ project_id: currentProjectId, is_active: !site.isActive }),
       })
+      await loadCmsSites()
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setCmsBusy(false)
+    }
+  }
+
+  /** 改披露策略:就地 PATCH,不必删站点重建(凭证不会被动到) */
+  async function setCmsDisclosure(site: CmsSiteRow, mode: string) {
+    if (!currentProjectId) return
+    setCmsBusy(true)
+    setError(null)
+    try {
+      await api(`/api/cms/sites/${site.id}`, {
+        method: "PATCH",
+        body: JSON.stringify({ project_id: currentProjectId, ai_disclosure: mode }),
+      })
+      setNotice(`「${site.name}」的 AI 披露方式已改为 ${AI_DISCLOSURE_LABELS[mode] ?? mode}`)
       await loadCmsSites()
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -550,6 +575,24 @@ export default function Settings() {
                       {s.username ? ` · ${s.username}` : ""} · 默认推送为 {s.defaultStatus === "publish" ? "发布" : "草稿"}
                     </p>
                   )}
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                    <span>AI 披露方式</span>
+                    <select
+                      value={s.aiDisclosure}
+                      disabled={cmsBusy}
+                      onChange={(e) => void setCmsDisclosure(s, e.target.value)}
+                      className="h-7 rounded-md border border-slate-200 bg-white px-1.5 text-[11px] text-slate-700"
+                    >
+                      {AI_DISCLOSURE_OPTIONS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                    <span className="text-slate-400">
+                      发布 AI 生成的文章时注入；人工手写的文章不会被标注
+                    </span>
+                  </div>
                   {cmsTest[s.id] && <p className="mt-1 text-[11px] text-slate-600">{cmsTest[s.id]}</p>}
                 </div>
               ))}
@@ -589,7 +632,21 @@ export default function Settings() {
               onChange={(e) => setNewSiteSecret(e.target.value)}
               className="sm:col-span-2"
             />
-            <Button onClick={() => void addCmsSite()} disabled={cmsBusy || !newSiteName.trim()}>
+            <label className="flex flex-col gap-1">
+              <span className="text-[11px] text-slate-500">AI 披露方式</span>
+              <select
+                value={newSiteDisclosure}
+                onChange={(e) => setNewSiteDisclosure(e.target.value)}
+                className="h-8 rounded-lg border border-slate-200 bg-white px-2 text-[13px] text-slate-700"
+              >
+                {AI_DISCLOSURE_OPTIONS.map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <Button className="sm:col-span-2" onClick={() => void addCmsSite()} disabled={cmsBusy || !newSiteName.trim()}>
               {cmsBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
               添加发布目标
             </Button>
@@ -597,6 +654,7 @@ export default function Settings() {
           <p className="text-[11px] text-slate-400">
             WordPress 需在「用户资料 → 应用程序密码」生成应用密码；Webhook 会把文章以 JSON POST 到接收地址
             （带 <code>Authorization: Bearer &lt;令牌&gt;</code>），便于接 n8n / Zapier / 自建构建钩子。
+            AI 披露方式决定发布时往正文里注入什么标记（PRD 11 合规），可在列表里随时改。
           </p>
         </CardContent>
       </Card>

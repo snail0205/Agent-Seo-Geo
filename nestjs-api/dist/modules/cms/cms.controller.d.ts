@@ -13,6 +13,7 @@ export declare class CreateCmsSiteDto {
     username?: string;
     secret?: string;
     default_status?: string;
+    ai_disclosure?: string;
 }
 export declare class UpdateCmsSiteDto {
     project_id: number;
@@ -21,6 +22,7 @@ export declare class UpdateCmsSiteDto {
     username?: string;
     secret?: string;
     default_status?: string;
+    ai_disclosure?: string;
     is_active?: boolean;
 }
 export declare class CmsProjectRefDto {
@@ -32,6 +34,7 @@ export declare class PublishArticleDto {
     site_id: number;
     status?: 'draft' | 'publish';
     slug?: string;
+    ai_disclosure?: string;
 }
 export declare class CmsController {
     private readonly cms;
@@ -50,6 +53,11 @@ export declare class CmsController {
         siteId: number;
         kind: string;
     }>;
+    siteDisclosure(id: number, projectId: string, req: AuthedRequest): Promise<{
+        siteId: number;
+        aiDisclosure: string;
+        label: string;
+    }>;
     publish(dto: PublishArticleDto, req: AuthedRequest): Promise<{
         recordId: number;
         status: string;
@@ -62,6 +70,15 @@ export declare class CmsController {
         remoteUrl: string | null;
         articleStatus: string;
         durationMs: number;
+        ai: {
+            generated: boolean;
+            disclosure: "visible" | "none" | "meta" | "jsonld";
+            disclosureLabel: string;
+            markers: string[];
+            alreadyMarked: boolean;
+            confidence: number | null;
+            lowConfidence: boolean;
+        };
     }>;
     records(projectId: string, limit: string, req: AuthedRequest): Promise<import("../../entities").CmsPublishRecord[]>;
     articleRecords(articleId: number, projectId: string, req: AuthedRequest): Promise<import("../../entities").CmsPublishRecord[]>;

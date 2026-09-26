@@ -22,6 +22,8 @@ type AuthedRequest = Request & { user?: AuthUser }
 
 /** 支持的发布目标类型(与 cms-publishers 的实现保持一致) */
 const KIND_VALUES = ['internal', 'wordpress', 'webhook']
+/** AI 披露方式(与 common/ai-disclosure.ts 保持一致) */
+const DISCLOSURE_VALUES = ['none', 'meta', 'jsonld', 'visible']
 
 export class CreateCmsSiteDto {
   @Type(() => Number) @IsInt() project_id: number
@@ -38,6 +40,9 @@ export class CreateCmsSiteDto {
   @IsOptional() @IsString() @MaxLength(1024) secret?: string
 
   @IsOptional() @IsIn(['draft', 'publish']) default_status?: string
+
+  /** AI 披露策略:不传按 meta 处理(合规优先) */
+  @IsOptional() @IsIn(DISCLOSURE_VALUES) ai_disclosure?: string
 }
 
 export class UpdateCmsSiteDto {
@@ -52,6 +57,8 @@ export class UpdateCmsSiteDto {
   @IsOptional() @IsString() @MaxLength(1024) secret?: string
 
   @IsOptional() @IsIn(['draft', 'publish']) default_status?: string
+
+  @IsOptional() @IsIn(DISCLOSURE_VALUES) ai_disclosure?: string
 
   @IsOptional() @IsBoolean() is_active?: boolean
 }
@@ -70,6 +77,9 @@ export class PublishArticleDto {
   @IsOptional() @IsIn(['draft', 'publish']) status?: 'draft' | 'publish'
 
   @IsOptional() @IsString() @MaxLength(128) slug?: string
+
+  /** 覆盖站点默认披露方式(仅本次发布生效);非 AI 生成的文章不会因此被标注 */
+  @IsOptional() @IsIn(DISCLOSURE_VALUES) ai_disclosure?: string
 }
 
 /**
@@ -130,6 +140,18 @@ export class CmsController {
     return this.cms.testSite(id)
   }
 
+  /** 站点当前的 AI 披露策略:前端选发布目标时回显默认值 */
+  @Get('sites/:id/disclosure')
+  async siteDisclosure(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('project_id') projectId: string,
+    @Req() req: AuthedRequest,
+  ) {
+    const pid = this.requireProjectId(projectId)
+    if (req.user) await this.access.assertRead(req.user, pid)
+    return this.cms.siteDisclosure(id)
+  }
+
   @Post('publish')
   async publish(@Body() dto: PublishArticleDto, @Req() req: AuthedRequest) {
     if (req.user) await this.access.assertWrite(req.user, dto.project_id)
@@ -138,6 +160,7 @@ export class CmsController {
       siteId: dto.site_id,
       status: dto.status,
       slug: dto.slug,
+      ai_disclosure: dto.ai_disclosure,
     })
   }
 

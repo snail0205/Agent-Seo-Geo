@@ -1,5 +1,5 @@
 import { Repository } from 'typeorm';
-import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, Keyword } from '../../entities';
+import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, CmsPublishRecord, Keyword } from '../../entities';
 import { ProjectsService } from '../projects/projects.service';
 export declare const REPORT_FORMATS: readonly ["json", "markdown", "csv"];
 export type ReportFormat = (typeof REPORT_FORMATS)[number];
@@ -131,6 +131,11 @@ export interface KpiReport {
         verdict: 'pass' | 'fail' | 'incomplete';
     };
     metrics: KpiMetric[];
+    compliance: {
+        metrics: KpiMetric[];
+        trustReasons: CountItem[];
+        disclosures: CountItem[];
+    };
 }
 export declare class ReportsService {
     private readonly articles;
@@ -140,12 +145,17 @@ export declare class ReportsService {
     private readonly backlinks;
     private readonly tasks;
     private readonly revisions;
+    private readonly records;
     private readonly projects;
-    constructor(articles: Repository<Article>, keywords: Repository<Keyword>, audits: Repository<AuditReport>, citations: Repository<Citation>, backlinks: Repository<Backlink>, tasks: Repository<AiTask>, revisions: Repository<ArticleRevision>, projects: ProjectsService);
+    constructor(articles: Repository<Article>, keywords: Repository<Keyword>, audits: Repository<AuditReport>, citations: Repository<Citation>, backlinks: Repository<Backlink>, tasks: Repository<AiTask>, revisions: Repository<ArticleRevision>, records: Repository<CmsPublishRecord>, projects: ProjectsService);
     private sinceDate;
     private countBy;
     summary(projectId?: number, days?: number): Promise<ReportSummary>;
     kpi(projectId?: number, days?: number): Promise<KpiReport>;
+    private lowConfidenceMetric;
+    private disclosureCoverageMetric;
+    private trustReasonBreakdown;
+    private disclosureBreakdown;
     private timingMetric;
     private seoPassMetric;
     private humanEditMetric;

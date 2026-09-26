@@ -53,6 +53,7 @@ export declare class PickArticleDto {
     provider: string;
     model: string;
     html: string;
+    with_rag?: boolean;
     seo?: {
         score?: number | null;
         geo?: {
@@ -128,6 +129,7 @@ export declare class ArticlesController {
             issues: import("../audits/audits.service").AuditIssue[];
             suggestions: string[];
         };
+        trust: import("../../common/ai-disclosure").TrustResult;
         fragments: any;
         degraded: any;
     }>;
@@ -172,6 +174,7 @@ export declare class ArticlesController {
             issues: any[];
             suggestions: string[];
         };
+        trust: import("../../common/ai-disclosure").TrustResult;
     }>;
     regenerateStage(dto: RegenerateStageDto): Promise<{
         taskId: number;

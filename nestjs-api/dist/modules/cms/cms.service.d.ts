@@ -10,6 +10,7 @@ export interface SiteView {
     username: string | null;
     hasSecret: boolean;
     defaultStatus: string;
+    aiDisclosure: string;
     isActive: boolean;
     createdAt: Date;
 }
@@ -28,6 +29,7 @@ export declare class CmsService implements OnModuleInit {
         username?: string;
         secret?: string;
         default_status?: string;
+        ai_disclosure?: string;
     }): Promise<SiteView>;
     updateSite(id: number, dto: {
         name?: string;
@@ -35,6 +37,7 @@ export declare class CmsService implements OnModuleInit {
         username?: string;
         secret?: string;
         default_status?: string;
+        ai_disclosure?: string;
         is_active?: boolean;
     }): Promise<SiteView>;
     removeSite(id: number): Promise<{
@@ -47,11 +50,17 @@ export declare class CmsService implements OnModuleInit {
         siteId: number;
         kind: string;
     }>;
+    siteDisclosure(id: number): Promise<{
+        siteId: number;
+        aiDisclosure: string;
+        label: string;
+    }>;
     publishArticle(input: {
         articleId: number;
         siteId: number;
         status?: 'draft' | 'publish';
         slug?: string;
+        ai_disclosure?: string;
     }): Promise<{
         recordId: number;
         status: string;
@@ -64,6 +73,15 @@ export declare class CmsService implements OnModuleInit {
         remoteUrl: string | null;
         articleStatus: string;
         durationMs: number;
+        ai: {
+            generated: boolean;
+            disclosure: "visible" | "none" | "meta" | "jsonld";
+            disclosureLabel: string;
+            markers: string[];
+            alreadyMarked: boolean;
+            confidence: number | null;
+            lowConfidence: boolean;
+        };
     }>;
     articleRecords(articleId: number): Promise<CmsPublishRecord[]>;
     projectRecords(projectId: number, limit?: number): Promise<CmsPublishRecord[]>;

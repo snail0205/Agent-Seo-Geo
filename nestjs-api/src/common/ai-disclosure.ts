@@ -1,0 +1,269 @@
+/**
+ * 内容可信度与 AI 合规标记(PRD 8.1「检索为空…结果需打低可信度标记」+ PRD 11 合规
+ * 「内容结果需支持 AI 辅助标记」)。
+ *
+ * 两件事放在一个文件里,是因为它们总成对出现:先判断「这份内容的依据是否充分」,
+ * 再把结论连同「AI 参与了生成」这一事实写进要对外发出的 HTML。
+ *
+ * 全部是纯函数,不依赖 Nest 容器:便于 scripts/verify-ai-marking.mjs 直接断言,
+ * 也避免把这段规则散落到服务里(规则一散,标记口径就会漂移)。
+ */
+
+/** 低于/等于该分数视为「低可信度」,需要在文章库与发布产物上显式标记 */
+export const LOW_CONFIDENCE_THRESHOLD = 60
+
+export interface TrustReason {
+  /** 机器可读的原因码,用于报表分组 */
+  code: string
+  /** 人类可读的说明,直接展示在文章库 tooltip 上 */
+  detail: string
+  /** 扣分(正数) */
+  penalty: number
+}
+
+export interface TrustInput {
+  /** 本次生成是否请求了 RAG 检索 */
+  ragRequested: boolean
+  /** 实际命中的素材块数;null = 未回传(例如前端挑版本时后端拿不到检索结果) */
+  ragChunks: number | null
+  /** 分段写作的段数(0 或未传 = 非分段生成) */
+  stageCount?: number
+  /** 生成失败被降级跳过的阶段 key */
+  degradedStages?: string[]
+  /** 模型回退次数(PRD 11 要求记录) */
+  fallbackCount?: number
+}
+
+export interface TrustResult {
+  /** 0~100,越高表示生成依据越充分 */
+  confidence: number
+  lowConfidence: boolean
+  reasons: TrustReason[]
+}
+
+/**
+ * 可信度评分。
+ *
+ * 规则刻意做得「保守且可解释」:每一项扣分都对应一个能说清楚的原因,而不是
+ * 拿 SEO 分或模型自评糊一个数字 —— 可信度要回答的是「内容有没有依据」,
+ * 这与「写得好不好」(seo_score)是两个维度。
+ *
+ * - 请求了 RAG 但一块素材都没命中(PRD 8.1 点名的场景):-40;
+ * - 请求了 RAG 但拿不到命中数(前端挑版本):-10,证据缺失但不足以判定无依据;
+ * - 没请求 RAG(用户主动关掉):-20;
+ * - 每个降级跳过的阶段:-15,最多累计 -30(降级是局部失败,不等于整篇无依据);
+ * - 发生模型回退:-10。
+ */
+export function scoreTrust(input: TrustInput): TrustResult {
+  const reasons: TrustReason[] = []
+
+  if (input.ragRequested) {
+    if (input.ragChunks === 0) {
+      reasons.push({
+        code: 'rag_empty',
+        detail: '已请求检索但素材库没有命中,正文在无外部依据的情况下生成',
+        penalty: 40,
+      })
+    } else if (input.ragChunks == null) {
+      reasons.push({
+        code: 'rag_unverified',
+        detail: '未回传素材命中数,无法确认正文是否基于检索到的素材',
+        penalty: 10,
+      })
+    }
+  } else {
+    reasons.push({
+      code: 'rag_disabled',
+      detail: '生成时未启用 RAG 素材检索',
+      penalty: 20,
+    })
+  }
+
+  const degraded = (input.degradedStages ?? []).filter((s) => !!s)
+  if (degraded.length > 0) {
+    // 降级阶段逐个扣分但设上限:局部失败说明质量有缺口,不该直接判成"无依据"
+    const penalty = Math.min(30, degraded.length * 15)
+    reasons.push({
+      code: 'degraded_stage',
+      detail: `${degraded.length} 个阶段生成失败被降级跳过(${degraded.slice(0, 5).join(' / ')})`,
+      penalty,
+    })
+  }
+
+  if ((input.fallbackCount ?? 0) > 0) {
+    reasons.push({
+      code: 'model_fallback',
+      detail: `生成过程中发生 ${input.fallbackCount} 次模型回退`,
+      penalty: 10,
+    })
+  }
+
+  const penalty = reasons.reduce((sum, r) => sum + r.penalty, 0)
+  const confidence = Math.max(0, Math.min(100, 100 - penalty))
+  return { confidence, lowConfidence: confidence <= LOW_CONFIDENCE_THRESHOLD, reasons }
+}
+
+// ---------- 披露标记 ----------
+
+/** 披露方式。none 是显式「不标注」,用于站点本身已有其他合规声明的场景 */
+export const AI_DISCLOSURE_MODES = ['none', 'meta', 'jsonld', 'visible'] as const
+export type AiDisclosureMode = (typeof AI_DISCLOSURE_MODES)[number]
+
+export const AI_DISCLOSURE_LABELS: Record<AiDisclosureMode, string> = {
+  none: '不标注',
+  meta: 'HTML meta 标记(机器可读)',
+  jsonld: 'JSON-LD 结构化标记(机器可读)',
+  visible: 'meta + 正文可见声明(人可读)',
+}
+
+/** 默认披露方式:合规优先,机器可读标记对站点渲染没有影响 */
+export const DEFAULT_AI_DISCLOSURE: AiDisclosureMode = 'meta'
+
+export function isAiDisclosureMode(value: unknown): value is AiDisclosureMode {
+  return typeof value === 'string' && (AI_DISCLOSURE_MODES as readonly string[]).includes(value)
+}
+
+/** 归一化外部传入的披露方式:非法/缺省一律回落到站点默认或全局默认 */
+export function normalizeAiDisclosure(value: unknown, fallback: AiDisclosureMode = DEFAULT_AI_DISCLOSURE): AiDisclosureMode {
+  return isAiDisclosureMode(value) ? value : fallback
+}
+
+export interface DisclosureContext {
+  /** 内容生成时间(可见声明里写出来,便于人工审核对照) */
+  generatedAt?: Date | string | null
+  confidence?: number | null
+  lowConfidence?: boolean
+  agentName?: string
+}
+
+export interface DisclosureResult {
+  html: string
+  applied: AiDisclosureMode
+  /** 实际插入的标记清单,写进发布记录,便于事后核对"到底标了什么" */
+  markers: string[]
+  /** 内容里本来就带同一套标记:重复发布不重复注入 */
+  alreadyMarked: boolean
+}
+
+const META_RE = /<meta[^>]+name=["']ai-generated["']/i
+const VISIBLE_RE = /data-ai-disclosure=/i
+
+function escapeAttr(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+}
+
+function agentName(ctx: DisclosureContext): string {
+  return ctx.agentName || process.env.AI_AGENT_NAME || 'SeoGeo Agent'
+}
+
+function metaBlock(ctx: DisclosureContext): { html: string; markers: string[] } {
+  const tags = [
+    '<meta name="ai-generated" content="true">',
+    `<meta name="generator" content="${escapeAttr(agentName(ctx))}">`,
+  ]
+  const markers = ['meta:ai-generated', 'meta:generator']
+  if (ctx.confidence != null) {
+    tags.push(`<meta name="ai-confidence" content="${Math.round(Number(ctx.confidence))}">`)
+    markers.push('meta:ai-confidence')
+  }
+  if (ctx.lowConfidence) {
+    tags.push('<meta name="ai-review-status" content="low-confidence">')
+    markers.push('meta:ai-review-status')
+  }
+  return { html: tags.join('\n'), markers }
+}
+
+function jsonLdBlock(ctx: DisclosureContext): string {
+  // 单独插一个 script,不去改写正文里已有的 JSON-LD:合并别人写的结构化数据
+  // 风险高(可能是 Article / FAQPage / BreadcrumbList),拆开更安全
+  const payload: Record<string, unknown> = {
+    '@context': 'https://schema.org',
+    '@type': 'CreativeWork',
+    aiGenerated: true,
+    creator: { '@type': 'SoftwareApplication', name: agentName(ctx) },
+  }
+  if (ctx.confidence != null) payload.aiConfidence = Math.round(Number(ctx.confidence))
+  if (ctx.lowConfidence) payload.aiReviewStatus = 'low-confidence'
+  return `<script type="application/ld+json">\n${JSON.stringify(payload, null, 2)}\n</script>`
+}
+
+function visibleBlock(ctx: DisclosureContext): string {
+  const when = ctx.generatedAt ? new Date(ctx.generatedAt) : null
+  const whenText = when && !Number.isNaN(when.getTime()) ? `,生成于 ${when.toISOString().slice(0, 10)}` : ''
+  const reviewText = ctx.lowConfidence
+    ? '本文由 AI 辅助生成,检索依据不足,尚未经过充分人工核实,请谨慎参考。'
+    : '本文由 AI 辅助生成并经人工审核后发布。'
+  return (
+    `<p data-ai-disclosure="true" style="margin:0 0 16px;padding:8px 12px;border-left:3px solid #7E67F6;` +
+    `background:#F8F9FD;font-size:13px;line-height:1.6;color:#475569">${reviewText}${whenText}。` +
+    `标记方式:${AI_DISCLOSURE_LABELS.visible}。</p>`
+  )
+}
+
+/** 插到 <head> 内;没有 head 就造一个,保证标记一定能被爬虫读到 */
+function insertInHead(html: string, block: string): string {
+  const head = /<head[^>]*>/i.exec(html)
+  if (head) {
+    const at = head.index + head[0].length
+    return `${html.slice(0, at)}\n${block}${html.slice(at)}`
+  }
+  const htmlTag = /<html[^>]*>/i.exec(html)
+  if (htmlTag) {
+    const at = htmlTag.index + htmlTag[0].length
+    return `${html.slice(0, at)}\n<head>\n${block}\n</head>${html.slice(at)}`
+  }
+  return `<head>\n${block}\n</head>\n${html}`
+}
+
+/** 插到正文最前面(body 之内、首个标题之前),可见声明必须在正文顶部才有效 */
+function insertTopOfBody(html: string, block: string): string {
+  const body = /<body[^>]*>/i.exec(html)
+  if (body) {
+    const at = body.index + body[0].length
+    return `${html.slice(0, at)}\n${block}${html.slice(at)}`
+  }
+  const heading = /<h1[\s>]/i.exec(html)
+  if (heading) return `${html.slice(0, heading.index)}${block}\n${html.slice(heading.index)}`
+  return `${block}\n${html}`
+}
+
+/**
+ * 把 AI 披露标记注入到要对外发出的 HTML。
+ *
+ * 幂等:内容里已经有 `name="ai-generated"`(可见声明则是 data-ai-disclosure)时
+ * 原样返回,只报告 applied —— 否则「草稿→正式」二次发布会叠出两份标记。
+ */
+export function injectAiDisclosure(
+  html: string,
+  mode: AiDisclosureMode,
+  ctx: DisclosureContext = {},
+): DisclosureResult {
+  const source = html ?? ''
+  if (mode === 'none') {
+    return { html: source, applied: 'none', markers: [], alreadyMarked: false }
+  }
+
+  const alreadyMarked = mode === 'visible' ? VISIBLE_RE.test(source) || META_RE.test(source) : META_RE.test(source)
+  if (alreadyMarked) {
+    return { html: source, applied: mode, markers: ['already-marked'], alreadyMarked: true }
+  }
+
+  const meta = metaBlock(ctx)
+  let out = source
+  let markers: string[] = []
+
+  if (mode === 'meta' || mode === 'visible') {
+    out = insertInHead(out, meta.html)
+    markers = markers.concat(meta.markers)
+  }
+  if (mode === 'jsonld') {
+    out = insertInHead(out, jsonLdBlock(ctx))
+    markers.push('jsonld:CreativeWork')
+  }
+  if (mode === 'visible') {
+    out = insertTopOfBody(out, visibleBlock(ctx))
+    markers.push('visible:disclosure-paragraph')
+  }
+
+  return { html: out, applied: mode, markers, alreadyMarked: false }
+}

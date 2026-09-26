@@ -17,6 +17,7 @@ const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
+const ai_disclosure_1 = require("../../common/ai-disclosure");
 const projects_service_1 = require("../projects/projects.service");
 exports.REPORT_FORMATS = ['json', 'markdown', 'csv'];
 exports.MIN_P95_SAMPLES = 20;
@@ -64,7 +65,7 @@ const GEO_CHECK_LABELS = {
     schema_jsonld: 'JSON-LD Schema',
 };
 let ReportsService = class ReportsService {
-    constructor(articles, keywords, audits, citations, backlinks, tasks, revisions, projects) {
+    constructor(articles, keywords, audits, citations, backlinks, tasks, revisions, records, projects) {
         this.articles = articles;
         this.keywords = keywords;
         this.audits = audits;
@@ -72,6 +73,7 @@ let ReportsService = class ReportsService {
         this.backlinks = backlinks;
         this.tasks = tasks;
         this.revisions = revisions;
+        this.records = records;
         this.projects = projects;
     }
     sinceDate(days) {
@@ -401,6 +403,12 @@ let ReportsService = class ReportsService {
         const pass = metrics.filter((m) => m.status === 'pass').length;
         const fail = metrics.filter((m) => m.status === 'fail').length;
         const insufficient = metrics.filter((m) => m.status === 'insufficient_data').length;
+        const [lowConfidence, disclosureCoverage, trustReasons, disclosures] = await Promise.all([
+            this.lowConfidenceMetric(pid, since),
+            this.disclosureCoverageMetric(pid, since),
+            this.trustReasonBreakdown(pid, since),
+            this.disclosureBreakdown(pid, since),
+        ]);
         return {
             generatedAt: new Date().toISOString(),
             days: since ? (days ?? null) : null,
@@ -413,7 +421,141 @@ let ReportsService = class ReportsService {
                 verdict: fail > 0 ? 'fail' : insufficient > 0 ? 'incomplete' : 'pass',
             },
             metrics,
+            compliance: {
+                metrics: [lowConfidence, disclosureCoverage],
+                trustReasons,
+                disclosures,
+            },
         };
+    }
+    async lowConfidenceMetric(pid, since) {
+        const params = [pid, ai_disclosure_1.LOW_CONFIDENCE_THRESHOLD];
+        let where = `project_id = $1 AND confidence IS NOT NULL`;
+        if (since) {
+            params.push(since);
+            where += ` AND created_at >= $${params.length}`;
+        }
+        const rows = (await this.articles.query(`SELECT count(*)::int AS scored,
+              count(*) FILTER (WHERE confidence <= $2)::int AS low,
+              count(*) FILTER (WHERE ai_generated)::int AS ai_generated
+         FROM articles WHERE ${where}`, params));
+        const scored = Number(rows[0]?.scored ?? 0);
+        const low = Number(rows[0]?.low ?? 0);
+        const aiGenerated = Number(rows[0]?.ai_generated ?? 0);
+        const rate = scored ? Math.round((1000 * low) / scored) / 10 : null;
+        const unscored = Number((await this.articles.query(`SELECT count(*)::int AS n FROM articles WHERE project_id = $1 AND confidence IS NULL`, [pid]))[0]?.n ?? 0);
+        return {
+            key: 'low_confidence_rate',
+            name: '低可信度内容占比',
+            target: '< 30%',
+            comparator: 'lt',
+            threshold: 30,
+            unit: 'percent',
+            actual: rate,
+            status: scored === 0 || rate == null ? 'insufficient_data' : rate < 30 ? 'pass' : 'fail',
+            samples: scored,
+            basis: `已评分文章 ${scored} 篇中低可信度(≤${ai_disclosure_1.LOW_CONFIDENCE_THRESHOLD} 分)${low} 篇(${rate ?? '—'}%);` +
+                `其中 AI 生成 ${aiGenerated} 篇` +
+                (unscored > 0 ? `;另有 ${unscored} 篇历史文章没有可信度分(改动前生成),未计入分母` : ''),
+            details: { scored, lowConfidence: low, aiGenerated, unscored },
+        };
+    }
+    async disclosureCoverageMetric(pid, since) {
+        const params = [pid];
+        let where = `a.project_id = $1 AND a.ai_generated AND a.published_at IS NOT NULL`;
+        if (since) {
+            params.push(since);
+            where += ` AND a.created_at >= $${params.length}`;
+        }
+        const rows = (await this.articles.query(`SELECT count(*)::int AS published,
+              count(*) FILTER (
+                WHERE (a.ai_disclosure IS NOT NULL AND a.ai_disclosure <> 'none')
+                   OR EXISTS (
+                        SELECT 1 FROM cms_publish_records r
+                         WHERE r.article_id = a.id
+                           AND r.status = 'success'
+                           AND r.disclosure IS NOT NULL
+                           AND r.disclosure <> 'none'
+                      )
+              )::int AS disclosed,
+              count(*) FILTER (
+                WHERE a.ai_disclosure IS NOT NULL AND a.ai_disclosure <> 'none'
+              )::int AS disclosed_by_snapshot
+         FROM articles a
+        WHERE ${where}`, params));
+        const published = Number(rows[0]?.published ?? 0);
+        const disclosed = Number(rows[0]?.disclosed ?? 0);
+        const bySnapshot = Number(rows[0]?.disclosed_by_snapshot ?? 0);
+        const rate = published ? Math.round((1000 * disclosed) / published) / 10 : null;
+        const unresolved = published - disclosed;
+        return {
+            key: 'ai_disclosure_coverage',
+            name: '发布披露覆盖率(AI 内容)',
+            target: '≥ 100%',
+            comparator: 'gte',
+            threshold: 100,
+            unit: 'percent',
+            actual: rate,
+            status: published === 0 || rate == null ? 'insufficient_data' : rate >= 100 ? 'pass' : 'fail',
+            samples: published,
+            basis: published === 0
+                ? '还没有已对外发布的 AI 生成文章,披露覆盖率无法判定'
+                : `已对外发布的 AI 生成文章 ${published} 篇中带披露标记的 ${disclosed} 篇(${rate}%);` +
+                    `其中站内发布快照 ${bySnapshot} 篇` +
+                    (unresolved > 0 ? `;有 ${unresolved} 篇从未带披露发布过,建议重新发布一次` : ''),
+            details: {
+                publishedArticles: published,
+                disclosedArticles: disclosed,
+                publishedWithoutDisclosure: unresolved,
+                disclosedByArticleSnapshot: bySnapshot,
+            },
+        };
+    }
+    async trustReasonBreakdown(pid, since) {
+        const params = [pid];
+        let where = `project_id = $1 AND confidence_reasons IS NOT NULL`;
+        if (since) {
+            params.push(since);
+            where += ` AND created_at >= $${params.length}`;
+        }
+        const rows = (await this.articles.query(`SELECT reason->>'code' AS code,
+              count(*)::int AS n,
+              min(reason->>'detail') AS sample
+         FROM articles, jsonb_array_elements(confidence_reasons) AS reason
+        WHERE ${where}
+        GROUP BY 1 ORDER BY n DESC`, params));
+        const LABELS = {
+            rag_empty: '检索无命中(降级生成)',
+            rag_unverified: '检索结果未知(人工挑版本)',
+            rag_disabled: '未启用 RAG',
+            degraded_stage: '生成阶段降级',
+            model_fallback: '模型回退',
+        };
+        return rows.map((r) => ({
+            key: r.code ?? 'unknown',
+            label: LABELS[r.code ?? ''] ?? r.code ?? '未知原因',
+            count: Number(r.n ?? 0),
+        }));
+    }
+    async disclosureBreakdown(pid, since) {
+        const params = [pid];
+        let where = `r.project_id = $1 AND r.status = 'success'`;
+        if (since) {
+            params.push(since);
+            where += ` AND r.created_at >= $${params.length}`;
+        }
+        const rows = (await this.records.query(`SELECT coalesce(r.disclosure, 'none') AS mode, count(*)::int AS n
+         FROM cms_publish_records r
+        WHERE ${where}
+        GROUP BY 1 ORDER BY n DESC`, params));
+        const LABELS = {
+            none: '未标注',
+            meta: 'HTML meta',
+            jsonld: 'JSON-LD',
+            visible: '可见声明',
+            already: '已存在标记(跳过注入)',
+        };
+        return rows.map((r) => ({ key: r.mode, label: LABELS[r.mode] ?? r.mode, count: Number(r.n ?? 0) }));
     }
     async timingMetric(input) {
         const params = [input.taskType, String(input.pid)];
@@ -690,7 +832,9 @@ exports.ReportsService = ReportsService = __decorate([
     __param(4, (0, typeorm_1.InjectRepository)(entities_1.Backlink)),
     __param(5, (0, typeorm_1.InjectRepository)(entities_1.AiTask)),
     __param(6, (0, typeorm_1.InjectRepository)(entities_1.ArticleRevision)),
+    __param(7, (0, typeorm_1.InjectRepository)(entities_1.CmsPublishRecord)),
     __metadata("design:paramtypes", [typeorm_2.Repository,
+        typeorm_2.Repository,
         typeorm_2.Repository,
         typeorm_2.Repository,
         typeorm_2.Repository,

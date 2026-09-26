@@ -4,6 +4,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
   import { AiTask, Article, ArticleRevision } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
   import { TaskProgressService } from '../../common/task-progress.service'
+  import { scoreTrust, DEFAULT_AI_DISCLOSURE } from '../../common/ai-disclosure'
   import { ProjectsService } from '../projects/projects.service'
   import type { AuditIssue } from '../audits/audits.service'
 
@@ -25,7 +26,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       rejected: ['in_review'],
       in_review: ['approved', 'rejected'],
       approved: ['published'],
-      published: [],
+      // 允许「再次发布」:外部 CMS 发布路径本就允许对已发布文章重发(见 cms.service),
+      // 站内保持同样语义。合规修复(给老文章补上披露)依赖这条路径,否则已发布文章
+      // 永远拿不到披露凭据 —— 报表会一直提示"未披露"却无从修复。
+      published: ['published'],
     }
 
     @Injectable()
@@ -157,10 +161,17 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           this.assertTransition(article, '发布', 'published')
           const base = (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '')
           const publishedUrl = url?.trim() || `${base}/blog/${id}`
+          // 只有发布到我们自己渲染的站内公开页时才记披露快照:main.ts 会给那一页注入
+          // 标记,所以这是事实。用户手填外部 URL 时我们无法知道那个页面上有什么,
+          // 记成"已披露"就是谎报 —— 宁可让报表显示"未披露",也不编这条凭据。
+          const ownPublicPage = !url?.trim() || publishedUrl.startsWith(base)
           await this.articles.update(id, {
             status: 'published',
             publishedUrl,
             publishedAt: new Date(),
+            ...(article.aiGenerated && ownPublicPage
+              ? { aiDisclosure: article.aiDisclosure ?? DEFAULT_AI_DISCLOSURE, aiMarkedAt: new Date() }
+              : {}),
           })
           return this.findOne(id)
         }
@@ -298,6 +309,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 status: 'draft',
                 modelProvider: res.data.provider ?? null,
                 modelName: res.data.model ?? null,
+                // PRD 11 合规:模型参与过生成的内容必须可标记,这里先记事实,
+                // 可信度分等分段/降级信息齐了再补写(见下面 scoreTrust)
+                aiGenerated: true,
               }),
             )
 
@@ -326,6 +340,21 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             const fragments = Array.isArray(res.data.fragments) ? res.data.fragments : null
             const degraded = Array.isArray(res.data.degraded) ? res.data.degraded : []
 
+            // 可信度评分(PRD 8.1:检索为空仍允许降级生成,但结果必须打低可信度标记)。
+            // 依据来自三处客观事实:素材命中数、降级跳过的阶段、模型回退次数。
+            const trust = scoreTrust({
+              ragRequested: !!dto.with_rag,
+              ragChunks: dto.with_rag ? ragChunks : null,
+              stageCount: fragments?.length ?? 0,
+              degradedStages: degraded,
+              fallbackCount: res.data?.fallback_count ?? 0,
+            })
+            await this.articles.update(row.id, {
+              confidence: trust.confidence,
+              // jsonb 数组在 TypeORM 的 DeepPartial 里过不了类型检查,整体断言(既有代码同样做法)
+              confidenceReasons: trust.reasons,
+            } as any)
+
             await this.tasks.update(task.id, {
               status: pendingReview ? 'pending_review' : 'completed',
               stage: pendingReview ? 'seo_check' : 'done',
@@ -339,6 +368,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 stage_count: fragments?.length ?? 0,
                 degraded_stages: degraded,
                 rag_chunks: ragChunks,
+                confidence: trust.confidence,
+                low_confidence: trust.lowConfidence,
+                trust_reasons: trust.reasons.map((r) => r.code),
               } as any,
               durationMs: Date.now() - start,
               traceId: res.trace_id ?? null,
@@ -374,6 +406,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 issues: selfCheck.issues,
                 suggestions: selfCheck.suggestions,
               },
+              // 前端据此在结果卡片上直接提示「低可信度」,不必再查库
+              trust,
               fragments,
               degraded,
             }
@@ -626,6 +660,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           provider: string
           model: string
           html: string
+          // 人工挑版本时正文来自「对比/增强」的产物,后端拿不到当时的检索命中数,
+          // 只能由前端把用过的开关带回来 → 可信度记 rag_unverified(证据缺失),
+          // 而不是直接扣满「无依据」的分
+          with_rag?: boolean
           seo?: {
             score?: number | null
             geo?: { score?: number; checks?: unknown[] }
@@ -638,6 +676,11 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             : await this.projects.findOrCreateDefault()
 
           const title = (dto.outline.title as string) || dto.keyword
+          const trust = scoreTrust({
+            ragRequested: !!dto.with_rag,
+            ragChunks: null,
+            fallbackCount: 0,
+          })
           const row = await this.articles.save(
             this.articles.create({
               project,
@@ -648,6 +691,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               modelProvider: dto.provider,
               modelName: dto.model,
               seoScore: dto.seo?.score ?? null,
+              aiGenerated: true,
+              confidence: trust.confidence,
+              confidenceReasons: trust.reasons as unknown as Array<Record<string, unknown>>,
             }),
           )
 
@@ -665,6 +711,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 html_chars: dto.html?.length ?? 0,
                 seo_score: dto.seo?.score ?? null,
                 seo_issue_count: dto.seo?.issues?.length ?? 0,
+                confidence: trust.confidence,
+                low_confidence: trust.lowConfidence,
+                trust_reasons: trust.reasons.map((r) => r.code),
               } as any,
               modelProvider: dto.provider,
               modelName: dto.model,
@@ -690,6 +739,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               issues: dto.seo?.issues ?? [],
               suggestions: dto.seo?.suggestions ?? [],
             },
+            trust,
           }
         }
 

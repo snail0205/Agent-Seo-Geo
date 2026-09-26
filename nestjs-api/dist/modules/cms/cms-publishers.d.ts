@@ -5,6 +5,7 @@ export interface CmsSiteConfig {
     username: string | null;
     secret: string | null;
     defaultStatus: string;
+    aiDisclosure: string;
 }
 export interface PublishInput {
     articleId: number;
@@ -13,6 +14,12 @@ export interface PublishInput {
     slug: string;
     status: 'draft' | 'publish';
     excerpt?: string | null;
+    ai?: {
+        generated: boolean;
+        disclosure: string;
+        confidence: number | null;
+        lowConfidence: boolean;
+    } | null;
 }
 export interface PublishOutcome {
     remoteId: string | null;

@@ -96,6 +96,7 @@ exports.webhookPublisher = {
                 status: input.status,
                 excerpt: input.excerpt ?? null,
                 html: input.html,
+                ai: input.ai ?? null,
             }),
             signal: AbortSignal.timeout(TIMEOUT_MS),
         });

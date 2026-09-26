@@ -169,6 +169,24 @@
         @Column({ name: 'seo_score', type: 'int', nullable: true })
         seoScore: number | null
 
+        /**
+         * 内容是否由模型生成(PRD 11 合规:内容结果需支持 AI 辅助标记)。
+         * 人工从零手写/导入的内容为 false,模型参与过的一律 true。
+         */
+        @Column({ name: 'ai_generated', type: 'boolean', default: false })
+        aiGenerated: boolean
+
+        /** 已经注入到对外产物里的披露方式快照: none | meta | jsonld | visible */
+        @Column({ name: 'ai_disclosure', type: 'varchar', length: 16, nullable: true })
+        aiDisclosure: string | null
+
+        @Column({ name: 'ai_marked_at', type: 'timestamptz', nullable: true })
+        aiMarkedAt: Date | null
+
+        /** 低可信度的具体原因 [{code, detail, penalty}],用于文章库展示与报表分组 */
+        @Column({ name: 'confidence_reasons', type: 'jsonb', nullable: true })
+        confidenceReasons: Array<Record<string, unknown>> | null
+
         @Column({ name: 'review_notes', type: 'text', nullable: true })
         reviewNotes: string | null
 
@@ -601,6 +619,10 @@
       @Column({ name: 'default_status', length: 16, default: 'draft' })
       defaultStatus: string
 
+      /** 该站点的 AI 披露策略(PRD 11 合规): none | meta | jsonld | visible */
+      @Column({ name: 'ai_disclosure', length: 16, default: 'meta' })
+      aiDisclosure: string
+
       @Column({ name: 'is_active', type: 'boolean', default: true })
       isActive: boolean
 
@@ -654,6 +676,10 @@
 
       @Column({ name: 'error_message', type: 'text', nullable: true })
       errorMessage: string | null
+
+      /** 本次发布实际注入的 AI 披露方式(PRD 11 合规留痕) */
+      @Column({ name: 'disclosure', type: 'varchar', length: 16, nullable: true })
+      disclosure: string | null
 
       @Column({ name: 'duration_ms', type: 'int', nullable: true })
       durationMs: number | null

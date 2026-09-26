@@ -15,6 +15,7 @@ import { useCallback, useEffect, useState } from "react"
   } from "lucide-react"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
+  import { AI_DISCLOSURE_LABELS, AI_DISCLOSURE_OPTIONS, DEFAULT_AI_DISCLOSURE, isLowConfidence, type TrustReason } from "@/lib/ai-disclosure"
   import { useProject } from "@/lib/project"
 
   interface ArticleRow {
@@ -30,6 +31,12 @@ import { useCallback, useEffect, useState } from "react"
     publishedAt: string | null
     publishedUrl: string | null
     createdAt: string
+    // 可信度与 AI 合规标记(PRD 8.1 / PRD 11)
+    aiGenerated: boolean
+    confidence: number | null
+    confidenceReasons: TrustReason[] | null
+    aiDisclosure: string | null
+    aiMarkedAt: string | null
     project?: { id: number; name: string } | null
     keyword?: { id: number; keyword: string } | null
   }
@@ -74,6 +81,8 @@ import { useCallback, useEffect, useState } from "react"
     baseUrl: string | null
     hasSecret: boolean
     defaultStatus: string
+    /** 该站点的 AI 披露策略,作为发布表单的默认值 */
+    aiDisclosure: string
     isActive: boolean
   }
 
@@ -85,8 +94,16 @@ import { useCallback, useEffect, useState } from "react"
     remoteUrl: string | null
     status: string
     errorMessage: string | null
+    /** 本次发布实际注入的披露方式(PRD 11 合规留痕) */
+    disclosure: string | null
     durationMs: number | null
     createdAt: string
+  }
+
+  /** 低可信度原因拼成 tooltip 文案 */
+  function trustReasonText(reasons: TrustReason[] | null): string {
+    if (!reasons || reasons.length === 0) return "无扣分原因"
+    return reasons.map((r) => `· ${r.detail}(-${r.penalty})`).join("\n")
   }
 
   export default function ArticleLibrary() {
@@ -108,7 +125,11 @@ import { useCallback, useEffect, useState } from "react"
     const [cmsSites, setCmsSites] = useState<CmsSiteRow[]>([])
     const [cmsSiteId, setCmsSiteId] = useState("")
     const [cmsStatus, setCmsStatus] = useState<"draft" | "publish">("publish")
+    // AI 披露方式:默认跟随所选站点的策略,发布前可单次覆盖
+    const [publishDisclosure, setPublishDisclosure] = useState<string>(DEFAULT_AI_DISCLOSURE)
     const [publishRecords, setPublishRecords] = useState<PublishRecordRow[]>([])
+    // 合规复查用:只看低可信度的文章
+    const [lowOnly, setLowOnly] = useState(false)
 
     const { currentProjectId } = useProject()
 
@@ -166,6 +187,9 @@ import { useCallback, useEffect, useState } from "react"
       setActionError(null)
       setEditTitle(a.title ?? "")
       setEditHtml(a.contentHtml ?? "")
+      // 已发布过的文章沿用上次的披露方式,否则回落到全局默认
+      setPublishDisclosure(a.aiDisclosure ?? DEFAULT_AI_DISCLOSURE)
+      setCmsSiteId("")
     }
 
     const closeDetail = () => {
@@ -218,6 +242,8 @@ import { useCallback, useEffect, useState } from "react"
               article_id: selected.id,
               site_id: Number(cmsSiteId),
               status: cmsStatus,
+              // 站点策略是默认值,这里允许本次发布覆盖(后端会回报实际注入的标记)
+              ai_disclosure: publishDisclosure,
             }),
           })
         } else {
@@ -245,7 +271,11 @@ import { useCallback, useEffect, useState } from "react"
         }),
       )
 
-    const filtered = filter === "all" ? articles : articles.filter((a) => a.status === filter)
+    const filtered = articles.filter((a) => {
+      if (filter !== "all" && a.status !== filter) return false
+      if (lowOnly && !isLowConfidence(a.confidence)) return false
+      return true
+    })
 
     return (
       <div className="space-y-6">
@@ -265,7 +295,7 @@ import { useCallback, useEffect, useState } from "react"
 
         <Card>
           <CardContent className="p-0">
-            <div className="flex flex-wrap gap-1.5 px-4 pt-3 pb-2">
+            <div className="flex flex-wrap items-center gap-1.5 px-4 pt-3 pb-2">
               {FILTERS.map((f) => {
                 const count =
                   f.value === "all" ? articles.length : articles.filter((a) => a.status === f.value).length
@@ -284,6 +314,20 @@ import { useCallback, useEffect, useState } from "react"
                   </button>
                 )
               })}
+              <label className="ml-auto flex items-center gap-1.5 text-xs text-slate-500">
+                <input
+                  type="checkbox"
+                  className="size-3.5"
+                  checked={lowOnly}
+                  onChange={(e) => setLowOnly(e.target.checked)}
+                />
+                只看低可信度
+                {articles.filter((a) => isLowConfidence(a.confidence)).length > 0 && (
+                  <span className="rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-600">
+                    {articles.filter((a) => isLowConfidence(a.confidence)).length}
+                  </span>
+                )}
+              </label>
             </div>
 
             <div className="overflow-x-auto">
@@ -309,9 +353,32 @@ import { useCallback, useEffect, useState } from "react"
                       >
                         <td className="px-4 py-3">
                           <div className="font-medium text-slate-900">{a.title || "(无标题)"}</div>
-                          {a.keyword?.keyword && (
-                            <div className="text-xs text-slate-400">关键词：{a.keyword.keyword}</div>
-                          )}
+                          <div className="mt-0.5 flex flex-wrap items-center gap-1.5">
+                            {a.keyword?.keyword && (
+                              <span className="text-xs text-slate-400">关键词：{a.keyword.keyword}</span>
+                            )}
+                            {a.aiGenerated && (
+                              <span className="rounded bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-medium text-[#7E67F6]">
+                                AI 生成
+                              </span>
+                            )}
+                            {isLowConfidence(a.confidence) && (
+                              <span
+                                title={trustReasonText(a.confidenceReasons)}
+                                className="cursor-help rounded bg-red-50 px-1.5 py-0.5 text-[11px] font-medium text-red-600"
+                              >
+                                低可信度 {Number(a.confidence)}
+                              </span>
+                            )}
+                            {a.aiDisclosure && a.aiDisclosure !== "none" && (
+                              <span
+                                title={`已在发布产物中注入:${AI_DISCLOSURE_LABELS[a.aiDisclosure] ?? a.aiDisclosure}`}
+                                className="cursor-help rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700"
+                              >
+                                已披露
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           <span
@@ -455,6 +522,63 @@ import { useCallback, useEffect, useState } from "react"
                   </div>
                 )}
 
+                {/* AI 标记与可信度(PRD 8.1 低可信度标记 + PRD 11 合规) */}
+                <div
+                  className={cn(
+                    "rounded-lg border p-3",
+                    isLowConfidence(selected.confidence) ? "border-red-200 bg-red-50/40" : "border-slate-200",
+                  )}
+                >
+                  <p className="mb-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    AI 标记与可信度
+                  </p>
+                  <div className="grid gap-2 text-sm sm:grid-cols-3">
+                    <div>
+                      <p className="text-xs text-slate-400">内容来源</p>
+                      <p className="font-medium">{selected.aiGenerated ? "AI 生成" : "人工撰写"}</p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-400">可信度(依据是否充分)</p>
+                      <p
+                        className={cn(
+                          "font-semibold",
+                          selected.confidence == null
+                            ? "text-slate-400"
+                            : isLowConfidence(selected.confidence)
+                              ? "text-red-600"
+                              : scoreColor(Number(selected.confidence)),
+                        )}
+                      >
+                        {selected.confidence == null ? "未评分(改动前生成)" : Number(selected.confidence)}
+                        {isLowConfidence(selected.confidence) ? " · 低可信度" : ""}
+                      </p>
+                    </div>
+                    <div>
+                      <p className="text-xs text-slate-400">已注入披露</p>
+                      <p className="font-medium">
+                        {selected.aiDisclosure
+                          ? `${AI_DISCLOSURE_LABELS[selected.aiDisclosure] ?? selected.aiDisclosure}${selected.aiMarkedAt ? ` · ${fmtDate(selected.aiMarkedAt)}` : ""}`
+                          : selected.aiGenerated
+                            ? "尚未发布过"
+                            : "不需要(非 AI 内容)"}
+                      </p>
+                    </div>
+                  </div>
+                  {selected.confidenceReasons && selected.confidenceReasons.length > 0 && (
+                    <ul className="mt-2 space-y-1">
+                      {selected.confidenceReasons.map((r) => (
+                        <li key={r.code} className="flex items-start gap-1.5 text-xs text-slate-600">
+                          <span className="mt-[3px] size-1.5 shrink-0 rounded-full bg-amber-500" />
+                          <span>
+                            {r.detail}
+                            <span className="ml-1 text-slate-400">(-{r.penalty})</span>
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+
                 {/* 编辑区 */}
                 {editing ? (
                   <div className="space-y-3">
@@ -511,9 +635,9 @@ import { useCallback, useEffect, useState } from "react"
                       </Button>
                     </>
                   )}
-                  {selected.status === "approved" && (
+                  {(selected.status === "approved" || selected.status === "published") && (
                     <Button size="sm" onClick={() => setConfirming("publish")} disabled={busy}>
-                      <Rocket className="mr-1 size-3.5" /> 发布
+                      <Rocket className="mr-1 size-3.5" /> {selected.status === "published" ? "重新发布" : "发布"}
                     </Button>
                   )}
                   <Button
@@ -556,7 +680,13 @@ import { useCallback, useEffect, useState } from "react"
                       <select
                         className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"
                         value={cmsSiteId}
-                        onChange={(e) => setCmsSiteId(e.target.value)}
+                        onChange={(e) => {
+                          const next = e.target.value
+                          setCmsSiteId(next)
+                          // 换目标站点时同步该站点的披露策略作为默认值
+                          const site = cmsSites.find((s) => String(s.id) === next)
+                          setPublishDisclosure(site?.aiDisclosure ?? DEFAULT_AI_DISCLOSURE)
+                        }}
                       >
                         <option value="">站内发布（/blog/文章ID）</option>
                         {cmsSites.map((s) => (
@@ -566,6 +696,32 @@ import { useCallback, useEffect, useState } from "react"
                         ))}
                       </select>
                     </label>
+
+                    {selected.aiGenerated && (
+                      <label className="block text-sm">
+                        <span className="text-xs text-slate-500">
+                          AI 披露方式（PRD 11 合规）：默认取站点策略，本次可单独覆盖
+                        </span>
+                        <select
+                          className="mt-1 h-8 w-full rounded-lg border border-slate-200 bg-white px-2 text-sm"
+                          value={publishDisclosure}
+                          onChange={(e) => setPublishDisclosure(e.target.value)}
+                        >
+                          {AI_DISCLOSURE_OPTIONS.map((o) => (
+                            <option key={o.value} value={o.value}>
+                              {o.label}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+                    )}
+
+                    {!cmsSiteId && selected.aiGenerated && (
+                      <p className="text-[11px] text-slate-500">
+                        站内发布会在渲染 /blog/文章ID 时注入标记；若填了外部链接，标记方式由该站点自理，
+                        系统不会把这篇记为「已披露」。
+                      </p>
+                    )}
 
                     {cmsSiteId ? (
                       <label className="block text-sm">
@@ -628,6 +784,15 @@ import { useCallback, useEffect, useState } from "react"
                             {r.status === "success" ? "成功" : "失败"}
                           </span>
                           <span className="text-slate-500">{r.siteKind}</span>
+                          <span
+                            className={
+                              r.disclosure && r.disclosure !== "none"
+                                ? "rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700"
+                                : "rounded bg-slate-100 px-1.5 py-0.5 text-slate-500"
+                            }
+                          >
+                            {r.disclosure ? (AI_DISCLOSURE_LABELS[r.disclosure] ?? r.disclosure) : "未记录披露"}
+                          </span>
                           {r.remoteUrl ? (
                             <a href={r.remoteUrl} target="_blank" rel="noreferrer" className="max-w-[240px] truncate text-[#7E67F6] hover:underline">
                               {r.remoteUrl}

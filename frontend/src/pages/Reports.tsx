@@ -197,6 +197,12 @@ interface KpiReport {
     verdict: "pass" | "fail" | "incomplete"
   }
   metrics: KpiMetric[]
+  /** 合规与可信度(PRD 8.1 / PRD 11),刻意与 PRD 2.2 六项指标分开统计 */
+  compliance?: {
+    metrics: KpiMetric[]
+    trustReasons: Array<{ key: string; label: string; count: number }>
+    disclosures: Array<{ key: string; label: string; count: number }>
+  }
 }
 
 const KPI_STATUS_META: Record<KpiStatus, { label: string; badge: string }> = {
@@ -439,6 +445,76 @@ export default function Reports() {
                 )}
               </div>
             ))}
+          </CardContent>
+        </Card>
+      )}
+
+      {kpi?.compliance && (
+        <Card className="ring-slate-900/5">
+          <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-2">
+            <CardTitle>内容可信度与 AI 合规标记(PRD 8.1 / PRD 11)</CardTitle>
+            <span className="text-[12px] text-slate-400">
+              与上方六项成功指标分开统计,不参与「MVP 达标」判定
+            </span>
+          </CardHeader>
+          <CardContent className="space-y-3">
+            {kpi.compliance.metrics.map((m) => (
+              <div key={m.key} className="rounded-lg border border-slate-100 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-slate-700">{m.name}</span>
+                  <span className="flex items-center gap-2 text-[12px]">
+                    <span className="text-slate-400">目标 {m.target}</span>
+                    <span className="font-mono tabular-nums text-slate-900">{fmtKpiValue(m)}</span>
+                    <span
+                      className={cn(
+                        "rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1",
+                        KPI_STATUS_META[m.status].badge,
+                      )}
+                    >
+                      {KPI_STATUS_META[m.status].label}
+                    </span>
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">{m.basis}</p>
+              </div>
+            ))}
+
+            <div className="grid gap-3 md:grid-cols-2">
+              <div className="rounded-lg border border-slate-100 p-3">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  低可信度原因分布
+                </p>
+                {kpi.compliance.trustReasons.length === 0 ? (
+                  <p className="text-[12px] text-slate-400">暂无可信度扣分记录</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {kpi.compliance.trustReasons.map((r) => (
+                      <li key={r.key} className="flex items-center justify-between text-[12px]">
+                        <span className="text-slate-600">{r.label}</span>
+                        <span className="font-mono tabular-nums text-slate-900">{r.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+              <div className="rounded-lg border border-slate-100 p-3">
+                <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  发布披露方式分布
+                </p>
+                {kpi.compliance.disclosures.length === 0 ? (
+                  <p className="text-[12px] text-slate-400">还没有发布记录</p>
+                ) : (
+                  <ul className="space-y-1">
+                    {kpi.compliance.disclosures.map((d) => (
+                      <li key={d.key} className="flex items-center justify-between text-[12px]">
+                        <span className={cn(d.key === "none" ? "text-amber-600" : "text-slate-600")}>{d.label}</span>
+                        <span className="font-mono tabular-nums text-slate-900">{d.count}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
           </CardContent>
         </Card>
       )}

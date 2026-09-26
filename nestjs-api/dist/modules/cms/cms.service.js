@@ -19,6 +19,7 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const secret_box_1 = require("../../common/secret-box");
+const ai_disclosure_1 = require("../../common/ai-disclosure");
 const cms_publishers_1 = require("./cms-publishers");
 let CmsService = CmsService_1 = class CmsService {
     constructor(sites, records, articles) {
@@ -53,6 +54,7 @@ let CmsService = CmsService_1 = class CmsService {
             username: dto.username?.trim() || null,
             secretCipher: (0, secret_box_1.encryptSecret)(dto.secret),
             defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
+            aiDisclosure: (0, ai_disclosure_1.normalizeAiDisclosure)(dto.ai_disclosure),
             isActive: true,
         }));
         return this.toView(saved);
@@ -71,6 +73,8 @@ let CmsService = CmsService_1 = class CmsService {
             site.secretCipher = dto.secret ? (0, secret_box_1.encryptSecret)(dto.secret) : null;
         if (dto.default_status !== undefined)
             site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft';
+        if (dto.ai_disclosure !== undefined)
+            site.aiDisclosure = (0, ai_disclosure_1.normalizeAiDisclosure)(dto.ai_disclosure, site.aiDisclosure);
         if (dto.is_active !== undefined)
             site.isActive = dto.is_active;
         return this.toView(await this.sites.save(site));
@@ -88,6 +92,11 @@ let CmsService = CmsService_1 = class CmsService {
         this.logger.log(`站点连接测试 #${id}(${site.kind}):${outcome.ok ? '通过' : '失败'} - ${outcome.message}`);
         return { siteId: id, kind: site.kind, ...outcome };
     }
+    async siteDisclosure(id) {
+        const site = await this.loadConfig(id);
+        const mode = (0, ai_disclosure_1.normalizeAiDisclosure)(site.aiDisclosure);
+        return { siteId: id, aiDisclosure: mode, label: ai_disclosure_1.AI_DISCLOSURE_LABELS[mode] };
+    }
     async publishArticle(input) {
         const article = await this.articles.findOne({
             where: { id: input.articleId },
@@ -104,14 +113,32 @@ let CmsService = CmsService_1 = class CmsService {
         const projectId = article.project?.id ?? null;
         if (projectId == null)
             throw new common_1.BadRequestException('文章缺少项目归属,无法发布');
+        const generated = article.aiGenerated === true;
+        const mode = generated
+            ? (0, ai_disclosure_1.normalizeAiDisclosure)(input.ai_disclosure, (0, ai_disclosure_1.normalizeAiDisclosure)(site.aiDisclosure))
+            : 'none';
+        const lowConfidence = article.confidence != null && Number(article.confidence) <= ai_disclosure_1.LOW_CONFIDENCE_THRESHOLD;
+        const disclosure = (0, ai_disclosure_1.injectAiDisclosure)(article.contentHtml, mode, {
+            generatedAt: article.createdAt,
+            confidence: article.confidence,
+            lowConfidence,
+        });
         const outline = (article.outlineJson ?? {});
         const payload = {
             articleId: article.id,
             title: article.title?.trim() || (article.keyword?.keyword ?? `Article ${article.id}`),
-            html: article.contentHtml,
+            html: disclosure.html,
             slug: input.slug?.trim() || this.slugify(article.title, article.keyword?.keyword, article.id),
             status: input.status ?? (site.defaultStatus === 'publish' ? 'publish' : 'draft'),
             excerpt: outline.meta_description ?? null,
+            ai: generated
+                ? {
+                    generated: true,
+                    disclosure: disclosure.applied,
+                    confidence: article.confidence != null ? Number(article.confidence) : null,
+                    lowConfidence,
+                }
+                : null,
         };
         const started = Date.now();
         try {
@@ -127,6 +154,12 @@ let CmsService = CmsService_1 = class CmsService {
             else if (outcome.remoteUrl) {
                 await this.articles.update(article.id, { publishedUrl: outcome.remoteUrl });
             }
+            if (generated && disclosure.applied !== 'none') {
+                await this.articles.update(article.id, {
+                    aiDisclosure: disclosure.applied,
+                    aiMarkedAt: new Date(),
+                });
+            }
             const record = await this.records.save(this.records.create({
                 projectId,
                 articleId: article.id,
@@ -135,9 +168,11 @@ let CmsService = CmsService_1 = class CmsService {
                 remoteId: outcome.remoteId,
                 remoteUrl: outcome.remoteUrl,
                 status: 'success',
+                disclosure: generated ? disclosure.applied : null,
                 durationMs,
             }));
-            this.logger.log(`发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})`);
+            this.logger.log(`发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})` +
+                (generated ? `,AI 披露=${disclosure.applied}${disclosure.markers.length ? ` [${disclosure.markers.join(',')}]` : ''}` : ',非 AI 生成,不标注'));
             return {
                 recordId: record.id,
                 status: 'success',
@@ -146,6 +181,15 @@ let CmsService = CmsService_1 = class CmsService {
                 remoteUrl: outcome.remoteUrl,
                 articleStatus: payload.status === 'publish' ? 'published' : article.status,
                 durationMs,
+                ai: {
+                    generated,
+                    disclosure: generated ? disclosure.applied : 'none',
+                    disclosureLabel: generated ? ai_disclosure_1.AI_DISCLOSURE_LABELS[disclosure.applied] : '非 AI 生成,未标注',
+                    markers: disclosure.markers,
+                    alreadyMarked: disclosure.alreadyMarked,
+                    confidence: article.confidence != null ? Number(article.confidence) : null,
+                    lowConfidence,
+                },
             };
         }
         catch (e) {
@@ -158,6 +202,7 @@ let CmsService = CmsService_1 = class CmsService {
                 siteKind: site.kind,
                 status: 'failed',
                 errorMessage: message,
+                disclosure: generated ? disclosure.applied : null,
                 durationMs,
             }));
             this.logger.warn(`发布失败:文章 #${article.id} → ${site.kind}#${site.id}:${message}`);
@@ -197,6 +242,7 @@ let CmsService = CmsService_1 = class CmsService {
             username: site.username,
             secret,
             defaultStatus: site.defaultStatus,
+            aiDisclosure: site.aiDisclosure,
         };
     }
     slugify(title, keyword, id) {
@@ -220,6 +266,7 @@ let CmsService = CmsService_1 = class CmsService {
             username: row.username,
             hasSecret: !!row.secretCipher,
             defaultStatus: row.defaultStatus,
+            aiDisclosure: (0, ai_disclosure_1.normalizeAiDisclosure)(row.aiDisclosure),
             isActive: row.isActive,
             createdAt: row.createdAt,
         };

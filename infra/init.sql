@@ -315,6 +315,34 @@ CREATE TABLE IF NOT EXISTS cms_publish_records (
 CREATE INDEX IF NOT EXISTS idx_cms_records_article ON cms_publish_records(article_id);
 CREATE INDEX IF NOT EXISTS idx_cms_records_project ON cms_publish_records(project_id);
 
+-- ============================================================
+-- 内容可信度与 AI 合规标记(PRD 8.1 低可信度标记 + PRD 11 合规「AI 辅助标记」)
+-- ============================================================
+-- confidence 列早已存在但一直是死列(没有任何代码写入),这里补上配套字段:
+-- 生成侧写入置信度与原因,发布侧记录"对外的披露方式"。
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_generated       BOOLEAN NOT NULL DEFAULT false;
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_disclosure      VARCHAR(16);   -- none | meta | jsonld | visible
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS ai_marked_at       TIMESTAMPTZ;   -- 最近一次注入披露标记的时间
+ALTER TABLE articles ADD COLUMN IF NOT EXISTS confidence_reasons JSONB;         -- [{code, detail, penalty}]
+
+-- 站点级披露策略:默认 meta(机器可读、不影响页面渲染),可显式关掉
+ALTER TABLE cms_sites ADD COLUMN IF NOT EXISTS ai_disclosure VARCHAR(16) NOT NULL DEFAULT 'meta';
+
+-- 发布审计:记录本次实际注入的披露方式,便于事后核对"发出去的到底是什么"
+ALTER TABLE cms_publish_records ADD COLUMN IF NOT EXISTS disclosure VARCHAR(16);
+
+-- 回填:站内公开页(/blog/:id)现在会在渲染时按 ai_generated 注入 meta 披露标记,
+-- 所以「此前已发布的 AI 文章」其对外页面当场就带上了标记 —— 把这些文章补记为
+-- 已披露(meta),否则报表的披露覆盖率会把它们误判成"从未带披露发布"。
+-- 只动站内地址的老文章;外部发布一律以 cms_publish_records 为准,不在这里猜。
+UPDATE articles
+   SET ai_disclosure = 'meta',
+       ai_marked_at  = COALESCE(ai_marked_at, now())
+ WHERE ai_generated = true
+   AND published_at IS NOT NULL
+   AND (ai_disclosure IS NULL OR ai_disclosure = 'none')
+   AND published_url LIKE '%/blog/%';
+
 
 
 

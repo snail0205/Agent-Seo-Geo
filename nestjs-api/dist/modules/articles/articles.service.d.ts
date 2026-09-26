@@ -83,6 +83,7 @@ export declare class ArticlesService {
             issues: AuditIssue[];
             suggestions: string[];
         };
+        trust: import("../../common/ai-disclosure").TrustResult;
         fragments: any;
         degraded: any;
     }>;
@@ -145,6 +146,7 @@ export declare class ArticlesService {
         provider: string;
         model: string;
         html: string;
+        with_rag?: boolean;
         seo?: {
             score?: number | null;
             geo?: {
@@ -174,6 +176,7 @@ export declare class ArticlesService {
             issues: any[];
             suggestions: string[];
         };
+        trust: import("../../common/ai-disclosure").TrustResult;
     }>;
     geoEnhance(dto: {
         html: string;

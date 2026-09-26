@@ -4,6 +4,7 @@
   import { AppModule } from './app.module'
   import { Article } from './entities'
   import { traceMiddleware } from './common/http'
+  import { injectAiDisclosure, normalizeAiDisclosure } from './common/ai-disclosure'
 
   function escapeHtml(s: string) {
     return s
@@ -18,7 +19,7 @@
     const title = a.title?.trim() || 'SeoGeo 文章'
     const desc = (a.outlineJson as { meta_description?: string } | null)?.meta_description?.trim() || ''
     const content = a.contentHtml || '<p>（文章内容为空）</p>'
-    return [
+    const page = [
       '<!DOCTYPE html>',
       '<html lang="zh-CN">',
       '<head>',
@@ -33,6 +34,16 @@
       '</body>',
       '</html>',
     ].join('\n')
+
+    // 站内公开页同样是「对外发布」面:AI 生成的正文必须带披露标记(PRD 11 合规)。
+    // 在渲染时注入而不是改写库里的 content_html —— 库里存的始终是正文本身,
+    // 披露策略变化后老文章重新渲染即可生效,也不会把标记写进人工编辑的正文。
+    if (!a.aiGenerated) return page
+    return injectAiDisclosure(page, normalizeAiDisclosure(a.aiDisclosure, 'meta'), {
+      generatedAt: a.createdAt,
+      confidence: a.confidence,
+      lowConfidence: a.confidence != null && Number(a.confidence) <= 60,
+    }).html
   }
 
   async function bootstrap() {

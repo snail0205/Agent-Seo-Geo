@@ -40,6 +40,10 @@ export declare class Article {
     modelName: string | null;
     confidence: number | null;
     seoScore: number | null;
+    aiGenerated: boolean;
+    aiDisclosure: string | null;
+    aiMarkedAt: Date | null;
+    confidenceReasons: Array<Record<string, unknown>> | null;
     reviewNotes: string | null;
     reviewedAt: Date | null;
     publishedUrl: string | null;
@@ -177,6 +181,7 @@ export declare class CmsSite {
     username: string | null;
     secretCipher: string | null;
     defaultStatus: string;
+    aiDisclosure: string;
     isActive: boolean;
     createdAt: Date;
 }
@@ -190,6 +195,7 @@ export declare class CmsPublishRecord {
     remoteUrl: string | null;
     status: string;
     errorMessage: string | null;
+    disclosure: string | null;
     durationMs: number | null;
     createdAt: Date;
 }

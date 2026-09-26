@@ -6,6 +6,7 @@ const typeorm_1 = require("typeorm");
 const app_module_1 = require("./app.module");
 const entities_1 = require("./entities");
 const http_1 = require("./common/http");
+const ai_disclosure_1 = require("./common/ai-disclosure");
 function escapeHtml(s) {
     return s
         .replace(/&/g, '&amp;')
@@ -18,7 +19,7 @@ function renderArticlePage(a) {
     const title = a.title?.trim() || 'SeoGeo 文章';
     const desc = a.outlineJson?.meta_description?.trim() || '';
     const content = a.contentHtml || '<p>（文章内容为空）</p>';
-    return [
+    const page = [
         '<!DOCTYPE html>',
         '<html lang="zh-CN">',
         '<head>',
@@ -33,6 +34,13 @@ function renderArticlePage(a) {
         '</body>',
         '</html>',
     ].join('\n');
+    if (!a.aiGenerated)
+        return page;
+    return (0, ai_disclosure_1.injectAiDisclosure)(page, (0, ai_disclosure_1.normalizeAiDisclosure)(a.aiDisclosure, 'meta'), {
+        generatedAt: a.createdAt,
+        confidence: a.confidence,
+        lowConfidence: a.confidence != null && Number(a.confidence) <= 60,
+    }).html;
 }
 async function bootstrap() {
     const app = await core_1.NestFactory.create(app_module_1.AppModule);

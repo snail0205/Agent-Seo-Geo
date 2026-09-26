@@ -14,6 +14,8 @@ export interface CmsSiteConfig {
   /** 已解密的密钥(应用密码 / 令牌) */
   secret: string | null
   defaultStatus: string
+  /** 该站点的 AI 披露策略: none | meta | jsonld | visible(PRD 11 合规) */
+  aiDisclosure: string
 }
 
 export interface PublishInput {
@@ -23,6 +25,13 @@ export interface PublishInput {
   slug: string
   status: 'draft' | 'publish'
   excerpt?: string | null
+  /** AI 合规元数据:正文里的标记由 cms.service 注入,这里只是给接收端的结构化副本 */
+  ai?: {
+    generated: boolean
+    disclosure: string
+    confidence: number | null
+    lowConfidence: boolean
+  } | null
 }
 
 export interface PublishOutcome {
@@ -79,6 +88,8 @@ export const wordpressPublisher: Publisher = {
         status: input.status,
         slug: input.slug,
         excerpt: input.excerpt ?? undefined,
+        // AI 披露只用「正文内标记」表达:WordPress 的 posts 端点对未知字段的处理
+        // 随版本/插件而变,多塞字段有被 400 拒掉的风险,而 meta 标记本身随内容入正文。
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
@@ -135,6 +146,9 @@ export const webhookPublisher: Publisher = {
         status: input.status,
         excerpt: input.excerpt ?? null,
         html: input.html,
+        // 机器可读的合规副本:接收端(n8n / 自建构建钩子)常把 html 直接落库,
+        // 给它一份结构化字段,免得再去正则解析 HTML 里的 meta
+        ai: input.ai ?? null,
       }),
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })

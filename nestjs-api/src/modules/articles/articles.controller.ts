@@ -1,6 +1,6 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { ArrayNotEmpty, IsArray, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator'
+import { ArrayNotEmpty, IsArray, IsBoolean, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, ValidateNested } from 'class-validator'
 import { ArticlesService } from './articles.service'
 
     export class OutlineDto {
@@ -154,6 +154,12 @@ import { ArticlesService } from './articles.service'
 
         @IsString()
         html: string
+
+        // 采纳时的可信度评分需要知道正文是否基于 RAG 素材(见 scoreTrust):
+        // 不声明在这里会被全局 ValidationPipe(whitelist) 静默丢掉
+        @IsOptional()
+        @IsBoolean()
+        with_rag?: boolean
 
         @IsOptional()
         @IsObject()

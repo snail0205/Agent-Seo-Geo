@@ -209,6 +209,22 @@ __decorate([
     __metadata("design:type", Object)
 ], Article.prototype, "seoScore", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'ai_generated', type: 'boolean', default: false }),
+    __metadata("design:type", Boolean)
+], Article.prototype, "aiGenerated", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'ai_disclosure', type: 'varchar', length: 16, nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "aiDisclosure", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'ai_marked_at', type: 'timestamptz', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "aiMarkedAt", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'confidence_reasons', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], Article.prototype, "confidenceReasons", void 0);
+__decorate([
     (0, typeorm_1.Column)({ name: 'review_notes', type: 'text', nullable: true }),
     __metadata("design:type", Object)
 ], Article.prototype, "reviewNotes", void 0);
@@ -748,6 +764,10 @@ __decorate([
     __metadata("design:type", String)
 ], CmsSite.prototype, "defaultStatus", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'ai_disclosure', length: 16, default: 'meta' }),
+    __metadata("design:type", String)
+], CmsSite.prototype, "aiDisclosure", void 0);
+__decorate([
     (0, typeorm_1.Column)({ name: 'is_active', type: 'boolean', default: true }),
     __metadata("design:type", Boolean)
 ], CmsSite.prototype, "isActive", void 0);
@@ -813,6 +833,10 @@ __decorate([
     (0, typeorm_1.Column)({ name: 'error_message', type: 'text', nullable: true }),
     __metadata("design:type", Object)
 ], CmsPublishRecord.prototype, "errorMessage", void 0);
+__decorate([
+    (0, typeorm_1.Column)({ name: 'disclosure', type: 'varchar', length: 16, nullable: true }),
+    __metadata("design:type", Object)
+], CmsPublishRecord.prototype, "disclosure", void 0);
 __decorate([
     (0, typeorm_1.Column)({ name: 'duration_ms', type: 'int', nullable: true }),
     __metadata("design:type", Object)

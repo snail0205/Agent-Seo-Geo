@@ -1,7 +1,8 @@
 import { BadRequestException, Injectable } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
-import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, Keyword } from '../../entities'
+import { AiTask, Article, ArticleRevision, AuditReport, Backlink, Citation, CmsPublishRecord, Keyword } from '../../entities'
+import { LOW_CONFIDENCE_THRESHOLD } from '../../common/ai-disclosure'
 import { ProjectsService } from '../projects/projects.service'
 
 export const REPORT_FORMATS = ['json', 'markdown', 'csv'] as const
@@ -173,6 +174,19 @@ export interface KpiReport {
     verdict: 'pass' | 'fail' | 'incomplete'
   }
   metrics: KpiMetric[]
+  /**
+   * 合规与可信度(PRD 8.1 低可信度标记 + PRD 11 合规「AI 辅助标记」)。
+   *
+   * 刻意与 metrics 分开:metrics 是 PRD 2.2 那六项成功指标,overall.verdict 只看它们;
+   * 合规是「有没有做到」而不是「快不快/好不好」,混进同一个 verdict 会让看板语义变味。
+   */
+  compliance: {
+    metrics: KpiMetric[]
+    /** 低可信度文章的具体原因分布(按 code 分组),便于定位是检索问题还是生成问题 */
+    trustReasons: CountItem[]
+    /** 按披露方式统计的发布次数 */
+    disclosures: CountItem[]
+  }
 }
 
 @Injectable()
@@ -185,6 +199,8 @@ export class ReportsService {
     @InjectRepository(Backlink) private readonly backlinks: Repository<Backlink>,
     @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
     @InjectRepository(ArticleRevision) private readonly revisions: Repository<ArticleRevision>,
+    // 发布披露覆盖率要读发布审计表(PRD 11 合规口径)
+    @InjectRepository(CmsPublishRecord) private readonly records: Repository<CmsPublishRecord>,
     private readonly projects: ProjectsService,
   ) {}
 
@@ -542,6 +558,13 @@ export class ReportsService {
     const fail = metrics.filter((m) => m.status === 'fail').length
     const insufficient = metrics.filter((m) => m.status === 'insufficient_data').length
 
+    const [lowConfidence, disclosureCoverage, trustReasons, disclosures] = await Promise.all([
+      this.lowConfidenceMetric(pid, since),
+      this.disclosureCoverageMetric(pid, since),
+      this.trustReasonBreakdown(pid, since),
+      this.disclosureBreakdown(pid, since),
+    ])
+
     return {
       generatedAt: new Date().toISOString(),
       days: since ? (days ?? null) : null,
@@ -554,7 +577,185 @@ export class ReportsService {
         verdict: fail > 0 ? 'fail' : insufficient > 0 ? 'incomplete' : 'pass',
       },
       metrics,
+      compliance: {
+        metrics: [lowConfidence, disclosureCoverage],
+        trustReasons,
+        disclosures,
+      },
     }
+  }
+
+  /**
+   * 低可信度占比(PRD 8.1):检索为空等情况下仍允许降级生成,但必须打标记。
+   *
+   * 分母只算「已评分」的文章(confidence IS NOT NULL):confidence 是随本次改动
+   * 才真正开始写入的,历史文章没有分数,把它们算作分母会凭空压低比例、假装达标。
+   */
+  private async lowConfidenceMetric(pid: number, since: Date | null): Promise<KpiMetric> {
+    const params: unknown[] = [pid, LOW_CONFIDENCE_THRESHOLD]
+    let where = `project_id = $1 AND confidence IS NOT NULL`
+    if (since) {
+      params.push(since)
+      where += ` AND created_at >= $${params.length}`
+    }
+    const rows = (await this.articles.query(
+      `SELECT count(*)::int AS scored,
+              count(*) FILTER (WHERE confidence <= $2)::int AS low,
+              count(*) FILTER (WHERE ai_generated)::int AS ai_generated
+         FROM articles WHERE ${where}`,
+      params,
+    )) as Array<{ scored: number; low: number; ai_generated: number }>
+    const scored = Number(rows[0]?.scored ?? 0)
+    const low = Number(rows[0]?.low ?? 0)
+    const aiGenerated = Number(rows[0]?.ai_generated ?? 0)
+    const rate = scored ? Math.round((1000 * low) / scored) / 10 : null
+    const unscored = Number(
+      (
+        (await this.articles.query(
+          `SELECT count(*)::int AS n FROM articles WHERE project_id = $1 AND confidence IS NULL`,
+          [pid],
+        )) as Array<{ n: number }>
+      )[0]?.n ?? 0,
+    )
+    return {
+      key: 'low_confidence_rate',
+      name: '低可信度内容占比',
+      target: '< 30%',
+      comparator: 'lt',
+      threshold: 30,
+      unit: 'percent',
+      actual: rate,
+      status: scored === 0 || rate == null ? 'insufficient_data' : rate < 30 ? 'pass' : 'fail',
+      samples: scored,
+      basis:
+        `已评分文章 ${scored} 篇中低可信度(≤${LOW_CONFIDENCE_THRESHOLD} 分)${low} 篇(${rate ?? '—'}%);` +
+        `其中 AI 生成 ${aiGenerated} 篇` +
+        (unscored > 0 ? `;另有 ${unscored} 篇历史文章没有可信度分(改动前生成),未计入分母` : ''),
+      details: { scored, lowConfidence: low, aiGenerated, unscored },
+    }
+  }
+
+  /**
+   * 发布披露覆盖率(PRD 11 合规):AI 生成的文章在对外发布时,有多少真的带上了披露标记。
+   *
+   * 口径必须同时覆盖两条发布路径 ——
+   *  - 外部 CMS:发布记录 cms_publish_records.disclosure;
+   *  - 站内公开页 /blog/:id:不写发布记录,标记在渲染时注入,文章上的 ai_disclosure 是唯一凭据。
+   * 只用发布记录当分子会把站内发布全算成"未标注",覆盖率会被系统性低估。
+   *
+   * 分母是「已对外发布过的 AI 生成文章」(published_at 非空),用文章数而不是发布次数,
+   * 否则同一篇文章反复推草稿就能把这个比例刷上去。
+   */
+  private async disclosureCoverageMetric(pid: number, since: Date | null): Promise<KpiMetric> {
+    const params: unknown[] = [pid]
+    let where = `a.project_id = $1 AND a.ai_generated AND a.published_at IS NOT NULL`
+    if (since) {
+      params.push(since)
+      where += ` AND a.created_at >= $${params.length}`
+    }
+    const rows = (await this.articles.query(
+      `SELECT count(*)::int AS published,
+              count(*) FILTER (
+                WHERE (a.ai_disclosure IS NOT NULL AND a.ai_disclosure <> 'none')
+                   OR EXISTS (
+                        SELECT 1 FROM cms_publish_records r
+                         WHERE r.article_id = a.id
+                           AND r.status = 'success'
+                           AND r.disclosure IS NOT NULL
+                           AND r.disclosure <> 'none'
+                      )
+              )::int AS disclosed,
+              count(*) FILTER (
+                WHERE a.ai_disclosure IS NOT NULL AND a.ai_disclosure <> 'none'
+              )::int AS disclosed_by_snapshot
+         FROM articles a
+        WHERE ${where}`,
+      params,
+    )) as Array<{ published: number; disclosed: number; disclosed_by_snapshot: number }>
+    const published = Number(rows[0]?.published ?? 0)
+    const disclosed = Number(rows[0]?.disclosed ?? 0)
+    const bySnapshot = Number(rows[0]?.disclosed_by_snapshot ?? 0)
+    const rate = published ? Math.round((1000 * disclosed) / published) / 10 : null
+    const unresolved = published - disclosed
+    return {
+      key: 'ai_disclosure_coverage',
+      name: '发布披露覆盖率(AI 内容)',
+      target: '≥ 100%',
+      comparator: 'gte',
+      threshold: 100,
+      unit: 'percent',
+      actual: rate,
+      status: published === 0 || rate == null ? 'insufficient_data' : rate >= 100 ? 'pass' : 'fail',
+      samples: published,
+      basis:
+        published === 0
+          ? '还没有已对外发布的 AI 生成文章,披露覆盖率无法判定'
+          : `已对外发布的 AI 生成文章 ${published} 篇中带披露标记的 ${disclosed} 篇(${rate}%);` +
+            `其中站内发布快照 ${bySnapshot} 篇` +
+            (unresolved > 0 ? `;有 ${unresolved} 篇从未带披露发布过,建议重新发布一次` : ''),
+      details: {
+        publishedArticles: published,
+        disclosedArticles: disclosed,
+        publishedWithoutDisclosure: unresolved,
+        disclosedByArticleSnapshot: bySnapshot,
+      },
+    }
+  }
+
+  /** 低可信度原因分布:报表里直接看到「是检索没命中,还是生成阶段降级」 */
+  private async trustReasonBreakdown(pid: number, since: Date | null): Promise<CountItem[]> {
+    const params: unknown[] = [pid]
+    let where = `project_id = $1 AND confidence_reasons IS NOT NULL`
+    if (since) {
+      params.push(since)
+      where += ` AND created_at >= $${params.length}`
+    }
+    const rows = (await this.articles.query(
+      `SELECT reason->>'code' AS code,
+              count(*)::int AS n,
+              min(reason->>'detail') AS sample
+         FROM articles, jsonb_array_elements(confidence_reasons) AS reason
+        WHERE ${where}
+        GROUP BY 1 ORDER BY n DESC`,
+      params,
+    )) as Array<{ code: string | null; n: number; sample: string | null }>
+    const LABELS: Record<string, string> = {
+      rag_empty: '检索无命中(降级生成)',
+      rag_unverified: '检索结果未知(人工挑版本)',
+      rag_disabled: '未启用 RAG',
+      degraded_stage: '生成阶段降级',
+      model_fallback: '模型回退',
+    }
+    return rows.map((r) => ({
+      key: r.code ?? 'unknown',
+      label: LABELS[r.code ?? ''] ?? r.code ?? '未知原因',
+      count: Number(r.n ?? 0),
+    }))
+  }
+
+  /** 各披露方式的使用次数:一眼看出有多少发布是「不标注」 */
+  private async disclosureBreakdown(pid: number, since: Date | null): Promise<CountItem[]> {
+    const params: unknown[] = [pid]
+    let where = `r.project_id = $1 AND r.status = 'success'`
+    if (since) {
+      params.push(since)
+      where += ` AND r.created_at >= $${params.length}`
+    }
+    const rows = (await this.records.query(
+      `SELECT coalesce(r.disclosure, 'none') AS mode, count(*)::int AS n
+         FROM cms_publish_records r
+        WHERE ${where}
+        GROUP BY 1 ORDER BY n DESC`,
+      params,
+    )) as Array<{ mode: string; n: number }>
+    const LABELS: Record<string, string> = {
+      none: '未标注',
+      meta: 'HTML meta',
+      jsonld: 'JSON-LD',
+      visible: '可见声明',
+      already: '已存在标记(跳过注入)',
+    }
+    return rows.map((r) => ({ key: r.mode, label: LABELS[r.mode] ?? r.mode, count: Number(r.n ?? 0) }))
   }
 
   /** 耗时类指标:从 ai_tasks 取已完成任务的 duration_ms 分布 */

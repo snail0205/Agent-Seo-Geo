@@ -19,13 +19,14 @@ const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
 const task_progress_service_1 = require("../../common/task-progress.service");
+const ai_disclosure_1 = require("../../common/ai-disclosure");
 const projects_service_1 = require("../projects/projects.service");
 const REVIEW_FLOW = {
     draft: ['in_review'],
     rejected: ['in_review'],
     in_review: ['approved', 'rejected'],
     approved: ['published'],
-    published: [],
+    published: ['published'],
 };
 let ArticlesService = class ArticlesService {
     constructor(articles, tasks, revisions, ai, projects, progress) {
@@ -136,10 +137,14 @@ let ArticlesService = class ArticlesService {
         this.assertTransition(article, '发布', 'published');
         const base = (process.env.PUBLIC_BASE_URL || 'http://localhost:3000').replace(/\/+$/, '');
         const publishedUrl = url?.trim() || `${base}/blog/${id}`;
+        const ownPublicPage = !url?.trim() || publishedUrl.startsWith(base);
         await this.articles.update(id, {
             status: 'published',
             publishedUrl,
             publishedAt: new Date(),
+            ...(article.aiGenerated && ownPublicPage
+                ? { aiDisclosure: article.aiDisclosure ?? ai_disclosure_1.DEFAULT_AI_DISCLOSURE, aiMarkedAt: new Date() }
+                : {}),
         });
         return this.findOne(id);
     }
@@ -244,6 +249,7 @@ let ArticlesService = class ArticlesService {
                 status: 'draft',
                 modelProvider: res.data.provider ?? null,
                 modelName: res.data.model ?? null,
+                aiGenerated: true,
             }));
             const selfCheck = {
                 score: null,
@@ -265,6 +271,17 @@ let ArticlesService = class ArticlesService {
             const pendingReview = selfCheck.score != null && selfCheck.score < 80;
             const fragments = Array.isArray(res.data.fragments) ? res.data.fragments : null;
             const degraded = Array.isArray(res.data.degraded) ? res.data.degraded : [];
+            const trust = (0, ai_disclosure_1.scoreTrust)({
+                ragRequested: !!dto.with_rag,
+                ragChunks: dto.with_rag ? ragChunks : null,
+                stageCount: fragments?.length ?? 0,
+                degradedStages: degraded,
+                fallbackCount: res.data?.fallback_count ?? 0,
+            });
+            await this.articles.update(row.id, {
+                confidence: trust.confidence,
+                confidenceReasons: trust.reasons,
+            });
             await this.tasks.update(task.id, {
                 status: pendingReview ? 'pending_review' : 'completed',
                 stage: pendingReview ? 'seo_check' : 'done',
@@ -278,6 +295,9 @@ let ArticlesService = class ArticlesService {
                     stage_count: fragments?.length ?? 0,
                     degraded_stages: degraded,
                     rag_chunks: ragChunks,
+                    confidence: trust.confidence,
+                    low_confidence: trust.lowConfidence,
+                    trust_reasons: trust.reasons.map((r) => r.code),
                 },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
@@ -306,6 +326,7 @@ let ArticlesService = class ArticlesService {
                     issues: selfCheck.issues,
                     suggestions: selfCheck.suggestions,
                 },
+                trust,
                 fragments,
                 degraded,
             };
@@ -496,6 +517,11 @@ let ArticlesService = class ArticlesService {
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
         const title = dto.outline.title || dto.keyword;
+        const trust = (0, ai_disclosure_1.scoreTrust)({
+            ragRequested: !!dto.with_rag,
+            ragChunks: null,
+            fallbackCount: 0,
+        });
         const row = await this.articles.save(this.articles.create({
             project,
             title,
@@ -505,6 +531,9 @@ let ArticlesService = class ArticlesService {
             modelProvider: dto.provider,
             modelName: dto.model,
             seoScore: dto.seo?.score ?? null,
+            aiGenerated: true,
+            confidence: trust.confidence,
+            confidenceReasons: trust.reasons,
         }));
         const pendingReview = dto.seo?.score != null && dto.seo.score < 80;
         const task = await this.tasks.save(this.tasks.create({
@@ -518,6 +547,9 @@ let ArticlesService = class ArticlesService {
                 html_chars: dto.html?.length ?? 0,
                 seo_score: dto.seo?.score ?? null,
                 seo_issue_count: dto.seo?.issues?.length ?? 0,
+                confidence: trust.confidence,
+                low_confidence: trust.lowConfidence,
+                trust_reasons: trust.reasons.map((r) => r.code),
             },
             modelProvider: dto.provider,
             modelName: dto.model,
@@ -541,6 +573,7 @@ let ArticlesService = class ArticlesService {
                 issues: dto.seo?.issues ?? [],
                 suggestions: dto.seo?.suggestions ?? [],
             },
+            trust,
         };
     }
     async geoEnhance(dto) {
