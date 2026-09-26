@@ -397,27 +397,29 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'article_compare',
-            status: 'running',
-            stage: 'compare',
-            inputJson: {
-                keyword: dto.keyword,
-                sections: dto.outline.sections?.length ?? 0,
-                with_rag: !!dto.with_rag,
-                models: dto.models,
-                project_id: project.id,
-            },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'article_compare',
+                stage: 'compare',
+                inputJson: {
+                    keyword: dto.keyword,
+                    sections: dto.outline.sections?.length ?? 0,
+                    with_rag: !!dto.with_rag,
+                    models: dto.models,
+                    project_id: project.id,
+                },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'compare', 10, `对比 ${dto.models.length} 个模型`);
             const contextChunks = dto.with_rag && (!dto.context_chunks || dto.context_chunks.length === 0)
                 ? (await this.searchRagChunks(project, dto.keyword)).chunks
                 : (dto.context_chunks ?? []);
             const results = [];
-            for (const m of dto.models) {
+            for (const [index, m] of dto.models.entries()) {
                 try {
+                    await this.progress.stage(task.id, 'compare', Math.round(10 + (70 * index) / Math.max(1, dto.models.length)), `模型 ${index + 1}/${dto.models.length}:${m.provider}/${m.model}`);
                     const gen = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, m.provider, m.model);
                     const html = (gen.data?.html ?? '');
                     const audit = await this.ai.auditPage({ html, keyword: dto.keyword });
@@ -461,7 +463,7 @@ let ArticlesService = class ArticlesService {
                 if (better)
                     bestIndex = i;
             });
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -477,17 +479,11 @@ let ArticlesService = class ArticlesService {
                     rag_chunks: contextChunks.length,
                 },
                 durationMs: Date.now() - start,
-                finishedAt: new Date(),
-            });
+            }, `已完成 ${results.filter((r) => !r.error).length}/${results.length} 个模型对比`);
             return { taskId: task.id, projectId: project.id, results, bestIndex };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -547,18 +543,19 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'geo_enhance',
-            status: 'running',
-            stage: 'llm_call',
-            inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'geo_enhance',
+                stage: 'llm_call',
+                inputJson: { url: dto.url ?? null, keyword: dto.keyword ?? null, html_chars: dto.html?.length ?? 0, provider: dto.provider ?? null, model: dto.model ?? null, project_id: project.id },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'llm_call', 25, '模型改写为 GEO 友好结构');
             const res = await this.ai.enhanceGeo(dto);
             const data = (res.data ?? {});
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -571,8 +568,7 @@ let ArticlesService = class ArticlesService {
                 fallbackCount: res.data?.fallback_count ?? 0,
                 modelProvider: res.data?.provider ?? null,
                 modelName: res.data?.model ?? null,
-                finishedAt: new Date(),
-            });
+            }, `GEO 分 ${data.geo_before?.score ?? '—'} → ${data.geo_after?.score ?? '—'}`);
             return {
                 taskId: task.id,
                 html: data.html ?? '',
@@ -587,12 +583,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }

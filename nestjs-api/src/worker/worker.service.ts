@@ -187,6 +187,29 @@ export class WorkerService implements OnModuleDestroy {
           taskId,
         )
         return
+      case 'geo_enhance':
+        // html 随 payload 传入(前端当前编辑的内容),worker 不回查文章
+        await this.articles.geoEnhance({
+          html: String(payload.html ?? ''),
+          url: payload.url ? String(payload.url) : undefined,
+          keyword: payload.keyword ? String(payload.keyword) : undefined,
+          provider: payload.provider ? String(payload.provider) : undefined,
+          model: payload.model ? String(payload.model) : undefined,
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        })
+        return
+      case 'article_compare':
+        await this.articles.compare({
+          keyword: String(payload.keyword ?? ''),
+          outline: (payload.outline ?? {}) as Record<string, unknown>,
+          context_chunks: Array.isArray(payload.context_chunks) ? (payload.context_chunks as Array<{ source_url: string; chunk: string }>) : [],
+          with_rag: !!payload.with_rag,
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          models: Array.isArray(payload.models) ? (payload.models as Array<{ provider: string; model: string }>) : [],
+          task_id: taskId,
+        })
+        return
       default:
         throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`)
     }

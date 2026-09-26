@@ -11,6 +11,8 @@ export const QUEUE_TASK_TYPES = [
   'keyword_expand',
   'rag_index',
   'serp_search',
+  'geo_enhance',
+  'article_compare',
 ] as const
 
 export type QueueTaskType = (typeof QUEUE_TASK_TYPES)[number]
@@ -21,6 +23,8 @@ export const QUEUE_TASK_LABELS: Record<string, string> = {
   rag_index: 'RAG 入库',
   serp_search: 'SERP 检索',
   keyword_expand: '关键词扩展',
+  geo_enhance: 'GEO 增强',
+  article_compare: '多模型对比',
 }
 
 export function isQueueTaskType(value: string): value is QueueTaskType {

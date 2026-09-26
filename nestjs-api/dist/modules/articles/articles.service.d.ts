@@ -116,6 +116,7 @@ export declare class ArticlesService {
             provider: string;
             model: string;
         }>;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         projectId: number;
@@ -181,6 +182,7 @@ export declare class ArticlesService {
         provider?: string;
         model?: string;
         project_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         html: string;

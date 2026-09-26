@@ -52,7 +52,7 @@ export declare class TasksController {
         } | null;
         queueError: string | null;
         supportedTypes: {
-            type: "article_generate" | "outline_generate" | "keyword_expand" | "rag_index" | "serp_search";
+            type: "outline_generate" | "article_generate" | "article_compare" | "geo_enhance" | "rag_index" | "keyword_expand" | "serp_search";
             label: string;
         }[];
     }>;

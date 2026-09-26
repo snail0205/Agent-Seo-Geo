@@ -20,3 +20,6 @@ expand_nopid.json
 
 # 前端验证用的临时产物(headless Chrome 截图/DOM/独立 profile)
 .tmp-shot/
+# 临时验证脚本与目录(含 git commit -F 用的消息文件,避免误入库)
+.tmp-*/
+.commit-msg.txt
