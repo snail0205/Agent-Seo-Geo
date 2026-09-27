@@ -16,6 +16,8 @@ import { Injectable } from '@nestjs/common'
     cluster_similarity?: number
     priority_score?: number
     source?: string
+    /** ai-service 给出的 SERP 依据词(命中真实搜索结果的语料),空数组 = 纯模型估算 */
+    grounded_terms?: string[]
   }
 
   export interface ClusterMeta {
@@ -75,6 +77,8 @@ import { Injectable } from '@nestjs/common'
             clusterSimilarity: k.cluster_similarity ?? null,
             priorityScore: k.priority_score ?? 0,
             source: k.source === 'serp' ? 'serp' : 'model',
+            // 依据词落库,前端才能回答"凭什么说这个词有 SERP 依据",而不是只有一个标记
+            groundedTerms: Array.isArray(k.grounded_terms) ? k.grounded_terms.slice(0, 5) : null,
             status: 'draft',
           })),
         )
@@ -211,6 +215,7 @@ import { Injectable } from '@nestjs/common'
         clusterSimilarity: r.clusterSimilarity,
         priorityScore: r.priorityScore,
         source: r.source ?? 'model',
+        groundedTerms: r.groundedTerms ?? [],
       }
     }
   }

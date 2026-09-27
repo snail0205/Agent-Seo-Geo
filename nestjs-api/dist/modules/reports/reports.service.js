@@ -124,6 +124,7 @@ let ReportsService = class ReportsService {
             'k.clusterName',
             'k.priorityScore',
             'k.searchVolume',
+            'k.source',
             'k.createdAt',
         ])
             .where('k.project_id = :pid', { pid });
@@ -131,6 +132,8 @@ let ReportsService = class ReportsService {
             kqb.andWhere('k.created_at >= :since', { since });
         const keywordRows = await kqb.getMany();
         const clusters = new Set(keywordRows.map((k) => k.clusterName).filter((c) => !!c));
+        const serpGrounded = keywordRows.filter((k) => k.source === 'serp').length;
+        const serpGroundedRatio = keywordRows.length ? Math.round((1000 * serpGrounded) / keywordRows.length) / 10 : null;
         const rqb = this.audits
             .createQueryBuilder('r')
             .select(['r.id', 'r.url', 'r.score', 'r.geoScore', 'r.resultJson', 'r.createdAt'])
@@ -265,6 +268,8 @@ let ReportsService = class ReportsService {
             keywords: {
                 total: keywordRows.length,
                 clusters: clusters.size,
+                serpGrounded,
+                serpGroundedRatio,
                 avgPriority: keywordRows.length
                     ? Math.round(keywordRows.reduce((s, k) => s + (k.priorityScore || 0), 0) / keywordRows.length)
                     : 0,

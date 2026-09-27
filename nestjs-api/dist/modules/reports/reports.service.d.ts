@@ -35,6 +35,8 @@ export interface ReportSummary {
     keywords: {
         total: number;
         clusters: number;
+        serpGrounded: number;
+        serpGroundedRatio: number | null;
         avgPriority: number;
         avgVolume: number;
         byIntent: CountItem[];

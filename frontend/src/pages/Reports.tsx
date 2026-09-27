@@ -39,6 +39,9 @@ interface ReportSummary {
   keywords: {
     total: number
     clusters: number
+    /** 有真实 SERP 依据的关键词数(PRD 7.1);SearXNG 不可用时为 0 */
+    serpGrounded?: number
+    serpGroundedRatio?: number | null
     avgPriority: number
     avgVolume: number
     byIntent: CountItem[]
@@ -624,6 +627,18 @@ export default function Reports() {
                     <Stat label="聚类" value={summary.keywords.clusters} />
                     <Stat label="均搜索量" value={summary.keywords.avgVolume.toLocaleString()} />
                   </div>
+                  <p
+                    className="rounded-md bg-muted/40 px-3 py-2 text-[12px] text-slate-600"
+                    title="source=serp 表示该词命中了真实搜索结果的语料;比例掉到 0 通常意味着 SearXNG 没起来,扩展退化成纯模型估算"
+                  >
+                    SERP 依据:{summary.keywords.serpGrounded ?? 0} / {summary.keywords.total}
+                    {summary.keywords.serpGroundedRatio != null && `(${summary.keywords.serpGroundedRatio}%)`}
+                    {(summary.keywords.serpGrounded ?? 0) === 0 && summary.keywords.total > 0 && (
+                      <span className="ml-1 font-medium text-amber-600">
+                        · 采集层未生效,当前关键词均为模型估算
+                      </span>
+                    )}
+                  </p>
                   {summary.keywords.byIntent.length ? (
                     <div className="space-y-2.5">
                       {summary.keywords.byIntent.map((i) => (

@@ -118,6 +118,10 @@
       @Column({ type: 'varchar', length: 16, default: 'model' })
       source: string
 
+      /** 来自 SERP 语料的依据词(命中哪些真实搜索结果的词),用于解释 source 判定 */
+      @Column({ name: 'grounded_terms', type: 'jsonb', nullable: true })
+      groundedTerms: string[] | null
+
       @Column({ length: 32, default: 'draft' })
       status: string
 

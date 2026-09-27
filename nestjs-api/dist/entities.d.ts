@@ -25,6 +25,7 @@ export declare class Keyword {
     clusterSimilarity: number | null;
     priorityScore: number;
     source: string;
+    groundedTerms: string[] | null;
     status: string;
     createdAt: Date;
 }

@@ -216,6 +216,24 @@ async function main() {
     `serp_status=${out.serp_status} serp_keyword_count=${out.serp_keyword_count} keyword_count=${out.keyword_count}`,
   )
 
+  // ---------- 7. 依据要落库并回传给前端(否则界面只能显示一个说不清来源的标签) ----------
+  const persisted = fresh.filter((r) => r.source === 'serp' && Array.isArray(r.groundedTerms) && r.groundedTerms.length > 0)
+  check(
+    'SERP 依据词已落库并经 /api/keywords 回传(前端可展示"凭什么")',
+    persisted.length > 0,
+    persisted.length > 0
+      ? `${persisted.length}/${fresh.filter((r) => r.source === 'serp').length} 个 serp 词带证据,例:${persisted[0].keyword} → [${(persisted[0].groundedTerms ?? []).join(',')}]`
+      : '接口未回传 groundedTerms(检查实体/服务映射与数据库列)',
+  )
+
+  // ---------- 8. 报表给出 SERP 依据占比(采集层通没通一眼可见) ----------
+  const overview = unwrap((await call(`/api/reports/overview?project_id=${PROJECT_ID}`)).json)
+  check(
+    '报表汇总 SERP 依据占比(采集层是否生效的直接信号)',
+    (overview?.keywords?.serpGrounded ?? 0) > 0 && (overview?.keywords?.serpGroundedRatio ?? 0) > 0,
+    `serpGrounded=${overview?.keywords?.serpGrounded}/${overview?.keywords?.total}(${overview?.keywords?.serpGroundedRatio}%)`,
+  )
+
   const failed = results.filter((r) => !r.ok)
   console.log(`\n通过 ${results.length - failed.length}/${results.length}`)
   if (failed.length) {

@@ -142,6 +142,10 @@ __decorate([
     __metadata("design:type", String)
 ], Keyword.prototype, "source", void 0);
 __decorate([
+    (0, typeorm_1.Column)({ name: 'grounded_terms', type: 'jsonb', nullable: true }),
+    __metadata("design:type", Object)
+], Keyword.prototype, "groundedTerms", void 0);
+__decorate([
     (0, typeorm_1.Column)({ length: 32, default: 'draft' }),
     __metadata("design:type", String)
 ], Keyword.prototype, "status", void 0);

@@ -31,6 +31,7 @@ export declare class KeywordsService {
             clusterSimilarity: number | null;
             priorityScore: number;
             source: string;
+            groundedTerms: string[];
         }[];
         model: any;
         provider: any;
@@ -62,6 +63,7 @@ export declare class KeywordsService {
             clusterSimilarity: number | null;
             priorityScore: number;
             source: string;
+            groundedTerms: string[];
         }[];
         model: any;
         provider: any;

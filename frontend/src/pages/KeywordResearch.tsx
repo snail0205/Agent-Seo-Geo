@@ -18,6 +18,8 @@ import { useEffect, useState } from "react"
       clusterSimilarity?: number | null
       priorityScore?: number
       source?: string
+      /** SERP 依据词:命中真实搜索结果语料的哪些词(解释 source 判定) */
+      groundedTerms?: string[] | null
     }
 
     interface ClusterMeta {
@@ -93,9 +95,16 @@ import { useEffect, useState } from "react"
               {k.source === "serp" ? (
                 <span
                   className="shrink-0 rounded bg-emerald-50 px-1.5 py-0.5 text-[11px] font-medium text-emerald-700"
-                  title="该词在真实 SERP 结果中出现过(有实际搜索依据)"
+                  title={
+                    k.groundedTerms && k.groundedTerms.length > 0
+                      ? `该词命中了真实搜索结果的语料词:${k.groundedTerms.join(" / ")}`
+                      : "该词在真实 SERP 结果中出现过(有实际搜索依据)"
+                  }
                 >
                   SERP 依据
+                  {k.groundedTerms && k.groundedTerms.length > 0 && (
+                    <span className="ml-1 font-normal text-emerald-600">[{k.groundedTerms.join(" ")}]</span>
+                  )}
                 </span>
               ) : (
                 <span

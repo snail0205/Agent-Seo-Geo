@@ -64,6 +64,7 @@ let KeywordsService = class KeywordsService {
                 clusterSimilarity: k.cluster_similarity ?? null,
                 priorityScore: k.priority_score ?? 0,
                 source: k.source === 'serp' ? 'serp' : 'model',
+                groundedTerms: Array.isArray(k.grounded_terms) ? k.grounded_terms.slice(0, 5) : null,
                 status: 'draft',
             })));
             await this.keywords.save(rows);
@@ -189,6 +190,7 @@ let KeywordsService = class KeywordsService {
             clusterSimilarity: r.clusterSimilarity,
             priorityScore: r.priorityScore,
             source: r.source ?? 'model',
+            groundedTerms: r.groundedTerms ?? [],
         };
     }
 };

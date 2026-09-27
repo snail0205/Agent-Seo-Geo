@@ -25,6 +25,7 @@ export declare class KeywordsController {
             clusterSimilarity: number | null;
             priorityScore: number;
             source: string;
+            groundedTerms: string[];
         }[];
         model: any;
         provider: any;
@@ -56,6 +57,7 @@ export declare class KeywordsController {
             clusterSimilarity: number | null;
             priorityScore: number;
             source: string;
+            groundedTerms: string[];
         }[];
         model: any;
         provider: any;

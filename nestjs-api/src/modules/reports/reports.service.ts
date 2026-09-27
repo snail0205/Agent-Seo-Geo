@@ -89,6 +89,10 @@ export interface ReportSummary {
   keywords: {
     total: number
     clusters: number
+    /** 有真实 SERP 依据的关键词数(PRD 7.1);SearXNG 不可用时为 0 */
+    serpGrounded: number
+    /** SERP 依据占比(%);无关键词时为 null */
+    serpGroundedRatio: number | null
     avgPriority: number
     avgVolume: number
     byIntent: CountItem[]
@@ -256,6 +260,7 @@ export class ReportsService {
         'k.clusterName',
         'k.priorityScore',
         'k.searchVolume',
+        'k.source',
         'k.createdAt',
       ])
       .where('k.project_id = :pid', { pid })
@@ -263,6 +268,11 @@ export class ReportsService {
     const keywordRows = await kqb.getMany()
 
     const clusters = new Set(keywordRows.map((k) => k.clusterName).filter((c): c is string => !!c))
+    // SERP 依据占比(PRD 7.1「结合 SERP 数据源」是否真的在用):source='serp' 表示
+    // 该词命中了真实搜索结果的语料。SearXNG 不可用时这个比例会掉到 0,
+    // 是判断"采集层到底通没通"最直接的信号。
+    const serpGrounded = keywordRows.filter((k) => k.source === 'serp').length
+    const serpGroundedRatio = keywordRows.length ? Math.round((1000 * serpGrounded) / keywordRows.length) / 10 : null
 
     // ---- GEO / 站内审计 ----
     const rqb = this.audits
@@ -400,6 +410,8 @@ export class ReportsService {
       keywords: {
         total: keywordRows.length,
         clusters: clusters.size,
+        serpGrounded,
+        serpGroundedRatio,
         avgPriority: keywordRows.length
           ? Math.round(keywordRows.reduce((s, k) => s + (k.priorityScore || 0), 0) / keywordRows.length)
           : 0,

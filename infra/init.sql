@@ -43,6 +43,8 @@ CREATE INDEX IF NOT EXISTS idx_keywords_project ON keywords(project_id);
 ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_name VARCHAR(255);
 ALTER TABLE keywords ADD COLUMN IF NOT EXISTS cluster_similarity DOUBLE PRECISION;
 ALTER TABLE keywords ADD COLUMN IF NOT EXISTS source VARCHAR(16) DEFAULT 'model';
+-- SERP 依据词:source='serp' 时的证据(命中了真实搜索结果的哪些词),NULL/空 = 纯模型估算
+ALTER TABLE keywords ADD COLUMN IF NOT EXISTS grounded_terms JSONB;
 
 -- 文章
 CREATE TABLE IF NOT EXISTS articles (

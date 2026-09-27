@@ -242,14 +242,18 @@ def ground_keywords(keywords: list[dict], context: dict | None) -> list[dict]:
 
 
 def _grounding_terms(keyword: str, terms: list[str], normalized_corpus: str) -> list[str]:
-    """返回该关键词命中的 SERP 证据词(空 = 没有依据,判为纯模型估算)。"""
+    """返回该关键词命中的 SERP 证据词(空 = 没有依据,判为纯模型估算)。
+
+    证据词必须是"内容词":URL 里带进来的 com / www / https 这类是域名脚手架,
+    拿它们当依据等于没依据(实测第一版就把 `com` 当成了证据词,界面会显得很蠢)。
+    """
     kw = _normalize(keyword)
     if not kw:
         return []
     hits: list[str] = []
     for t in terms:
         nt = _normalize(t)
-        if not _is_usable_term(nt):
+        if not _is_usable_term(nt) or _is_noise_term(nt):
             continue
         if nt and nt in kw:
             hits.append(t)
@@ -280,6 +284,20 @@ def _is_usable_term(tok: str) -> bool:
     if _CJK_RE.search(tok):
         return len(tok) >= _MIN_CJK
     return len(tok) >= _MIN_LATIN and bool(_LATIN_RE.match(tok))
+
+
+# 域名/协议脚手架与通用词:出现在 URL 里但没有任何主题信息,不能当"依据"。
+# 中文侧同理过滤"什么""如何"这类疑问词骨架。
+_NOISE_TERMS = {
+    "http", "https", "www", "com", "cn", "org", "net", "io", "co", "html", "htm",
+    "php", "index", "item", "page", "blog", "docs", "api", "the", "and", "for",
+    "with", "you", "your", "are", "how", "what", "why", "best", "top", "guide",
+    "什么", "为什么", "怎么", "如何", "哪些", "可以", "我们", "他们",
+}
+
+
+def _is_noise_term(tok: str) -> bool:
+    return tok in _NOISE_TERMS
 
 
 def _normalize(s: str) -> str:
