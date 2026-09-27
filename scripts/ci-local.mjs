@@ -293,6 +293,22 @@ async function main() {
     label: `队列并发实测(${BATCH} 个任务)`,
   })
 
+  // ---------- 3.5 可选的真实 SERP 校验 ----------
+  // 刻意不放进默认流程:它依赖外部搜索引擎(经自建 SearXNG 出网),
+  // 外网抖动会让流水线变红,而那种红跟本仓库的改动无关。
+  if (hasFlag('serp')) {
+    const searxngBase = (process.env.SEARXNG_BASE_URL || 'http://localhost:8888').replace(/\/+$/, '')
+    const searxOk = await waitForHttp(`${searxngBase}/search?q=ping&format=json`, { timeoutMs: 10000 }).catch(() => false)
+    if (!searxOk) {
+      step('真实 SERP 链路校验', false, `SearXNG 不可达(${searxngBase}):先 docker compose up -d searxng,再带 --serp 跑`)
+    } else {
+      run(process.execPath, ['scripts/verify-serp-live.mjs'], {
+        env: { ...scriptEnv, SEARXNG_BASE_URL: searxngBase },
+        label: '真实 SERP 链路校验(SearXNG → ai-service → BFF → 关键词来源)',
+      })
+    }
+  }
+
   // ---------- 4. 可选的浏览器校验 ----------
   if (WITH_UI) {
     if (!existsSync(CHROME)) {

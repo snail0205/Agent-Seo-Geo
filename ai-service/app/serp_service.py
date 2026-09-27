@@ -34,7 +34,10 @@ _LATIN_RE = re.compile(r"^[a-z0-9'-]+$")
 # provenance 判定用的最短长度。CJK 2-gram(如「跑步」)几乎命中任何中文语料,
 # 拿它当「该词有真实 SERP 依据」的证据等于没判,故要求 >=3 字。
 _MIN_CJK = 3
-_MIN_LATIN = 4
+# 拉丁词 3 个字符起:seo / sem / api / css 这类本身就是真实查询词,
+# 之前卡在 4 会把它们全滤掉 —— 结果是「关键词含 seo」这种最典型的 SERP 依据
+# 反而判不出来,标记永远点不亮(2026-09-26 实测:英文种子词 + 中文 SERP 全判 model)。
+_MIN_LATIN = 3
 
 _MAX_TERMS = 40
 
@@ -222,36 +225,50 @@ def ground_keywords(keywords: list[dict], context: dict | None) -> list[dict]:
     """就地给每个关键词打 `source`:'serp'(有真实 SERP 依据)或 'model'(纯模型估算)。
 
     确定性判定,不信任小模型自报来源。context 为 None(降级)时全部标 model。
+    命中的证据词写进 `grounded_terms`,让这个标记可解释(前端/日志能说清凭什么)。
     """
     if not context:
         for k in keywords:
             k["source"] = "model"
+            k["grounded_terms"] = []
         return keywords
     terms = context.get("terms") or []
     corpus = _normalize(_build_corpus(context))
     for k in keywords:
-        k["source"] = "serp" if _is_grounded(str(k.get("keyword") or ""), terms, corpus) else "model"
+        hits = _grounding_terms(str(k.get("keyword") or ""), terms, corpus)
+        k["source"] = "serp" if hits else "model"
+        k["grounded_terms"] = hits[:3]
     return keywords
 
 
-def _is_grounded(keyword: str, terms: list[str], normalized_corpus: str) -> bool:
+def _grounding_terms(keyword: str, terms: list[str], normalized_corpus: str) -> list[str]:
+    """返回该关键词命中的 SERP 证据词(空 = 没有依据,判为纯模型估算)。"""
     kw = _normalize(keyword)
     if not kw:
-        return False
+        return []
+    hits: list[str] = []
     for t in terms:
         nt = _normalize(t)
         if not _is_usable_term(nt):
             continue
-        if nt in kw:
-            return True
-    # 整词命中某条 title/snippet(模型可能直接照搬了一个短语)
-    return bool(normalized_corpus) and kw in normalized_corpus
+        if nt and nt in kw:
+            hits.append(t)
+    # 整词命中某条 title/snippet/url(模型可能直接照搬了一个短语)
+    if not hits and normalized_corpus and kw in normalized_corpus:
+        hits.append(keyword)
+    return hits
 
 
 def _build_corpus(context: dict) -> str:
+    """判定语料 = 标题 + 摘要 + URL + 建议词 + 直接答案。
+
+    URL 必须算进来:cn.bing.com 对英文查询经常返回中文页面(按地区),标题摘要
+    全是中文,而英文关键词恰恰只在 URL 的 slug 里出现(实测 2026-09-26)。
+    漏掉 URL 会让「英文种子词 + 中文 SERP」这种常见组合永远判不出依据。
+    """
     parts: list[str] = []
     for r in context.get("results") or []:
-        parts.append(f"{r.get('title') or ''} {r.get('snippet') or ''}")
+        parts.append(f"{r.get('title') or ''} {r.get('snippet') or ''} {r.get('url') or ''}")
     parts.extend(str(s) for s in (context.get("suggestions") or []))
     parts.extend(str(a) for a in (context.get("answers") or []))
     return " ".join(parts)
