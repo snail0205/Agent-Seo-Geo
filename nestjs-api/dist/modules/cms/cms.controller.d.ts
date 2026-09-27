@@ -72,12 +72,13 @@ export declare class CmsController {
         durationMs: number;
         ai: {
             generated: boolean;
-            disclosure: "visible" | "none" | "meta" | "jsonld";
+            disclosure: "none" | "meta" | "jsonld" | "visible";
             disclosureLabel: string;
             markers: string[];
             alreadyMarked: boolean;
             confidence: number | null;
             lowConfidence: boolean;
+            note: string | null;
         };
     }>;
     records(projectId: string, limit: string, req: AuthedRequest): Promise<import("../../entities").CmsPublishRecord[]>;

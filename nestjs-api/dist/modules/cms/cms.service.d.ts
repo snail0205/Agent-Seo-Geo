@@ -75,12 +75,13 @@ export declare class CmsService implements OnModuleInit {
         durationMs: number;
         ai: {
             generated: boolean;
-            disclosure: "visible" | "none" | "meta" | "jsonld";
+            disclosure: "none" | "meta" | "jsonld" | "visible";
             disclosureLabel: string;
             markers: string[];
             alreadyMarked: boolean;
             confidence: number | null;
             lowConfidence: boolean;
+            note: string | null;
         };
     }>;
     articleRecords(articleId: number): Promise<CmsPublishRecord[]>;

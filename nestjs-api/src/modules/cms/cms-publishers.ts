@@ -70,13 +70,72 @@ function errText(e: unknown): string {
   return String(e)
 }
 
-/** WordPress REST API(需在用户资料里生成「应用密码」) */
+/**
+ * WordPress REST 入口探测。
+ *
+ * 真实站点实测(2026-09-27,wordpress:6.6 官方镜像默认安装)发现两个坑:
+ * 1) 默认是**朴素固定链接**,`/wp-json/wp/v2/posts` 这条路走不通,只有
+ *    `/?rest_route=/wp/v2/posts` 可用;
+ * 2) 只看状态码会被骗 —— 该配置下 `/wp-json/` 返回 **200 + text/html**(WordPress 拿
+ *    自己的 404 页面回的),于是"探测成功"却拿到一堆 HTML,后续 JSON.parse 抛一个
+ *    莫名其妙的 `Unexpected token '<'`。
+ *
+ * 所以判定标准是内容而不是状态码:必须真的是 REST 索引(JSON 且含 namespaces/routes)。
+ * 另外注意 query 拼接:朴素模式下 rest_route 本身就在 query 里,追加参数必须用 `&`,
+ * 用 `?` 会把路由拼成 `rest_route=/wp/v2/users/me?context=edit` → 404 rest_no_route。
+ */
+async function wordpressRestBase(base: string): Promise<{
+  pretty: boolean
+  restUrl: (route: string, params?: Record<string, string>) => string
+}> {
+  const build = (pretty: boolean) => (route: string, params?: Record<string, string>) => {
+    const query = params ? Object.entries(params).map(([k, v]) => `${k}=${encodeURIComponent(v)}`).join('&') : ''
+    return pretty
+      ? `${base}/wp-json${route}${query ? `?${query}` : ''}`
+      : `${base}/?rest_route=${route}${query ? `&${query}` : ''}`
+  }
+  try {
+    const res = await fetch(`${base}/wp-json/`, { signal: AbortSignal.timeout(TIMEOUT_MS) })
+    const contentType = res.headers.get('content-type') ?? ''
+    if (res.status >= 200 && res.status < 300 && contentType.includes('application/json')) {
+      const body = await res.text()
+      if (body.includes('"namespaces"') || body.includes('"routes"')) {
+        return { pretty: true, restUrl: build(true) }
+      }
+    }
+  } catch {
+    // 探测失败不吞网络问题:让真正的请求去报错
+  }
+  return { pretty: false, restUrl: build(false) }
+}
+
+/**
+ * 把 WordPress 的 401/403 翻译成可操作的提示。
+ *
+ * 实测踩到的坑:站点是 HTTP(非 SSL)且环境类型为 production 时,WordPress 会
+ * **禁用应用密码**(`wp_is_application_passwords_available()` 为 false),于是
+ * Basic Auth 必然 401 —— 用户会以为是密码填错了,实际上这条路根本不通。
+ */
+function wordpressAuthHint(base: string, status: number, body: string): string {
+  const baseMsg = `WordPress 返回 ${status}:${body.slice(0, 200)}`
+  if (status !== 401 && status !== 403) return baseMsg
+  if (base.startsWith('http://')) {
+    return (
+      `${baseMsg} 提示:该站点是 HTTP(非 HTTPS),WordPress 在非 SSL 且环境类型为 production 时` +
+      '会禁用应用密码,Basic Auth 必然 401。请给站点启用 HTTPS;开发站点可设 WP_ENVIRONMENT_TYPE=local。'
+    )
+  }
+  return `${baseMsg} 提示:确认用户名与「应用密码」正确(不是登录密码),且该应用密码未被撤销。`
+}
+
+/** WordPress REST API(需在用户资料里生成「应用密码」;站点须为 HTTPS) */
 export const wordpressPublisher: Publisher = {
   async publish(site, input) {
     const base = trimBase(site.baseUrl)
     if (!base) throw new Error('WordPress 站点缺少 base_url')
     if (!site.username || !site.secret) throw new Error('WordPress 站点缺少用户名或应用密码')
-    const res = await fetch(`${base}/wp-json/wp/v2/posts`, {
+    const rest = await wordpressRestBase(base)
+    const res = await fetch(rest.restUrl('/wp/v2/posts'), {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -94,12 +153,12 @@ export const wordpressPublisher: Publisher = {
       signal: AbortSignal.timeout(TIMEOUT_MS),
     })
     const text = await res.text()
-    if (!res.ok) throw new Error(`WordPress 返回 ${res.status}:${text.slice(0, 300)}`)
+    if (!res.ok) throw new Error(wordpressAuthHint(base, res.status, text))
     const data = JSON.parse(text) as { id?: number; link?: string; status?: string }
     return {
       remoteId: data.id != null ? String(data.id) : null,
       remoteUrl: data.link ?? null,
-      detail: { id: data.id, status: data.status, link: data.link },
+      detail: { id: data.id, status: data.status, link: data.link, rest_route: rest.pretty ? 'pretty' : 'plain' },
     }
   },
   async test(site) {
@@ -107,21 +166,33 @@ export const wordpressPublisher: Publisher = {
     if (!base) return { ok: false, message: '缺少 base_url' }
     if (!site.username || !site.secret) return { ok: false, message: '缺少用户名或应用密码' }
     try {
-      const res = await fetch(`${base}/wp-json/wp/v2/users/me?context=edit`, {
+      const rest = await wordpressRestBase(base)
+      const res = await fetch(rest.restUrl('/wp/v2/users/me', { context: 'edit' }), {
         headers: { Authorization: basicAuth(site.username, site.secret) },
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })
       if (res.ok) {
-        const me = (await res.json()) as { name?: string; slug?: string; id?: number }
-        return { ok: true, message: `认证通过:${me.name ?? me.slug ?? 'unknown'}`, detail: { id: me.id } }
-      }
-      if (res.status === 401 || res.status === 403) {
-        return {
-          ok: false,
-          message: '认证失败(401/403):检查用户名与「应用密码」,并确认站点允许 REST API',
+        const text = await res.text()
+        try {
+          const me = JSON.parse(text) as { name?: string; slug?: string; id?: number }
+          return {
+            ok: true,
+            message: `认证通过:${me.name ?? me.slug ?? 'unknown'}(REST 入口 ${rest.pretty ? '/wp-json' : '?rest_route='})`,
+            detail: { id: me.id, restRoute: rest.pretty ? 'pretty' : 'plain' },
+          }
+        } catch {
+          // 200 但不是 JSON:多半是固定链接/REST 入口配置问题,把实际内容类型说出来
+          const ct = res.headers.get('content-type') ?? 'unknown'
+          return {
+            ok: false,
+            message:
+              `站点返回 200 但不是 JSON(content-type: ${ct}),说明 REST 入口不对或已被安全插件改写。` +
+              `请检查固定链接设置,或确认 /wp-json 未被拦截。`,
+          }
         }
       }
-      return { ok: false, message: `站点返回 ${res.status}:${(await res.text()).slice(0, 200)}` }
+      const text = await res.text()
+      return { ok: false, message: wordpressAuthHint(base, res.status, text) }
     } catch (e) {
       return { ok: false, message: `无法连接:${errText(e)}` }
     }

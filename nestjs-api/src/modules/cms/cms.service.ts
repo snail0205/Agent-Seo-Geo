@@ -256,6 +256,15 @@ export class CmsService implements OnModuleInit {
           alreadyMarked: disclosure.alreadyMarked,
           confidence: article.confidence != null ? Number(article.confidence) : null,
           lowConfidence,
+          // 真实站点实测(2026-09-27):WordPress 会把正文原样存下来(管理员有
+          // unfiltered_html,标记不会被 wp_kses 吃掉),但正文里的 <meta>/JSON-LD 落在
+          // <body> 里,对爬虫没有头部元数据的意义。这一点必须明说,否则用户会以为
+          // "已经标记过了",而站点 head 里其实什么都没有。
+          note:
+            generated && site.kind === 'wordpress' && disclosure.applied !== 'visible' && disclosure.applied !== 'none'
+              ? 'WordPress 会把标记写进正文(不进 <head>):如需头部元数据请用主题/插件或 SEO 插件字段;' +
+                '要人可读的披露建议选「meta + 正文可见声明」。'
+              : null,
         },
       }
     } catch (e) {

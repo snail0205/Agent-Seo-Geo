@@ -189,6 +189,10 @@ let CmsService = CmsService_1 = class CmsService {
                     alreadyMarked: disclosure.alreadyMarked,
                     confidence: article.confidence != null ? Number(article.confidence) : null,
                     lowConfidence,
+                    note: generated && site.kind === 'wordpress' && disclosure.applied !== 'visible' && disclosure.applied !== 'none'
+                        ? 'WordPress 会把标记写进正文(不进 <head>):如需头部元数据请用主题/插件或 SEO 插件字段;' +
+                            '要人可读的披露建议选「meta + 正文可见声明」。'
+                        : null,
                 },
             };
         }
