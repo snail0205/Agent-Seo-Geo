@@ -13,8 +13,10 @@ interface RagChunk {
     chunk: string;
 }
 export declare class AiClientService {
-    private readonly baseUrl;
+    private readonly logger;
+    private readonly baseUrls;
     private readonly token;
+    private cursor;
     expandKeywords(seed: string, count: number): Promise<AiResponse>;
     analyzeKeywords(keywords: {
         keyword: string;
@@ -66,6 +68,8 @@ export declare class AiClientService {
         competitors: Record<string, unknown>[];
     }): Promise<AiResponse>;
     private post;
+    private call;
+    private rotation;
     private get;
 }
 export {};

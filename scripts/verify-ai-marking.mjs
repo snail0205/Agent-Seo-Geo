@@ -510,18 +510,20 @@ async function main() {
     const kpi = unwrap((await call(`/api/reports/kpi?project_id=${projectId}`)).json)
     const lowMetric = kpi.compliance?.metrics?.find((m) => m.key === 'low_confidence_rate')
     const coverMetric = kpi.compliance?.metrics?.find((m) => m.key === 'ai_disclosure_coverage')
+    const list = unwrap((await call(`/api/articles?project_id=${projectId}`)).json) ?? []
+
+    // 低可信度占比与文章数据自洽,而不是假设"库里只有本次这篇":
+    // 残留数据(上一次中断留下的文章)不该让这条断言假红
+    const scoredRows = list.filter((a) => a.confidence != null)
+    const lowRows = scoredRows.filter((a) => Number(a.confidence) <= 60)
+    const expectedLowRate = scoredRows.length ? Math.round((1000 * lowRows.length) / scoredRows.length) / 10 : null
     check(
       'B19 报表新增「低可信度内容占比」且与 PRD 六项指标分开统计',
-      !!lowMetric &&
-        lowMetric.samples >= 1 &&
-        // B6 的审核通过已经给这篇加回 20 分(80 分),所以此刻它不再算低可信度
-        lowMetric.actual === 0 &&
-        lowMetric.status === 'pass',
-      `samples=${lowMetric?.samples} actual=${lowMetric?.actual}% status=${lowMetric?.status}(审核已将 60 抬到 80)`,
+      !!lowMetric && lowMetric.samples === scoredRows.length && lowMetric.actual === expectedLowRate,
+      `samples=${lowMetric?.samples} actual=${lowMetric?.actual}% · 直接统计 ${lowRows.length}/${scoredRows.length}(本次文章已被审核抬到 80)`,
     )
 
     // 覆盖率必须与文章数据自洽:分母=已对外发布的 AI 文章,分子=其中带披露的
-    const list = unwrap((await call(`/api/articles?project_id=${projectId}`)).json)
     const expectedDen = list.filter((a) => a.aiGenerated && a.publishedAt).length
     const expectedNum = list.filter(
       (a) => a.aiGenerated && a.publishedAt && a.aiDisclosure && a.aiDisclosure !== 'none',
@@ -615,10 +617,18 @@ async function main() {
       `整篇提交 +${Number(humanAfter.details.manualHtmlSubmits) - Number(humanBefore.details.manualHtmlSubmits)}(仅 1 次正文编辑),段落改写未变`,
     )
     const lowAfter = kpiAfter.compliance.metrics.find((m) => m.key === 'low_confidence_rate')
+    const listAfter = unwrap((await call(`/api/articles?project_id=${projectId}`)).json) ?? []
+    const scoredAfter = listAfter.filter((a) => a.confidence != null)
+    const lowAfterRows = scoredAfter.filter((a) => Number(a.confidence) <= 60)
+    const expectedAfterRate = scoredAfter.length
+      ? Math.round((1000 * lowAfterRows.length) / scoredAfter.length) / 10
+      : null
     check(
-      'C6 修正后报表可信度口径同步(人工修正篇数被统计)',
-      Number(lowAfter.details.humanAdjusted) >= 1 && lowAfter.actual === 100,
-      `humanAdjusted=${lowAfter.details.humanAdjusted} actual=${lowAfter.actual}%`,
+      'C6 修正后报表可信度口径同步(与文章数据自洽,含人工修正篇数)',
+      Number(lowAfter.details.humanAdjusted) >= 1 &&
+        lowAfter.samples === scoredAfter.length &&
+        lowAfter.actual === expectedAfterRate,
+      `humanAdjusted=${lowAfter.details.humanAdjusted} · samples=${lowAfter.samples} actual=${lowAfter.actual}% · 直接统计 ${lowAfterRows.length}/${scoredAfter.length}`,
     )
 
     // 审核通过自动加分:另生成一篇走完整流程(提交审核 → 通过)

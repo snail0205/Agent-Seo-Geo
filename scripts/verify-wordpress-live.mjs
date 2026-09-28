@@ -40,6 +40,42 @@ function info(msg) {
 }
 
 let cookie = ''
+/** 本次创建的本地/远端资源:必须保证任何退出路径(含抛异常)都清掉 */
+const created = { sites: [], articles: [], wpPosts: [] }
+let restCtx = null
+let basicAuthHeader = null
+
+async function cleanupCreated() {
+  if (KEEP) {
+    info('KEEP=1:保留现场(WordPress 站点、发布目标、文章)')
+    return
+  }
+  const failures = []
+  for (const id of created.sites) {
+    const res = await call(`/api/cms/sites/${id}?project_id=${PROJECT_ID}`, { method: 'DELETE' })
+    if (res.status >= 300) failures.push(`发布目标 #${id}(HTTP ${res.status})`)
+  }
+  for (const id of created.articles) {
+    const res = await call(`/api/articles/${id}`, { method: 'DELETE' })
+    if (res.status >= 300) failures.push(`文章 #${id}(HTTP ${res.status})`)
+  }
+  if (restCtx && basicAuthHeader) {
+    for (const id of created.wpPosts.filter(Boolean)) {
+      const res = await fetch(restUrl(restCtx, `/wp/v2/posts/${id}`, { force: 'true' }), {
+        method: 'DELETE',
+        headers: { Authorization: basicAuthHeader },
+      })
+      if (res.status >= 300 && res.status !== 404) failures.push(`WP post ${id}(HTTP ${res.status})`)
+    }
+  }
+  // 清理结果本身也要校验:之前脚本抛异常退出时清理压根没跑,库里留了一篇文章没人发现
+  if (failures.length > 0) {
+    info(`⚠️ 清理未完成:${failures.join('、')}(需要手工删除)`)
+  } else {
+    info('已清理:BFF 的发布目标/文章与 WordPress 侧文章')
+  }
+}
+
 async function call(path, init = {}) {
   const res = await fetch(`${base}${path}`, {
     ...init,
@@ -209,6 +245,8 @@ async function main() {
     return
   }
   const basic = `Basic ${Buffer.from(`${WP_USER}:${cred.password}`).toString('base64')}`
+  basicAuthHeader = basic
+  restCtx = rest
   const me = await fetch(restUrl(rest, '/wp/v2/users/me', { context: 'edit' }), { headers: { Authorization: basic } })
   check('应用密码可用于 REST 鉴权(/users/me)', me.status === 200, `HTTP ${me.status}`)
 
@@ -238,6 +276,7 @@ async function main() {
   const site = unwrap(siteRes.json)
   if (!site?.id) throw new Error(`创建发布目标失败 ${siteRes.status}: ${siteRes.text.slice(0, 200)}`)
   const createdSites = [site.id]
+  created.sites.push(site.id)
   info(`发布目标 #${site.id} → ${WP}`)
 
   const testRes = unwrap((await call(`/api/cms/sites/${site.id}/test`, { method: 'POST', body: JSON.stringify({ project_id: PROJECT_ID }) })).json)
@@ -269,6 +308,7 @@ async function main() {
   const articleId = gen?.article?.id
   if (!articleId) throw new Error('生成文章失败')
   const createdArticles = [articleId]
+  created.articles.push(articleId)
   await call(`/api/articles/${articleId}/submit`, { method: 'POST', body: JSON.stringify({}) })
   await call(`/api/articles/${articleId}/approve`, { method: 'POST', body: JSON.stringify({ note: '联调' }) })
 
@@ -285,12 +325,10 @@ async function main() {
     published ? `post_id=${pubData.remoteId} url=${pubData.remoteUrl}` : `HTTP ${pub.status}:${pub.text.slice(0, 160)}`,
   )
 
+  if (published) created.wpPosts.push(pubData.remoteId)
+
   if (!published) {
     info('发布失败,后续断言无法执行;下面保留现场信息便于定位')
-    if (!KEEP) {
-      for (const id of createdSites) await call(`/api/cms/sites/${id}?project_id=${PROJECT_ID}`, { method: 'DELETE' })
-      for (const id of createdArticles) await call(`/api/articles/${id}`, { method: 'DELETE' })
-    }
     const failed = results.filter((r) => !r.ok)
     console.log(`\n通过 ${results.length - failed.length}/${results.length}`)
     process.exitCode = 1
@@ -352,18 +390,10 @@ async function main() {
       : '如预期被 WordPress 丢弃:正文里放 <meta> 不成立,WP 站点应改用可见声明或 post meta 字段',
   )
 
-  // ---------- 7. 清理 ----------
-  if (!KEEP) {
-    for (const id of createdSites) await call(`/api/cms/sites/${id}?project_id=${PROJECT_ID}`, { method: 'DELETE' })
-    for (const id of createdArticles) await call(`/api/articles/${id}`, { method: 'DELETE' })
-    // WordPress 侧:删掉本次发布出来的文章(用应用密码鉴权)
-    for (const pid of [pubData.remoteId, pub2?.remoteId].filter(Boolean)) {
-      await fetch(restUrl(rest, `/wp/v2/posts/${pid}`, { force: 'true' }), { method: 'DELETE', headers: { Authorization: basic } })
-    }
-    info('已清理:BFF 的发布目标/文章与 WordPress 侧文章')
-  } else {
-    info('KEEP=1:保留现场(WordPress 站点、发布目标、文章)')
-  }
+  if (pub2?.remoteId) created.wpPosts.push(pub2.remoteId)
+
+  // ---------- 7. 清理(统一走 cleanupCreated,异常路径也会执行) ----------
+  await cleanupCreated()
 
   const failed = results.filter((r) => !r.ok)
   console.log(`\n通过 ${results.length - failed.length}/${results.length}`)
@@ -373,7 +403,13 @@ async function main() {
   }
 }
 
-main().catch((e) => {
+main().catch(async (e) => {
   console.error(`WordPress 联调异常: ${e.message}`)
+  // 异常路径同样要清理:上一版只写在正常路径上,脚本崩了就地留下一篇文章没人发现
+  try {
+    await cleanupCreated()
+  } catch (cleanupError) {
+    console.error(`清理失败: ${cleanupError.message}`)
+  }
   process.exitCode = 1
 })

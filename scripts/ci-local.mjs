@@ -293,6 +293,13 @@ async function main() {
     label: `队列并发实测(${BATCH} 个任务)`,
   })
 
+  // ---------- 3.4 多实例与故障转移(PRD 11 可扩容) ----------
+  // 它自己拉起两个 API + 两个 AI 桩(端口 3010/3011、8120/8130,刻意避开本流程的 3000/8100)
+  run(process.execPath, ['scripts/verify-multi-instance.mjs'], {
+    env: { ...scriptEnv, INTERNAL_API_TOKEN: scriptEnv.INTERNAL_API_TOKEN },
+    label: '多实例与故障转移校验',
+  })
+
   // ---------- 3.5 可选的真实 SERP 校验 ----------
   // 刻意不放进默认流程:它依赖外部搜索引擎(经自建 SearXNG 出网),
   // 外网抖动会让流水线变红,而那种红跟本仓库的改动无关。

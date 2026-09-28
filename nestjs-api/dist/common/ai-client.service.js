@@ -5,13 +5,19 @@ var __decorate = (this && this.__decorate) || function (decorators, target, key,
     else for (var i = decorators.length - 1; i >= 0; i--) if (d = decorators[i]) r = (c < 3 ? d(r) : c > 3 ? d(target, key, r) : d(target, key)) || r;
     return c > 3 && r && Object.defineProperty(target, key, r), r;
 };
+var AiClientService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.AiClientService = void 0;
 const common_1 = require("@nestjs/common");
-let AiClientService = class AiClientService {
+let AiClientService = AiClientService_1 = class AiClientService {
     constructor() {
-        this.baseUrl = process.env.AI_SERVICE_URL || 'http://localhost:8000';
+        this.logger = new common_1.Logger(AiClientService_1.name);
+        this.baseUrls = (process.env.AI_SERVICE_URL || 'http://localhost:8000')
+            .split(',')
+            .map((s) => s.trim().replace(/\/+$/, ''))
+            .filter((s) => s.length > 0);
         this.token = process.env.INTERNAL_API_TOKEN || 'dev-internal-token';
+        this.cursor = 0;
     }
     async expandKeywords(seed, count) {
         return this.post('/keywords/expand', { seed, count });
@@ -77,43 +83,67 @@ let AiClientService = class AiClientService {
         });
     }
     async post(path, body) {
-        let res;
-        try {
-            res = await fetch(`${this.baseUrl}${path}`, {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json', 'X-Internal-Token': this.token },
-                body: JSON.stringify(body),
-            });
+        return this.call('POST', path, undefined, body);
+    }
+    async call(method, path, query, body) {
+        const qs = query
+            ? `?${new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]))}`
+            : '';
+        const order = this.rotation();
+        const failures = [];
+        for (const base of order) {
+            let res;
+            try {
+                res = await fetch(`${base}${path}${qs}`, {
+                    method,
+                    headers: {
+                        'X-Internal-Token': this.token,
+                        ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
+                    },
+                    ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),
+                    signal: AbortSignal.timeout(Number(process.env.AI_SERVICE_TIMEOUT_MS || 120000)),
+                });
+            }
+            catch (e) {
+                failures.push(`${base} 不可达(${e instanceof Error ? e.message : String(e)})`);
+                this.logger.warn(`AI 服务实例不可达,尝试下一个:${base}`);
+                continue;
+            }
+            if (res.status >= 500) {
+                failures.push(`${base} 返回 ${res.status}`);
+                this.logger.warn(`AI 服务实例返回 ${res.status},尝试下一个:${base}`);
+                continue;
+            }
+            const text = await res.text();
+            let data;
+            try {
+                data = JSON.parse(text);
+            }
+            catch {
+                failures.push(`${base} 响应不是 JSON(${text.slice(0, 60).replace(/\s+/g, ' ')})`);
+                this.logger.warn(`AI 服务实例响应不是 JSON,尝试下一个:${base}`);
+                continue;
+            }
+            if (data.status === 'error') {
+                throw new common_1.BadGatewayException(`AI 服务错误: ${data.error?.message}`);
+            }
+            return data;
         }
-        catch (e) {
-            throw new common_1.BadGatewayException(`AI 服务不可达: ${e}`);
-        }
-        const data = (await res.json());
-        if (data.status === 'error') {
-            throw new common_1.BadGatewayException(`AI 服务错误: ${data.error?.message}`);
-        }
-        return data;
+        throw new common_1.BadGatewayException(`AI 服务不可达(已尝试 ${order.length} 个实例): ${failures.join(' ; ') || '未配置实例'}`);
+    }
+    rotation() {
+        if (this.baseUrls.length === 0)
+            return [];
+        const start = this.cursor % this.baseUrls.length;
+        this.cursor = (this.cursor + 1) % this.baseUrls.length;
+        return [...this.baseUrls.slice(start), ...this.baseUrls.slice(0, start)];
     }
     async get(path, query) {
-        const qs = new URLSearchParams(Object.entries(query).map(([k, v]) => [k, String(v)]));
-        let res;
-        try {
-            res = await fetch(`${this.baseUrl}${path}?${qs}`, {
-                headers: { 'X-Internal-Token': this.token },
-            });
-        }
-        catch (e) {
-            throw new common_1.BadGatewayException(`AI 服务不可达: ${e}`);
-        }
-        const data = (await res.json());
-        if (data.status === 'error') {
-            throw new common_1.BadGatewayException(`AI 服务错误: ${data.error?.message}`);
-        }
-        return data;
+        return this.call('GET', path, query);
     }
 };
 exports.AiClientService = AiClientService;
-exports.AiClientService = AiClientService = __decorate([
+exports.AiClientService = AiClientService = AiClientService_1 = __decorate([
     (0, common_1.Injectable)()
 ], AiClientService);
 //# sourceMappingURL=ai-client.service.js.map
