@@ -3,6 +3,7 @@ import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
 import { Backlink } from '../../entities'
 import { TaskProgressService } from '../../common/task-progress.service'
+import { crawlFetch } from '../../common/crawl-policy'
 import { ProjectsService } from '../projects/projects.service'
 
 export const BACKLINK_STATUSES = ['live', 'nofollow', 'pending', 'lost'] as const
@@ -164,13 +165,14 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
             Math.round(5 + (85 * index) / Math.max(1, rows.length)),
             `${index + 1}/${rows.length}:${r.referringDomain ?? r.sourceUrl}`,
           )
-          const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl)
+          const { live, error, code } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl)
           r.lastCheckedAt = new Date()
           if (live) {
             r.checkResult = 'found'
             if (r.status === 'lost' || r.status === 'pending') r.status = 'live'
           } else if (error) {
-            r.checkResult = 'fetch_failed'
+            // 按原因分类落库:robots 拒绝 / 超时 / 网络失败 在库里必须能区分开
+            r.checkResult = code ?? 'fetch_failed'
           } else {
             r.checkResult = 'not_found'
             if (r.status === 'live' || r.status === 'pending' || r.status === 'nofollow') r.status = 'lost'
@@ -189,6 +191,9 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
               live,
               lost: results.filter((x) => x.checkResult === 'not_found').length,
               fetchFailed: results.filter((x) => x.checkResult === 'fetch_failed').length,
+              // 抓取合规拒绝单独计数:运维需要知道"有多少条根本没去抓,以及为什么"
+              crawlDenied: results.filter((x) => x.checkResult === 'crawl_denied').length,
+              timedOut: results.filter((x) => x.checkResult === 'timeout').length,
             } as any,
             durationMs: Date.now() - started,
           },
@@ -201,24 +206,29 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
       }
     }
 
-    private async isBacklinkLive(sourceUrl: string, targetUrl: string): Promise<{ live: boolean; error?: string }> {
+    /**
+     * 判定一条外链是否仍然存活。
+     *
+     * 返回的 `code` 会被落进 check_result:以前所有失败都写成 'fetch_failed',
+     * 于是"被 robots 拒绝"和"网络不通"在库里长得一模一样 —— 而抓取合规的意义
+     * 恰恰是能说清为什么没抓。现在按原因分类(仍控制在 VARCHAR(32) 内)。
+     */
+    private async isBacklinkLive(
+      sourceUrl: string,
+      targetUrl: string,
+    ): Promise<{ live: boolean; error?: string; code?: 'invalid_url' | 'crawl_denied' | 'timeout' | 'fetch_failed' }> {
       let parsed: URL
       try {
         parsed = new URL(sourceUrl)
       } catch {
-        return { live: false, error: '来源 URL 无效' }
+        return { live: false, error: '来源 URL 无效', code: 'invalid_url' }
       }
       if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-        return { live: false, error: '仅支持 http/https 来源' }
+        return { live: false, error: '仅支持 http/https 来源', code: 'invalid_url' }
       }
-      const ctrl = new AbortController()
-      const timer = setTimeout(() => ctrl.abort(), 8000)
       try {
-        const res = await fetch(sourceUrl, {
-          signal: ctrl.signal,
-          redirect: 'follow',
-          headers: { 'user-agent': 'Mozilla/5.0 (SeoGeo-Agent/1.0)', accept: 'text/html,*/*' },
-        })
+        // 外链检查同样是"抓别人站点",必须走抓取合规(robots + 按源限速 + 明确 UA)
+        const res = await crawlFetch(sourceUrl, { headers: { accept: 'text/html,*/*' } }, 8000)
         const html = await res.text()
         const target = new URL(targetUrl)
         const candidates = new Set<string>()
@@ -231,9 +241,10 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
         const live = [...candidates].some((c) => c && html.includes(c))
         return { live }
       } catch (e) {
-        return { live: false, error: e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e) }
-      } finally {
-        clearTimeout(timer)
+        const message = e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e)
+        if (e instanceof Error && e.name === 'CrawlDeniedError') return { live: false, error: message, code: 'crawl_denied' }
+        const code = e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'fetch_failed'
+        return { live: false, error: message, code }
       }
     }
 

@@ -359,6 +359,16 @@ async function main() {
     }
   }
 
+  // ---------- 3.8 可选的抓取合规校验 ----------
+  // 它自己拉起真实 ai-service(8140)与 BFF(3020)以及三个 mock 站点,不依赖本流程的桩;
+  // 但 RAG 入库那几条断言要真实嵌入模型,所以需要本机 Ollama,不进默认流程。
+  if (hasFlag('crawl')) {
+    run(process.execPath, ['scripts/verify-crawl-policy.mjs'], {
+      env: scriptEnv,
+      label: '抓取合规校验(robots 拒绝/放行/缓存、按源限速、UA、两侧规则一致)',
+    })
+  }
+
   // ---------- 4. 可选的浏览器校验 ----------
   if (WITH_UI) {
     if (!existsSync(CHROME)) {

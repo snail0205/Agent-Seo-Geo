@@ -1,0 +1,388 @@
+/**
+ * 抓取合规实测(PRD 11 合规:「抓取需遵守站点规则与公开接口限制」)。
+ *
+ * 抓取发生在两侧,所以两边都要验:
+ *   - Python(ai-service):RAG 入库抓页面 → ai-service/app/crawl_policy.py
+ *   - NestJS:站内审计/竞品/外链检查抓页面 → nestjs-api/src/common/crawl-policy.ts
+ *
+ * 三个 mock 站点覆盖 robots.txt 的三种现实情况:
+ *   A 有规则(禁 /private/,且声明 Crawl-delay: 1)
+ *   B 没有 robots.txt(404 —— 按规范视为无限制)
+ *   C robots.txt 自己 500(取不到规则时按策略处理,默认放行 + 告警)
+ *
+ * 关键取证靠 mock 站点自己的计数:被 robots 拒绝的 URL 必须**一次都没有被请求过**
+ * (只是"报了个错"不算数),限速要看两次请求的时间戳差,UA 要能看到项目标识。
+ *
+ * 用法:
+ *   node scripts/verify-crawl-policy.mjs
+ *   KEEP=1 node scripts/verify-crawl-policy.mjs     # 保留进程便于手查
+ */
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+import { mkdirSync, openSync, closeSync, readFileSync } from 'node:fs'
+import { setTimeout as delay } from 'node:timers/promises'
+
+const ROOT = fileURLToPath(new URL('../', import.meta.url))
+const LOG_DIR = fileURLToPath(new URL('../.tmp-crawl-logs/', import.meta.url))
+const AI_PORT = Number(process.env.CRAWL_AI_PORT || 8140)
+const API_PORT = Number(process.env.CRAWL_API_PORT || 3020)
+const MIN_INTERVAL_MS = Number(process.env.CRAWL_MIN_INTERVAL_MS || 800)
+const email = process.env.SEOGEO_EMAIL || 'admin@user.com'
+const password = process.env.SEOGEO_PASSWORD || '12345678'
+const PROJECT_ID = Number(process.env.SEOGEO_PROJECT_ID || 1)
+const KEEP = process.env.KEEP === '1'
+
+const results = []
+function check(name, ok, detail = '') {
+  results.push({ name, ok, detail })
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  → ${detail}` : ''}`)
+}
+function info(msg) {
+  console.log(`      ${msg}`)
+}
+
+function loadDotEnv() {
+  let loaded = 0
+  try {
+    for (const raw of readFileSync(`${ROOT}.env`, 'utf8').split(/\r?\n/)) {
+      const line = raw.trim()
+      if (!line || line.startsWith('#')) continue
+      const eq = line.indexOf('=')
+      if (eq <= 0) continue
+      const key = line.slice(0, eq).trim()
+      if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || process.env[key] !== undefined) continue
+      process.env[key] = line.slice(eq + 1).trim()
+      loaded += 1
+    }
+  } catch {
+    /* CI 无 .env */
+  }
+  return loaded
+}
+
+/** 一个带计数的 mock 站点:记录每次请求的路径/时间/UA */
+function startOrigin(kind) {
+  const hits = []
+  const server = createServer((req, res) => {
+    const path = (req.url || '/').split('?')[0]
+    hits.push({ path, at: Date.now(), ua: req.headers['user-agent'] ?? '', method: req.method })
+    if (path === '/robots.txt') {
+      if (kind === 'deny') {
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        // Crawl-delay 用 1 秒:比 CRAWL_MIN_INTERVAL_MS(800ms)大,用来验证"以 robots 为准"
+        res.end('User-agent: *\nDisallow: /private/\nCrawl-delay: 1\n')
+        return
+      }
+      if (kind === 'error') {
+        res.writeHead(500, { 'content-type': 'text/plain' })
+        res.end('robots 坏了')
+        return
+      }
+      res.writeHead(404, { 'content-type': 'text/plain' })
+      res.end('no robots')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+    res.end(
+      `<!doctype html><html><head><title>抓取合规测试页 ${path}</title>` +
+        `<meta name="description" content="用于验证抓取合规的测试页面。"></head>` +
+        `<body><h1>测试页 ${path}</h1><p>正文段落:用于被抓取入库与审计,内容足够长以便分块。</p>` +
+        `<p>第二段正文,继续补充内容让分块器能切出至少一个块。</p></body></html>`,
+    )
+  })
+  return { server, hits, kind }
+}
+
+const origins = []
+const procs = []
+
+function startProcess(label, cmd, args, { cwd = ROOT, env = {} } = {}) {
+  mkdirSync(LOG_DIR, { recursive: true })
+  const logPath = `${LOG_DIR}${label}-${Date.now()}.log`
+  const fd = openSync(logPath, 'a')
+  const child = spawn(cmd, args, {
+    cwd,
+    env: { ...process.env, ...env },
+    stdio: ['ignore', fd, fd],
+  })
+  child.on('exit', () => {
+    try {
+      closeSync(fd)
+    } catch {
+      /* 已关闭 */
+    }
+  })
+  const handle = { label, child, logPath }
+  procs.push(handle)
+  return handle
+}
+
+async function stopAll() {
+  for (const p of procs) {
+    if (p.child.exitCode === null) p.child.kill('SIGTERM')
+  }
+  await delay(1500)
+  for (const p of procs) {
+    if (p.child.exitCode === null) p.child.kill('SIGKILL')
+  }
+}
+
+async function waitFor(url, { timeoutMs = 60000, expect = 200 } = {}) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(5000) })
+      if (res.status === expect) return true
+    } catch {
+      /* 还没起来 */
+    }
+    await delay(500)
+  }
+  return false
+}
+
+let cookie = ''
+async function call(path, init = {}) {
+  const res = await fetch(`http://127.0.0.1:${API_PORT}${path}`, {
+    ...init,
+    headers: { 'content-type': 'application/json', cookie, ...(init.headers || {}) },
+  })
+  const text = await res.text()
+  let json = null
+  try {
+    json = text ? JSON.parse(text) : null
+  } catch {
+    /* 保留 text */
+  }
+  return { status: res.status, json, text }
+}
+const unwrap = (p) => (p && typeof p === 'object' && 'data' in p ? p.data : p)
+
+async function main() {
+  const loaded = loadDotEnv()
+  console.log(`抓取合规实测:AI :${AI_PORT} · API :${API_PORT} · 最小间隔 ${MIN_INTERVAL_MS}ms${loaded ? `(从 .env 补入 ${loaded} 个变量)` : ''}\n`)
+
+  const createdBacklinks = []
+  try {
+    // ---------- mock 站点 ----------
+    for (const kind of ['deny', 'none', 'error']) {
+      const o = startOrigin(kind)
+      await new Promise((r) => o.server.listen(0, '127.0.0.1', r))
+      o.port = o.server.address().port
+      o.base = `http://127.0.0.1:${o.port}`
+      origins.push(o)
+    }
+    const [siteDeny, siteNone, siteError] = origins
+    info(`mock 站点:有规则 ${siteDeny.base} · 无 robots ${siteNone.base} · robots 500 ${siteError.base}`)
+
+    // ---------- 起真实 ai-service(Python 侧策略)与 BFF(NestJS 侧策略) ----------
+    const py = `${ROOT}ai-service/.venv/Scripts/python.exe`
+    startProcess('ai-service', py, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(AI_PORT)], {
+      cwd: `${ROOT}ai-service`,
+      env: {
+        CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
+        CRAWL_ROBOTS_TTL_MS: '3600000',
+        CRAWL_ROBOTS_ON_ERROR: 'allow',
+        INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+        DATABASE_URL: process.env.DATABASE_URL,
+        OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
+      },
+    })
+    const aiOk = await waitFor(`http://127.0.0.1:${AI_PORT}/healthz`)
+    check('真实 ai-service 就绪(Python 侧策略生效)', aiOk, `http://127.0.0.1:${AI_PORT}`)
+    if (!aiOk) throw new Error('ai-service 未就绪')
+
+    startProcess('api', process.execPath, ['dist/main.js'], {
+      cwd: `${ROOT}nestjs-api`,
+      env: {
+        PORT: String(API_PORT),
+        AI_SERVICE_URL: `http://127.0.0.1:${AI_PORT}`,
+        CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
+        CRAWL_ROBOTS_ON_ERROR: 'allow',
+        AUTH_DEV_BYPASS: 'false',
+        INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+        DATABASE_URL: process.env.DATABASE_URL,
+        REDIS_URL: process.env.REDIS_URL,
+      },
+    })
+    const apiOk = await waitFor(`http://127.0.0.1:${API_PORT}/api/auth/status`)
+    check('BFF 就绪(NestJS 侧策略生效)', apiOk, `http://127.0.0.1:${API_PORT}`)
+    if (!apiOk) throw new Error('BFF 未就绪')
+
+    const login = await call('/api/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) })
+    cookie = (login.json && login.status === 200 ? [] : []).join('') // 会话在响应头,单独取
+    const rawLogin = await fetch(`http://127.0.0.1:${API_PORT}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    })
+    cookie = (rawLogin.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+    check('登录成功', rawLogin.status === 200 && !!cookie, `HTTP ${rawLogin.status}`)
+
+    // ---------- 1. 允许的 URL:RAG 入库成功 ----------
+    const allowed = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteDeny.base}/allowed.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    const allowedHit = siteDeny.hits.filter((h) => h.path === '/allowed.html')
+    check(
+      '允许的页面被抓取并入库',
+      allowed?.indexedUrls === 1 && allowedHit.length === 1,
+      `indexedUrls=${allowed?.indexedUrls} chunks=${allowed?.chunks} · mock 收到 ${allowedHit.length} 次请求`,
+    )
+    check(
+      '抓取请求带明确 UA(对方站点能找到人)',
+      allowedHit.length > 0 && /SeoGeo-Agent/.test(allowedHit[0].ua) && /github\.com/.test(allowedHit[0].ua),
+      `UA=${allowedHit[0]?.ua ?? '—'}`,
+    )
+
+    // ---------- 2. 被 robots 禁止的 URL:拒绝且从未真正请求 ----------
+    const denied = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteDeny.base}/private/secret.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    const deniedHits = siteDeny.hits.filter((h) => h.path.startsWith('/private/'))
+    check(
+      'robots.txt 禁止的路径被拒绝,并给出可读原因',
+      denied?.indexedUrls === 0 &&
+        (denied?.failed ?? []).some((f) => /robots|站点规则/.test(String(f.error))),
+      `failed=${JSON.stringify(denied?.failed ?? [])}`.slice(0, 160),
+    )
+    check(
+      '被禁止的 URL 一次都没有真正请求过(只是报错不算数)',
+      deniedHits.length === 0,
+      `mock 上 /private/ 的请求数=${deniedHits.length}`,
+    )
+
+    // ---------- 3. robots.txt 按 origin 缓存 ----------
+    const robotsHits = siteDeny.hits.filter((h) => h.path === '/robots.txt')
+    check(
+      'robots.txt 按 origin 缓存(未重复拉取)',
+      robotsHits.length === 1,
+      `mock 上 /robots.txt 请求数=${robotsHits.length}(允许 + 禁止两次判定共用)`,
+    )
+
+    // ---------- 4. 同源限速:Crawl-delay 优先于最小间隔 ----------
+    const before = siteDeny.hits.length
+    await call('/api/articles/rag/index', {
+      method: 'POST',
+      body: JSON.stringify({
+        urls: [`${siteDeny.base}/rate-1.html`, `${siteDeny.base}/rate-2.html`],
+        project_id: PROJECT_ID,
+      }),
+    })
+    const rateHits = siteDeny.hits.filter((h) => h.path.startsWith('/rate-')).sort((a, b) => a.at - b.at)
+    const gap = rateHits.length >= 2 ? rateHits[1].at - rateHits[0].at : null
+    // 允许一点测量误差:两端进程的收发时序不同,实测 992ms vs 声明 1000ms。
+    // 关键判据是"生效的是 robots 的 1s 而不是配置里的 800ms"。
+    check(
+      '同源请求按 robots 声明的 Crawl-delay 限速(1s 优先于配置的 800ms)',
+      rateHits.length === 2 && gap != null && gap >= MIN_INTERVAL_MS + 100 && gap >= 900,
+      `两次请求间隔 ${gap}ms(配置最小间隔 ${MIN_INTERVAL_MS}ms,robots 声明 1000ms)`,
+    )
+
+    // ---------- 5. 没有 robots.txt(404)→ 视为无限制 ----------
+    const noRobots = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteNone.base}/page.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    check(
+      '站点没有 robots.txt(404)时照常抓取',
+      noRobots?.indexedUrls === 1,
+      `indexedUrls=${noRobots?.indexedUrls} failed=${(noRobots?.failed ?? []).length}`,
+    )
+
+    // ---------- 6. robots.txt 自己 500 → 按策略(默认放行 + 告警) ----------
+    const robotsErr = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteError.base}/page.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    check(
+      'robots.txt 不可用(500)时按 CRAWL_ROBOTS_ON_ERROR=allow 放行(并已告警)',
+      robotsErr?.indexedUrls === 1,
+      `indexedUrls=${robotsErr?.indexedUrls}(策略见 ai-service 日志)`,
+    )
+
+    // ---------- 7. NestJS 侧:外链检查同样受 robots 约束 ----------
+    const created = unwrap(
+      (
+        await call('/api/backlinks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: PROJECT_ID,
+            source_url: `${siteDeny.base}/private/secret.html`,
+            target_url: 'https://example.com/landing',
+            anchor_text: '锚文本',
+          }),
+        })
+      ).json,
+    )
+    if (created?.id) createdBacklinks.push(created.id)
+    const checked = unwrap(
+      (
+        await call('/api/backlinks/check', {
+          method: 'POST',
+          body: JSON.stringify({ ids: [created?.id], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    const rows = await call(`/api/backlinks?project_id=${PROJECT_ID}`)
+    const row = (unwrap(rows.json) ?? []).find((r) => r.id === created?.id)
+    // check 接口直接返回结果数组(不是 {results}),两种形状都兼容一下
+    const arr = Array.isArray(checked) ? checked : Array.isArray(checked?.results) ? checked.results : []
+    const checkErr = String(arr.find((r) => r.id === created?.id)?.error ?? '')
+    check(
+      'NestJS 侧外链检查对 robots 禁止的地址同样拒绝,且原因落库可分',
+      row?.checkResult === 'crawl_denied' && /robots|站点规则/.test(checkErr),
+      `check_result=${row?.checkResult} · 响应原因:${checkErr.slice(0, 90) || '(空)'}`,
+    )
+    check(
+      'NestJS 侧也没有真的去请求被禁止的地址',
+      siteDeny.hits.filter((h) => h.path.startsWith('/private/')).length === 0,
+      `/private/ 累计请求数=0`,
+    )
+  } finally {
+    if (!KEEP) {
+      for (const id of createdBacklinks) await call(`/api/backlinks/${id}`, { method: 'DELETE' })
+      await call('/api/articles/rag/clear', { method: 'POST', body: JSON.stringify({ project_id: PROJECT_ID }) })
+      await stopAll()
+      for (const o of origins) o.server.close()
+      info('已清理:测试外链/素材库分块,进程已停止')
+    } else {
+      info('KEEP=1:保留进程与 mock 站点')
+    }
+  }
+
+  const failed = results.filter((r) => !r.ok)
+  console.log(`\n通过 ${results.length - failed.length}/${results.length}`)
+  if (failed.length) {
+    console.log(`失败项: ${failed.map((f) => f.name).join(' ; ')}`)
+    process.exitCode = 1
+  }
+}
+
+main().catch(async (e) => {
+  console.error(`抓取合规实测异常:${e.message}`)
+  if (!KEEP) {
+    await stopAll()
+    for (const o of origins) o.server.close()
+  }
+  process.exitCode = 1
+})

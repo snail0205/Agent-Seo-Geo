@@ -49,6 +49,17 @@ class Settings(BaseSettings):
     serp_breaker_failures: int = 3
     serp_breaker_cooldown_seconds: float = 120.0
 
+    # 抓取合规（PRD 11 合规「抓取需遵守站点规则与公开接口限制」）
+    # 与 NestJS 侧 nestjs-api/src/common/crawl-policy.ts 用同一组语义，
+    # 环境变量名也保持一致，避免两边规则漂移。
+    crawl_robots_enabled: bool = True
+    # 同源两次请求的最小间隔（毫秒）；robots 里的 Crawl-delay 更大时以它为准
+    crawl_min_interval_ms: int = 1000
+    crawl_robots_ttl_ms: int = 3600_000
+    # robots.txt 取不到（5xx/网络异常）时：allow（默认，避免对方临时故障挡住正常抓取）或 deny
+    crawl_robots_on_error: str = "allow"
+    crawl_user_agent: str = ""
+
 @lru_cache
 def get_settings() -> Settings:
     return Settings()

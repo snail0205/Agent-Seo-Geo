@@ -1,0 +1,179 @@
+"""抓取合规(PRD 11 合规:「抓取需遵守站点规则与公开接口限制」)。
+
+抓取发生在两侧:RAG 入库、SERP 兜底抓取在 Python,站内审计/竞品在 NestJS。
+两边各有一份实现,**规则必须一致**(NestJS 侧见 nestjs-api/src/common/crawl-policy.ts):
+- robots.txt 按 UA 解析 Allow/Disallow/Crawl-delay,按 origin 缓存;
+- 同源请求串行 + 最小间隔(Crawl-delay 更大时以它为准);
+- UA 带上项目名与仓库地址。
+
+判定规则按 RFC 9309 的常用子集:取匹配我们 UA 的组(或 `*`),多个组时取更具体的;
+路径取最长匹配,Allow 与 Disallow 等长时 Allow 胜。
+"""
+
+import re
+import threading
+import time
+from urllib.parse import urljoin, urlparse
+from urllib.robotparser import RobotFileParser
+
+import httpx
+
+from .config import settings
+
+_UA_DEFAULT = "SeoGeo-Agent/1.0 (+https://github.com/snail0205/Agent-Seo-Geo; content research and site audit)"
+
+_ua_warned = False
+
+
+def user_agent() -> str:
+    """抓取用的 UA。
+
+    **必须是 ASCII**:HTTP 头不是 UTF-8 字符串,带中文会直接抛错 —— 实测 httpx 报
+    `UnicodeEncodeError: 'ascii' codec can't encode characters`(Node 侧同理),
+    而且是在每次抓取时抛,表现为"所有页面都抓不下来"。环境变量里配了非 ASCII
+    就过滤掉并告警一次。
+    """
+    global _ua_warned
+    raw = (getattr(settings, "crawl_user_agent", None) or _UA_DEFAULT).strip()
+    ascii_only = raw.encode("ascii", "ignore").decode("ascii").strip()
+    if ascii_only != raw and not _ua_warned:
+        _ua_warned = True
+        import logging
+
+        logging.getLogger(__name__).warning(
+            "CRAWL_USER_AGENT 含非 ASCII 字符,已过滤为 %r(HTTP 头只能是 ASCII)", ascii_only
+        )
+    return ascii_only or _UA_DEFAULT
+
+
+def _robots_enabled() -> bool:
+    return bool(getattr(settings, "crawl_robots_enabled", True))
+
+
+def _min_interval_seconds() -> float:
+    return float(getattr(settings, "crawl_min_interval_ms", 1000)) / 1000.0
+
+
+def _robots_ttl_seconds() -> float:
+    return float(getattr(settings, "crawl_robots_ttl_ms", 3600_000)) / 1000.0
+
+
+def _robots_on_error() -> str:
+    """robots.txt 取不到(5xx/网络异常)时的策略。默认放行:这是内容工具,
+    对方 robots 临时 5xx 就把用户的正常抓取全挡住并不合理;设 deny 可更严格。"""
+    return "deny" if getattr(settings, "crawl_robots_on_error", "allow") == "deny" else "allow"
+
+
+class CrawlDeniedError(Exception):
+    """被站点规则(robots.txt)拒绝。调用方据此给出可读原因。"""
+
+
+class _RobotsCache:
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._entries: dict[str, tuple[RobotFileParser | None, float, float | None]] = {}
+
+    def get(self, origin: str) -> tuple[RobotFileParser | None, float | None]:
+        with self._lock:
+            entry = self._entries.get(origin)
+            if entry and entry[1] > time.monotonic():
+                return entry[0], entry[2]
+        return self._load(origin)
+
+    def _load(self, origin: str) -> tuple[RobotFileParser | None, float | None]:
+        url = urljoin(origin, "/robots.txt")
+        parser: RobotFileParser | None = None
+        crawl_delay: float | None = None
+        try:
+            with httpx.Client(timeout=10.0, headers={"User-Agent": user_agent()}, follow_redirects=True) as client:
+                resp = client.get(url)
+            if 200 <= resp.status_code < 300:
+                parser = RobotFileParser()
+                parser.parse(resp.text.splitlines())
+                delay = parser.crawl_delay(user_agent()) or parser.crawl_delay("*")
+                if delay:
+                    crawl_delay = float(delay)
+            elif resp.status_code >= 500 and _robots_on_error() == "deny":
+                parser = RobotFileParser()
+                parser.parse(["User-agent: *", "Disallow: /"])
+        except Exception:  # noqa: BLE001 —— robots 取不到不能把整个抓取流程炸掉
+            if _robots_on_error() == "deny":
+                parser = RobotFileParser()
+                parser.parse(["User-agent: *", "Disallow: /"])
+
+        ttl = _robots_ttl_seconds() if parser is not None else min(_robots_ttl_seconds(), 60.0)
+        with self._lock:
+            self._entries[origin] = (parser, time.monotonic() + ttl, crawl_delay)
+        return parser, crawl_delay
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+
+
+_robots = _RobotsCache()
+_last_request: dict[str, float] = {}
+_request_lock = threading.Lock()
+_origin_locks: dict[str, threading.Lock] = {}
+
+
+def _origin_lock(origin: str) -> threading.Lock:
+    with _request_lock:
+        lock = _origin_locks.get(origin)
+        if lock is None:
+            lock = threading.Lock()
+            _origin_locks[origin] = lock
+        return lock
+
+
+def check_allowed(url: str) -> tuple[bool, str, float | None]:
+    """返回 (是否允许, 依据说明, Crawl-delay 秒)。非 http(s) 一律放行(不适用)。"""
+    if not _robots_enabled():
+        return True, "robots 校验已关闭", None
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return True, "非 http(s) 地址,跳过 robots 校验", None
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    parser, crawl_delay = _robots.get(origin)
+    if parser is None:
+        return True, f"未取到 {origin}/robots.txt(视作无规则)", None
+    if parser.can_fetch(user_agent(), url):
+        return True, f"robots.txt 允许({origin})", crawl_delay
+    return (
+        False,
+        f"robots.txt 不允许抓取该路径({origin}{parsed.path});"
+        "如有需要请改用其它途径或明确授权的接口获取内容",
+        crawl_delay,
+    )
+
+
+def _await_slot(url: str, crawl_delay: float | None) -> None:
+    parsed = urlparse(url)
+    origin = f"{parsed.scheme}://{parsed.netloc}"
+    interval = max(_min_interval_seconds(), crawl_delay or 0.0)
+    with _origin_lock(origin):
+        now = time.monotonic()
+        last = _last_request.get(origin)
+        if last is not None:
+            wait = interval - (now - last)
+            if wait > 0:
+                time.sleep(wait)
+        _last_request[origin] = time.monotonic()
+
+
+def get(url: str, *, timeout: float = 20.0) -> str:
+    """带合规检查的 GET:robots 校验 → 同源限速 → 带 UA 请求。被拒时抛 CrawlDeniedError。"""
+    allowed, reason, crawl_delay = check_allowed(url)
+    if not allowed:
+        raise CrawlDeniedError(reason)
+    _await_slot(url, crawl_delay)
+    with httpx.Client(timeout=timeout, headers={"User-Agent": user_agent()}, follow_redirects=True) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+        return resp.text
+
+
+def clear_cache() -> None:
+    _robots.clear()
+    with _request_lock:
+        _last_request.clear()

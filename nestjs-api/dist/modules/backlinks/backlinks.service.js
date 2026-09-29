@@ -18,6 +18,7 @@ const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const task_progress_service_1 = require("../../common/task-progress.service");
+const crawl_policy_1 = require("../../common/crawl-policy");
 const projects_service_1 = require("../projects/projects.service");
 exports.BACKLINK_STATUSES = ['live', 'nofollow', 'pending', 'lost'];
 let BacklinksService = class BacklinksService {
@@ -144,7 +145,7 @@ let BacklinksService = class BacklinksService {
             const results = [];
             for (const [index, r] of rows.entries()) {
                 await this.progress.stage(task.id, 'check', Math.round(5 + (85 * index) / Math.max(1, rows.length)), `${index + 1}/${rows.length}:${r.referringDomain ?? r.sourceUrl}`);
-                const { live, error } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl);
+                const { live, error, code } = await this.isBacklinkLive(r.sourceUrl, r.targetUrl);
                 r.lastCheckedAt = new Date();
                 if (live) {
                     r.checkResult = 'found';
@@ -152,7 +153,7 @@ let BacklinksService = class BacklinksService {
                         r.status = 'live';
                 }
                 else if (error) {
-                    r.checkResult = 'fetch_failed';
+                    r.checkResult = code ?? 'fetch_failed';
                 }
                 else {
                     r.checkResult = 'not_found';
@@ -171,6 +172,8 @@ let BacklinksService = class BacklinksService {
                     live,
                     lost: results.filter((x) => x.checkResult === 'not_found').length,
                     fetchFailed: results.filter((x) => x.checkResult === 'fetch_failed').length,
+                    crawlDenied: results.filter((x) => x.checkResult === 'crawl_denied').length,
+                    timedOut: results.filter((x) => x.checkResult === 'timeout').length,
                 },
                 durationMs: Date.now() - started,
             }, `检查完成:存活 ${live}/${rows.length}`);
@@ -187,19 +190,13 @@ let BacklinksService = class BacklinksService {
             parsed = new URL(sourceUrl);
         }
         catch {
-            return { live: false, error: '来源 URL 无效' };
+            return { live: false, error: '来源 URL 无效', code: 'invalid_url' };
         }
         if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            return { live: false, error: '仅支持 http/https 来源' };
+            return { live: false, error: '仅支持 http/https 来源', code: 'invalid_url' };
         }
-        const ctrl = new AbortController();
-        const timer = setTimeout(() => ctrl.abort(), 8000);
         try {
-            const res = await fetch(sourceUrl, {
-                signal: ctrl.signal,
-                redirect: 'follow',
-                headers: { 'user-agent': 'Mozilla/5.0 (SeoGeo-Agent/1.0)', accept: 'text/html,*/*' },
-            });
+            const res = await (0, crawl_policy_1.crawlFetch)(sourceUrl, { headers: { accept: 'text/html,*/*' } }, 8000);
             const html = await res.text();
             const target = new URL(targetUrl);
             const candidates = new Set();
@@ -213,10 +210,11 @@ let BacklinksService = class BacklinksService {
             return { live };
         }
         catch (e) {
-            return { live: false, error: e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e) };
-        }
-        finally {
-            clearTimeout(timer);
+            const message = e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e);
+            if (e instanceof Error && e.name === 'CrawlDeniedError')
+                return { live: false, error: message, code: 'crawl_denied' };
+            const code = e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'fetch_failed';
+            return { live: false, error: message, code };
         }
     }
     async update(id, dto) {

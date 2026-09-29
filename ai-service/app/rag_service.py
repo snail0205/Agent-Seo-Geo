@@ -7,7 +7,7 @@ import httpx
 import numpy as np
 from bs4 import BeautifulSoup
 
-from . import model_router
+from . import crawl_policy, model_router
 from .config import settings
 from .db import _require_pool
 from .errors import ApiError
@@ -25,11 +25,11 @@ _EMBED_BATCH = 32
 
 def _fetch_text(url: str) -> str:
       try:
-          with httpx.Client(timeout=settings.llm_timeout_seconds, headers=HEADERS,
-                            follow_redirects=True) as client:
-              resp = client.get(url)
-              resp.raise_for_status()
-              html = resp.text
+          # 走抓取合规:robots.txt 校验 + 同源限速 + 明确 UA(PRD 11 合规)。
+          # 被站点规则拒绝时抛出可读原因,由 index_urls 记进 failed 列表。
+          html = crawl_policy.get(url, timeout=settings.llm_timeout_seconds)
+      except crawl_policy.CrawlDeniedError as e:
+          raise ApiError(f"抓取被站点规则拒绝: {url} ({e})", status_code=400, code="crawl_denied")
       except httpx.HTTPError as e:
           raise ApiError(f"抓取失败: {url} ({e})", status_code=400, code="fetch_failed")
 
