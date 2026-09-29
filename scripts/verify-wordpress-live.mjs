@@ -209,6 +209,21 @@ async function ensureApplicationPassword(rest) {
 }
 
 async function main() {
+  // ---------- 0. 先确认 BFF 在跑 ----------
+  // 少了这一步,后面会在登录处报一个没有信息量的 "fetch failed"
+  try {
+    const status = await fetch(`${base}/api/auth/status`, { signal: AbortSignal.timeout(8000) })
+    if (status.status !== 200) throw new Error(`HTTP ${status.status}`)
+  } catch (e) {
+    check(
+      'BFF 可达',
+      false,
+      `${base} 连不上(${e instanceof Error ? e.message : String(e)});先启动 API(node dist/main.js),或直接跑 node scripts/ci-local.mjs --wp`,
+    )
+    process.exitCode = 1
+    return
+  }
+
   // ---------- 1. 站点与 REST 入口 ----------
   let home = null
   try {

@@ -170,3 +170,66 @@ jobs:
           name: ui-logs
           path: .tmp-ci-logs/
           if-no-files-found: ignore
+
+  wordpress:
+    name: 真实 WordPress 联调
+    runs-on: ubuntu-latest
+    needs: integration
+    env:
+      # runner 上直连 Docker Hub,不需要国内镜像源(本地默认走镜像源是为了绕开守护进程的 DNS 问题)
+      WP_IMAGE: wordpress:6.6-php8.2-apache
+      WP_CLI_IMAGE: wordpress:cli
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/seogeo
+      REDIS_URL: redis://localhost:6379
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seogeo
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            nestjs-api/package-lock.json
+            frontend/package-lock.json
+      - name: 安装依赖
+        run: |
+          (cd nestjs-api && npm ci)
+          (cd frontend && npm ci)
+      - name: 初始化数据库
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
+      - name: 跑流水线并附加真实 WordPress 联调
+        # --wp 会先 docker compose 起 WordPress+MySQL,再走"配置发布目标 → 测试连接 →
+        # 发布 → 回读远端文章"整条链路。这一步能抓到 mock 永远抓不到的问题
+        # (朴素固定链接、HTTP 站点禁用应用密码、正文里的标记语义)。
+        run: node scripts/ci-local.mjs --batch=10 --wp
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wp-logs
+          path: |
+            .tmp-ci-logs/
+            .tmp-wp/
+          if-no-files-found: ignore

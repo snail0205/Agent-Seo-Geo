@@ -1,0 +1,59 @@
+# 真实 WordPress 联调环境(仅测试用,不进生产)
+#
+# 为什么单独一个 compose:只有跑 CMS 联调时才需要它,而且本机 Docker 守护进程
+# 解析不了默认镜像源域名(实测 image-mirror.r2.daocloud.vip: no such host),
+# 所以镜像名走环境变量,默认取一个能解析的镜像源。
+#
+# 用法:
+#   docker compose -f docker-compose.wp.yml up -d
+#   node scripts/verify-wordpress-live.mjs        # 或 node scripts/ci-local.mjs --wp
+#   docker compose -f docker-compose.wp.yml down -v   # 连数据一起清掉
+#
+# 注意几个实测踩到的坑(由 scripts/wp-test-env.mjs 自动处理):
+#   1) 官方镜像不读 WP_ENVIRONMENT_TYPE 环境变量 → HTTP 站点上应用密码被禁用,
+#      需要在容器内改 wp-config.php(见 infra/wp/enable-app-passwords.sh);
+#   2) 官方镜像的 wp-config.php 是**运行时读环境变量**的,所以 wp-cli 容器必须
+#      带上同一组 WORDPRESS_DB_*,否则报 "Error establishing a database connection";
+#   3) 站点默认是朴素固定链接,发布器要能走 ?rest_route=(已支持)。
+services:
+  wp-db:
+    image: ${WP_DB_IMAGE:-mysql:8.0}
+    container_name: seogeo-wp-db
+    restart: unless-stopped
+    environment:
+      MYSQL_ROOT_PASSWORD: rootpass
+      MYSQL_DATABASE: wordpress
+      MYSQL_USER: wp
+      MYSQL_PASSWORD: wppass
+    volumes:
+      - wpdbdata:/var/lib/mysql
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-uroot", "-prootpass"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  wordpress:
+    image: ${WP_IMAGE:-docker.m.daocloud.io/library/wordpress:6.6-php8.2-apache}
+    container_name: seogeo-wp
+    restart: unless-stopped
+    ports:
+      - "${WP_PORT:-8081}:80"
+    environment:
+      WORDPRESS_DB_HOST: wp-db:3306
+      WORDPRESS_DB_USER: wp
+      WORDPRESS_DB_PASSWORD: wppass
+      WORDPRESS_DB_NAME: wordpress
+      # 站点 URL 必须与浏览器/发布器访问的地址一致,否则 REST 与后台登录会跳错域名
+      WORDPRESS_CONFIG_EXTRA: |
+        define('WP_HOME', 'http://localhost:${WP_PORT:-8081}');
+        define('WP_SITEURL', 'http://localhost:${WP_PORT:-8081}');
+    volumes:
+      - wpdata:/var/www/html
+    depends_on:
+      wp-db:
+        condition: service_healthy
+
+volumes:
+  wpdbdata:
+  wpdata:

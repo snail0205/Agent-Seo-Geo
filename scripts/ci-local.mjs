@@ -316,6 +316,49 @@ async function main() {
     }
   }
 
+  // ---------- 3.6 可选的真实 WordPress 联调 ----------
+  // 同样不进默认流程:它要 Docker、要拉镜像(走外网),拿它卡整条流水线不划算。
+  // 环境由 scripts/wp-test-env.mjs 负责拉起与自检(含"HTTP 站点上应用密码被禁用"这类坑)。
+  if (hasFlag('wp')) {
+    const dockerOk = run('docker', ['version', '--format', '{{.Server.Version}}'], {
+      label: 'Docker 可用性(WordPress 联调前置)',
+      allowFail: true,
+    })
+    if (!dockerOk) {
+      step('真实 WordPress 联调', false, 'Docker 不可用:请启动 Docker Desktop,或去掉 --wp')
+    } else {
+      const envReady = run(process.execPath, ['scripts/wp-test-env.mjs'], {
+        env: scriptEnv,
+        label: 'WordPress 联调环境(compose + 安装 + 应用密码)',
+      })
+      if (!envReady) {
+        step('真实 WordPress 联调', false, '环境未就绪,跳过发布校验')
+      } else {
+        run(process.execPath, ['scripts/verify-wordpress-live.mjs'], {
+          env: scriptEnv,
+          label: '真实 WordPress 发布校验(测试连接 → 发布 → 回读远端文章)',
+        })
+      }
+    }
+  }
+
+  // ---------- 3.7 可选的 nginx 入口扩容实测 ----------
+  // 要 Docker(跑 nginx 容器)、要能拉 nginx 镜像,所以同样不进默认流程。
+  if (hasFlag('lb')) {
+    const dockerOk = run('docker', ['version', '--format', '{{.Server.Version}}'], {
+      label: 'Docker 可用性(nginx 入口实测前置)',
+      allowFail: true,
+    })
+    if (!dockerOk) {
+      step('nginx 入口扩容实测', false, 'Docker 不可用:请启动 Docker Desktop,或去掉 --lb')
+    } else {
+      run(process.execPath, ['scripts/verify-nginx-lb.mjs'], {
+        env: scriptEnv,
+        label: 'nginx 入口扩容实测(上游轮询 / 会话跨上游 / SSE 不被缓冲 / 上游故障)',
+      })
+    }
+  }
+
   // ---------- 4. 可选的浏览器校验 ----------
   if (WITH_UI) {
     if (!existsSync(CHROME)) {
