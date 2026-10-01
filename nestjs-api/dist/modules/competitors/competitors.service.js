@@ -87,6 +87,12 @@ let CompetitorsService = class CompetitorsService {
         }));
         return this.toClient(row);
     }
+    async projectIdOf(id) {
+        const row = await this.competitors.findOne({ where: { id }, relations: { project: true } });
+        if (!row)
+            throw new common_1.NotFoundException('竞品不存在');
+        return row.project.id;
+    }
     async analyze(id, keyword, taskId) {
         const row = await this.competitors.findOne({ where: { id }, relations: { project: true } });
         if (!row)

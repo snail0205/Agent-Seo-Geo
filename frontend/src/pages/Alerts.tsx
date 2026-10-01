@@ -32,6 +32,8 @@ interface AlertItem {
   threshold?: number | string | null
   /** 建议动作 */
   action?: string
+  /** 巡检正常项的汇报(如「凭证加密正常」):只展示,不计入整体状态与待处理条数 */
+  informational?: boolean
 }
 
 interface AlertsResponse {
@@ -235,12 +237,15 @@ export default function Alerts() {
   }, [currentProjectId])
 
   const grouped = useMemo(() => {
-    const items = data?.alerts ?? []
+    // 巡检正常项不进告警分组,单独展示 —— 它们不是待办,混进来会让「正常」态看着像有问题
+    const items = (data?.alerts ?? []).filter((a) => !a.informational)
     return GROUP_ORDER.map((level) => ({
       level,
       items: items.filter((a) => a.level === level),
     })).filter((g) => g.items.length > 0)
   }, [data])
+
+  const informational = useMemo(() => (data?.alerts ?? []).filter((a) => a.informational), [data])
 
   const meta = data ? OVERALL_META[data.level] : null
   const StatusIcon = meta?.icon ?? BellRing
@@ -308,7 +313,7 @@ export default function Alerts() {
             <div className="min-w-0 flex-1">
               <p className="text-[15px] font-semibold text-slate-900">
                 当前状态:{meta.label}
-                <span className="ml-2 text-[13px] font-normal text-slate-500">共 {data.total} 条</span>
+                <span className="ml-2 text-[13px] font-normal text-slate-500">待处理 {data.total} 条</span>
               </p>
               <p className="mt-0.5 text-[12px] text-slate-500">
                 {data.total === 0 ? "当前没有需要处理的告警" : meta.desc}
@@ -324,7 +329,7 @@ export default function Alerts() {
             </div>
           </div>
 
-          {data.total === 0 ? (
+          {data.total === 0 && (
             <Card className="ring-slate-900/5">
               <CardContent className="flex flex-col items-center justify-center gap-3 py-16">
                 <CheckCircle2 className="size-8 text-emerald-500/70" />
@@ -335,31 +340,53 @@ export default function Alerts() {
                 </p>
               </CardContent>
             </Card>
-          ) : (
-            grouped.map((group) => {
-              const gm = LEVEL_META[group.level]
-              const GroupIcon = gm.icon
-              return (
-                <Card key={group.level} className="ring-slate-900/5">
-                  <CardHeader className="flex flex-row items-center justify-between gap-2">
-                    <CardTitle className="flex items-center gap-2">
-                      <span className={cn("flex size-6 items-center justify-center rounded-md", gm.iconWrap)}>
-                        <GroupIcon className="size-3.5" />
-                      </span>
-                      {gm.label}告警
-                    </CardTitle>
-                    <span className="text-[12px] text-slate-400">{group.items.length} 条</span>
-                  </CardHeader>
-                  <CardContent className="px-0">
-                    <ul className="divide-y divide-slate-100 border-t border-slate-100">
-                      {group.items.map((a) => (
-                        <AlertRow key={a.code} alert={a} />
-                      ))}
-                    </ul>
-                  </CardContent>
-                </Card>
-              )
-            })
+          )}
+
+          {grouped.map((group) => {
+            const gm = LEVEL_META[group.level]
+            const GroupIcon = gm.icon
+            return (
+              <Card key={group.level} className="ring-slate-900/5">
+                <CardHeader className="flex flex-row items-center justify-between gap-2">
+                  <CardTitle className="flex items-center gap-2">
+                    <span className={cn("flex size-6 items-center justify-center rounded-md", gm.iconWrap)}>
+                      <GroupIcon className="size-3.5" />
+                    </span>
+                    {gm.label}告警
+                  </CardTitle>
+                  <span className="text-[12px] text-slate-400">{group.items.length} 条</span>
+                </CardHeader>
+                <CardContent className="px-0">
+                  <ul className="divide-y divide-slate-100 border-t border-slate-100">
+                    {group.items.map((a) => (
+                      <AlertRow key={a.code} alert={a} />
+                    ))}
+                  </ul>
+                </CardContent>
+              </Card>
+            )
+          })}
+
+          {/* 巡检正常项:不是待办,但要让运维看得到(否则只能去翻启动日志) */}
+          {informational.length > 0 && (
+            <Card className="ring-slate-900/5">
+              <CardHeader className="flex flex-row items-center justify-between gap-2">
+                <CardTitle className="flex items-center gap-2">
+                  <span className="flex size-6 items-center justify-center rounded-md bg-emerald-500/10 text-emerald-600">
+                    <CheckCircle2 className="size-3.5" />
+                  </span>
+                  巡检正常项
+                </CardTitle>
+                <span className="text-[12px] text-slate-400">{informational.length} 条</span>
+              </CardHeader>
+              <CardContent className="px-0">
+                <ul className="divide-y divide-slate-100 border-t border-slate-100">
+                  {informational.map((a) => (
+                    <AlertRow key={a.code} alert={a} />
+                  ))}
+                </ul>
+              </CardContent>
+            </Card>
           )}
 
           {/* 阈值口径:让人知道这些告警是按什么标准判出来的 */}

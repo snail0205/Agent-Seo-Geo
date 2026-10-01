@@ -16,6 +16,7 @@ exports.KeywordsController = exports.AnalyzeDto = exports.ExpandDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const to_boolean_decorator_1 = require("../../common/to-boolean.decorator");
 const tasks_service_1 = require("../tasks/tasks.service");
 const keywords_service_1 = require("./keywords.service");
 class ExpandDto {
@@ -45,7 +46,7 @@ __decorate([
 ], ExpandDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], ExpandDto.prototype, "async", void 0);
@@ -60,7 +61,7 @@ __decorate([
 ], AnalyzeDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], AnalyzeDto.prototype, "async", void 0);

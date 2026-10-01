@@ -111,6 +111,14 @@ let KeywordsService = class KeywordsService {
             take: 500,
         });
         if (!stored.length) {
+            if (taskId) {
+                await this.progress.finish(taskId, {
+                    status: 'completed',
+                    stage: 'done',
+                    outputJson: { keyword_count: 0 },
+                    finishedAt: new Date(),
+                }, '项目下暂无可分析的关键词');
+            }
             return { taskId: taskId ?? null, projectId: project.id, keywords: [] };
         }
         const task = taskId

@@ -294,6 +294,69 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       private static readonly OUTLINE_EDITABLE = new Set(['outline_review', 'draft', 'rejected'])
 
       /**
+       * 允许「就地补正文」的状态 —— 即确认大纲之后的那一站(draft)。
+       *
+       * 刻意不含 outline_review:从那里写正文等于绕过大纲确认门(PRD 7.4 的门就白设了)。
+       * 也不含 rejected:驳回后要先重做大纲并重新确认,而不是直接铺正文。
+       */
+      private static readonly BODY_FILLABLE = new Set(['draft'])
+
+      /**
+       * 就地生成正文的资格校验(PRD 7.4:确认大纲 → 在同一篇里生成正文)。
+       *
+       * 为什么必须**在调用模型之前**跑:模型生成整篇正文是本地最慢的一步(十几秒到几分钟),
+       * 如果先跑完再在校验处抛错,每次非法请求都要白烧一次完整生成。
+       *
+       * 两道闸 —— 状态必须是 BODY_FILLABLE,且当前没有正文。正文可能是人工编辑过的,
+       * 静默覆盖就是数据丢失,比"按钮点不动"严重得多;已有正文要改写请走「分段重写」。
+       *
+       * 项目归属:project_id 来自请求体(ProjectScopeGuard 靠它判 ACL),而文章行自己也
+       * 记着项目,两者不一致时按"文章不在你的项目里"处理 —— 否则一个成员可以带上自己
+       * 项目的 project_id、却指名写别人项目的文章。
+       */
+      private async assertBodyTarget(articleId: number, expectProjectId?: number) {
+        const article = await this.findOne(articleId)
+        if (expectProjectId && article.project?.id !== expectProjectId) {
+          throw new NotFoundException(`文章 #${articleId} 不存在`)
+        }
+        if (!ArticlesService.BODY_FILLABLE.has(article.status)) {
+          throw new BadRequestException(
+            `文章 #${articleId} 当前状态「${article.status}」不允许就地生成正文(仅 ${[...ArticlesService.BODY_FILLABLE].join(' / ')})`,
+          )
+        }
+        if (article.contentHtml?.trim()) {
+          throw new BadRequestException(
+            `文章 #${articleId} 已有正文,就地生成会覆盖它;如需改写请用「分段重写」`,
+          )
+        }
+        return article
+      }
+
+      /** 资格已在 assertBodyTarget 校验过,这里只负责落笔 */
+      private async writeBodyIntoArticle(
+        articleId: number,
+        existingTitle: string | null,
+        body: {
+          title: string
+          html: string
+          outline: OutlineDraft
+          modelProvider: string | null
+          modelName: string | null
+        },
+      ) {
+        await this.articles.update(articleId, {
+          title: body.title || existingTitle,
+          contentHtml: body.html,
+          outlineJson: body.outline as Record<string, unknown>,
+          status: 'draft',
+          modelProvider: body.modelProvider,
+          modelName: body.modelName,
+          aiGenerated: true,
+        } as any)
+        return await this.findOne(articleId)
+      }
+
+      /**
        * 针对已有文章重做大纲(回退到大纲节点之后的"再试一次")。
        * 复用 generateOutline,所以 RAG 检索、任务留痕、模型归因全部一致。
        *
@@ -538,12 +601,23 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           project_id?: number
           keyword_id?: number
           staged?: boolean
+          /**
+           * 把正文写进已有文章(PRD 7.4:确认大纲后在同一篇里生成正文)。
+           * 不传则新建一行 —— 「大纲即用即弃」的老流程完全不受影响。
+           */
+          article_id?: number
           // 异步执行时由 worker 传入:复用队列里已建好的任务行,不重复建行
           task_id?: number
         }) {
-          const project = dto.project_id
-            ? await this.projects.findById(dto.project_id)
-            : await this.projects.findOrCreateDefault()
+          // 就地生成:资格先判掉,免得非法请求白烧一次整篇生成(见 assertBodyTarget)。
+          // 项目归属也以**文章**为准 —— 请求体里的 project_id 只用于 ProjectScopeGuard 的
+          // ACL 判定;若缺省就走默认项目,会把 RAG 检索引到另一个项目去。
+          const target = dto.article_id ? await this.assertBodyTarget(dto.article_id, dto.project_id) : null
+          const project =
+            target?.project ??
+            (dto.project_id
+              ? await this.projects.findById(dto.project_id)
+              : await this.projects.findOrCreateDefault())
 
           const task = dto.task_id
             ? { id: dto.task_id }
@@ -569,20 +643,28 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             const res = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, undefined, undefined, dto.staged)
             const title = (dto.outline.title as string) || dto.keyword
 
-            const row = await this.articles.save(
-              this.articles.create({
-                project,
-                title,
-                contentHtml: res.data.html,
-                outlineJson: dto.outline,
-                status: 'draft',
-                modelProvider: res.data.provider ?? null,
-                modelName: res.data.model ?? null,
-                // PRD 11 合规:模型参与过生成的内容必须可标记,这里先记事实,
-                // 可信度分等分段/降级信息齐了再补写(见下面 scoreTrust)
-                aiGenerated: true,
-              }),
-            )
+            const row = target
+              ? await this.writeBodyIntoArticle(target.id, target.title, {
+                  title,
+                  html: res.data.html,
+                  outline: dto.outline,
+                  modelProvider: res.data.provider ?? null,
+                  modelName: res.data.model ?? null,
+                })
+              : await this.articles.save(
+                  this.articles.create({
+                    project,
+                    title,
+                    contentHtml: res.data.html,
+                    outlineJson: dto.outline,
+                    status: 'draft',
+                    modelProvider: res.data.provider ?? null,
+                    modelName: res.data.model ?? null,
+                    // PRD 11 合规:模型参与过生成的内容必须可标记,这里先记事实,
+                    // 可信度分等分段/降级信息齐了再补写(见下面 scoreTrust)
+                    aiGenerated: true,
+                  }),
+                )
 
             // 生成后自动跑 SEO 自检(纯规则检查,开销极小),分数与问题落到任务里;自检失败不影响文章产出
             const selfCheck: { score: number | null; issues: AuditIssue[]; suggestions: string[] } = {

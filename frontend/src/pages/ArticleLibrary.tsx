@@ -14,6 +14,7 @@ import { useCallback, useEffect, useState } from "react"
     Send,
     Trash2,
     Undo2,
+    Wand2,
     X,
   } from "lucide-react"
   import { cn } from "@/lib/utils"
@@ -364,6 +365,43 @@ import { useCallback, useEffect, useState } from "react"
           setOutlineNotice(
             `大纲已重做:${readOutline(res.outline).sections.length} 节 · 模型 ${res.provider ?? "—"}/${res.model ?? "—"} · RAG 素材 ${res.ragChunks} 条(任务 #${res.taskId})`,
           )
+          await refreshList()
+        } catch (e) {
+          setActionError(e instanceof Error ? e.message : String(e))
+        } finally {
+          setBusy(false)
+        }
+      })()
+    }
+
+    /**
+     * 确认大纲之后的下一步(PRD 7.4):就着这一篇生成正文,而不是另建一篇。
+     *
+     * 走异步通道 —— 本地模型写长文是全链路最慢的一段,同步接口会把请求挂住几分钟。
+     * 必须带 project_id:ProjectScopeGuard 靠它判 ACL(普通成员不带会被 403);
+     * 后端还会核对文章确实属于该项目,两条一起才挡得住"带着自己项目 id 去写别人文章"。
+     */
+    const doGenerateBody = () => {
+      if (!selected || !selected.outlineJson) return
+      const article = selected
+      setBusy(true)
+      setActionError(null)
+      setOutlineNotice(null)
+      void (async () => {
+        try {
+          const res = await api<{ taskId: number }>("/api/articles", {
+            method: "POST",
+            body: JSON.stringify({
+              article_id: article.id,
+              keyword: article.keyword?.keyword ?? article.title ?? "",
+              outline: article.outlineJson,
+              with_rag: true,
+              staged: true,
+              project_id: currentProjectId ?? article.project?.id ?? undefined,
+              async: true,
+            }),
+          })
+          setOutlineNotice(`已提交正文生成任务 #${res.taskId},可在任务中心查看进度`)
           await refreshList()
         } catch (e) {
           setActionError(e instanceof Error ? e.message : String(e))
@@ -917,7 +955,9 @@ import { useCallback, useEffect, useState } from "react"
                     这篇还没有正文内容
                     {selected.status === "outline_review"
                       ? "：确认大纲后才会进入正文生成"
-                      : "（接口未返回 content_html）"}
+                      : selected.status === "draft"
+                        ? "：点上方「生成正文」,AI 会按已确认的大纲写这一篇"
+                        : "（接口未返回 content_html）"}
                   </div>
                 )}
 
@@ -949,8 +989,20 @@ import { useCallback, useEffect, useState } from "react"
                       </Button>
                     </>
                   )}
+                  {/* 确认大纲之后的那一站:还没有正文,给一个就着本篇生成正文的入口。
+                      有正文的草稿不再显示 —— 覆盖人工编辑是数据丢失,改写请走「分段重写」。 */}
+                  {selected.status === "draft" && !selected.contentHtml?.trim() && selected.outlineJson && (
+                    <Button size="sm" onClick={doGenerateBody} disabled={busy}>
+                      {busy ? (
+                        <Loader2 className="mr-1 size-3.5 animate-spin" />
+                      ) : (
+                        <Wand2 className="mr-1 size-3.5" />
+                      )}
+                      生成正文
+                    </Button>
+                  )}
                   {(selected.status === "draft" || selected.status === "rejected") && (
-                    <Button size="sm" onClick={doSubmit} disabled={busy}>
+                    <Button size="sm" variant="outline" onClick={doSubmit} disabled={busy}>
                       <Send className="mr-1 size-3.5" /> 提交审核
                     </Button>
                   )}

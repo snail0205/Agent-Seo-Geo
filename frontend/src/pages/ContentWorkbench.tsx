@@ -1,5 +1,5 @@
   import { useEffect, useRef, useState } from "react"
-  import { useSearchParams } from "react-router-dom"
+  import { Link, useSearchParams } from "react-router-dom"
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
   import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
@@ -29,6 +29,9 @@
     model: string | null
     provider: string | null
     latencyMs: number
+    /** 勾选「落库并人工确认」时后端才返回:大纲已存成 outline_review 文章 */
+    articleId?: number | null
+    status?: string | null
   }
 
   interface StageFragment {
@@ -311,6 +314,11 @@
     const [keyword, setKeyword] = useState(() => searchParams.get("keyword") ?? "")
     const [intent, setIntent] = useState(() => searchParams.get("intent") ?? "")
     const [withRag, setWithRag] = useState(true)
+    /**
+     * 勾选后大纲不再只是前端内存里的草稿,而是落库成 outline_review 文章走人工确认门
+     * (PRD 7.4)。不勾则保持老行为:大纲只随响应返回,直接进「生成正文」。
+     */
+    const [persistOutline, setPersistOutline] = useState(false)
 
     const { currentProjectId } = useProject()
 
@@ -629,7 +637,13 @@
       try {
         const data = await api<OutlineResult>("/api/articles/outline", {
           method: "POST",
-          body: JSON.stringify({ keyword: k, intent: intent || undefined, with_rag: withRag, project_id: currentProjectId ?? undefined }),
+          body: JSON.stringify({
+            keyword: k,
+            intent: intent || undefined,
+            with_rag: withRag,
+            persist: persistOutline || undefined,
+            project_id: currentProjectId ?? undefined,
+          }),
         })
         setOutlineSource(data)
         setEditableOutline({
@@ -990,6 +1004,13 @@
           // eslint-disable-next-line react-hooks/exhaustive-deps
       }, [currentProjectId])
 
+    /**
+     * 大纲已落库为待确认文章时,本页就不再提供「生成正文」——那条路径会另建一篇,
+     * 与刚落库的那篇重复。正文必须在文章库确认大纲之后就着同一篇生成。
+     */
+    const persistedArticleId =
+      outlineSource?.status === "outline_review" ? outlineSource.articleId ?? null : null
+
     return (
       <div className="space-y-6">
         <div>
@@ -1032,6 +1053,15 @@
                   disabled={outlineLoading}
                 />
                 参考 RAG 素材
+              </label>
+              <label className="flex items-center gap-2 text-sm">
+                <input
+                  type="checkbox"
+                  checked={persistOutline}
+                  onChange={(e) => setPersistOutline(e.target.checked)}
+                  disabled={outlineLoading}
+                />
+                落库并人工确认大纲
               </label>
               <Button onClick={handleOutline} disabled={outlineLoading}>
                 {outlineLoading ? <Loader2 className="mr-1 size-4 animate-spin" /> : null}
@@ -1244,28 +1274,44 @@
                 </ul>
               </div>
 
-              <div className="flex flex-wrap items-center gap-3">
-                <Button
-                  onClick={asyncArticle ? handleArticleAsync : handleArticle}
-                  disabled={articleLoading || asyncBusy("article")}
-                >
-                  {articleLoading ? (
-                    <Loader2 className="mr-1 size-4 animate-spin" />
-                  ) : (
-                    <Check className="mr-1 size-4" />
-                  )}
-                  {articleLoading ? "写作中…" : asyncArticle ? "交给后台生成" : "确认大纲并生成正文"}
-                </Button>
-                <label className="flex items-center gap-1.5 text-xs text-slate-500">
-                  <input
-                    type="checkbox"
-                    className="size-3.5"
-                    checked={asyncArticle}
-                    onChange={(e) => setAsyncArticle(e.target.checked)}
-                  />
-                  后台执行(不阻塞页面,可关掉页面稍后到任务中心看进度)
-                </label>
-              </div>
+              {persistedArticleId ? (
+                <div className="rounded-md bg-[#7E67F6]/5 p-3 text-sm ring-1 ring-[#7E67F6]/20">
+                  <p className="text-slate-700">
+                    大纲已落库为待确认文章{" "}
+                    <span className="font-mono font-medium">#{persistedArticleId}</span>
+                    ,正文要等人工确认之后生成。
+                  </p>
+                  <Link
+                    to="/library"
+                    className="mt-1.5 inline-flex items-center gap-1 text-[13px] font-medium text-[#7E67F6] hover:underline"
+                  >
+                    去文章库确认大纲并生成正文 <ArrowRight className="size-3.5" />
+                  </Link>
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-center gap-3">
+                  <Button
+                    onClick={asyncArticle ? handleArticleAsync : handleArticle}
+                    disabled={articleLoading || asyncBusy("article")}
+                  >
+                    {articleLoading ? (
+                      <Loader2 className="mr-1 size-4 animate-spin" />
+                    ) : (
+                      <Check className="mr-1 size-4" />
+                    )}
+                    {articleLoading ? "写作中…" : asyncArticle ? "交给后台生成" : "确认大纲并生成正文"}
+                  </Button>
+                  <label className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <input
+                      type="checkbox"
+                      className="size-3.5"
+                      checked={asyncArticle}
+                      onChange={(e) => setAsyncArticle(e.target.checked)}
+                    />
+                    后台执行(不阻塞页面,可关掉页面稍后到任务中心看进度)
+                  </label>
+                </div>
+              )}
 
               {asyncTask?.kind === "article" && (
                 <div className="mt-3">

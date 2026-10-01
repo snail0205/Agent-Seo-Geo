@@ -78,6 +78,10 @@ services:
       # `docker compose up -d searxng` 这类"只想起一个服务"的命令也直接报错。
       # 真正的强制在代码里:未配置密钥时应用**拒绝以明文保存**凭证并给出 503 与告警。
       SECRET_KEY: ${SECRET_KEY:-}
+      # CMS_SECRET_KEY 是 SECRET_KEY 的历史别名(见 common/secret-box.ts 的 KEY_VARS),
+      # 代码仍按优先级兜底,故必须一并转发:老部署 .env 里往往只有它,漏传则容器内密钥为空 ——
+      # 已加密的凭证当场解不开,新写入一律 fail-closed。
+      CMS_SECRET_KEY: ${CMS_SECRET_KEY:-}
       DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-qwen3.5:0.8b}
       DEFAULT_EMBED_MODEL: ${DEFAULT_EMBED_MODEL:-nomic-embed-text}
       FALLBACK_LLM_PROVIDER: ${FALLBACK_LLM_PROVIDER:-openai}   # PRD 8.3 Ollama 不可用时兜底
@@ -100,6 +104,7 @@ services:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
       DEV_AUTH_TOKEN: ${DEV_AUTH_TOKEN:-dev-frontend-token}
       SECRET_KEY: ${SECRET_KEY:-}
+      CMS_SECRET_KEY: ${CMS_SECRET_KEY:-}                          # 历史别名,见 ai-service 处的说明
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5200}   # 站内发布公开 URL 前缀
       PORT: 3000
     depends_on:
@@ -130,6 +135,7 @@ services:
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
       # worker 复用同一套编排代码;凭证加密密钥同样要传(否则任何触发写入的路径会 fail-closed)
       SECRET_KEY: ${SECRET_KEY:-}
+      CMS_SECRET_KEY: ${CMS_SECRET_KEY:-}                          # 历史别名,见 ai-service 处的说明
       WORKER_ID: ${WORKER_ID:-worker-1}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-2}

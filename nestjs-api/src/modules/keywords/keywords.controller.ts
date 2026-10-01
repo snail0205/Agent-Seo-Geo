@@ -1,6 +1,7 @@
   import { Body, Controller, Get, Post, Query } from '@nestjs/common'
   import { Type } from 'class-transformer'
   import { IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString, Max, Min } from 'class-validator'
+  import { ToBoolean } from '../../common/to-boolean.decorator'
   import { TasksService } from '../tasks/tasks.service'
   import { KeywordsService } from './keywords.service'
 
@@ -23,7 +24,7 @@
 
     /** true = 只入队(模型生成 + SERP 检索通常十几秒,PRD 4) */
     @IsOptional()
-    @Type(() => Boolean)
+    @ToBoolean()
     @IsBoolean()
     async?: boolean
   }
@@ -35,7 +36,7 @@
     project_id?: number
 
     @IsOptional()
-    @Type(() => Boolean)
+    @ToBoolean()
     @IsBoolean()
     async?: boolean
   }

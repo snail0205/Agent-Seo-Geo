@@ -32,6 +32,8 @@ import {
   interface TaskItem {
     id: number
     taskType: string
+    /** 后端 QUEUE_TASK_LABELS 给出的中文名(单一事实来源,前端不再自带会漂移的映射) */
+    taskTypeLabel: string
     status: string
     stage: string | null
     modelProvider: string | null
@@ -75,16 +77,6 @@ import {
     isActive: boolean
   }
 
-  const TASK_TYPE_LABELS: Record<string, string> = {
-    keyword_research: "关键词研究",
-    keyword_expand: "关键词扩展",
-    outline_generate: "大纲生成",
-    article_generate: "文章生成",
-    page_audit: "站内审计",
-    rag_index: "RAG 入库",
-    rag_search: "RAG 检索",
-  }
-
   const INTENT_LABEL: Record<string, string> = {
     informational: "信息型",
     transactional: "交易型",
@@ -112,10 +104,6 @@ import {
     openrouter: "bg-sky-500/10 text-sky-600",
     deepseek: "bg-blue-500/10 text-blue-600",
     qwen: "bg-amber-500/10 text-amber-600",
-  }
-
-  function taskTypeLabel(type: string): string {
-    return TASK_TYPE_LABELS[type] ?? type
   }
 
   function statusMeta(status: string): { label: string; badge: string } {
@@ -500,7 +488,7 @@ import {
                           <ActivityIcon status={t.status} />
                         </span>
                         <div className="min-w-0">
-                          <p className="text-[13px] font-medium text-slate-800">{taskTypeLabel(t.taskType)}</p>
+                          <p className="text-[13px] font-medium text-slate-800">{t.taskTypeLabel}</p>
                           <p className="truncate text-xs text-slate-400">
                             #{t.id} · {sm.label} · {fmtTime(t.createdAt)}
                           </p>

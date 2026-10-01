@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query 
 import { Type } from 'class-transformer'
 import { IsBoolean, IsInt, IsNotEmpty, IsNumber, IsOptional, IsString } from 'class-validator'
 import { Roles } from '../../common/auth.decorators'
+import { ToBoolean } from '../../common/to-boolean.decorator'
 import { ModelConfigsService } from './model-configs.service'
 
   export class CreateModelConfigDto {
@@ -18,8 +19,8 @@ import { ModelConfigsService } from './model-configs.service'
     @IsOptional() @IsString() capability?: string
     @IsOptional() @Type(() => Number) @IsNumber() temperature?: number
     @IsOptional() @Type(() => Number) @IsInt() max_tokens?: number
-    @IsOptional() @Type(() => Boolean) @IsBoolean() is_default?: boolean
-    @IsOptional() @Type(() => Boolean) @IsBoolean() is_active?: boolean
+    @IsOptional() @ToBoolean() @IsBoolean() is_default?: boolean
+    @IsOptional() @ToBoolean() @IsBoolean() is_active?: boolean
   }
 
   export class UpdateModelConfigDto {
@@ -30,8 +31,8 @@ import { ModelConfigsService } from './model-configs.service'
     @IsOptional() @IsString() capability?: string
     @IsOptional() @Type(() => Number) @IsNumber() temperature?: number
     @IsOptional() @Type(() => Number) @IsInt() max_tokens?: number
-    @IsOptional() @Type(() => Boolean) @IsBoolean() is_default?: boolean
-    @IsOptional() @Type(() => Boolean) @IsBoolean() is_active?: boolean
+    @IsOptional() @ToBoolean() @IsBoolean() is_default?: boolean
+    @IsOptional() @ToBoolean() @IsBoolean() is_active?: boolean
   }
 
   // 模型配置里存着外部 Provider 的 api_key,普通成员不该看到,更不能改

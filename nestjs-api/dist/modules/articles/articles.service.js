@@ -206,6 +206,31 @@ let ArticlesService = ArticlesService_1 = class ArticlesService {
         await this.settleReviewTasks(id, `rolled_back_to_${target}`);
         return this.findOne(id);
     }
+    async assertBodyTarget(articleId, expectProjectId) {
+        const article = await this.findOne(articleId);
+        if (expectProjectId && article.project?.id !== expectProjectId) {
+            throw new common_1.NotFoundException(`文章 #${articleId} 不存在`);
+        }
+        if (!ArticlesService_1.BODY_FILLABLE.has(article.status)) {
+            throw new common_1.BadRequestException(`文章 #${articleId} 当前状态「${article.status}」不允许就地生成正文(仅 ${[...ArticlesService_1.BODY_FILLABLE].join(' / ')})`);
+        }
+        if (article.contentHtml?.trim()) {
+            throw new common_1.BadRequestException(`文章 #${articleId} 已有正文,就地生成会覆盖它;如需改写请用「分段重写」`);
+        }
+        return article;
+    }
+    async writeBodyIntoArticle(articleId, existingTitle, body) {
+        await this.articles.update(articleId, {
+            title: body.title || existingTitle,
+            contentHtml: body.html,
+            outlineJson: body.outline,
+            status: 'draft',
+            modelProvider: body.modelProvider,
+            modelName: body.modelName,
+            aiGenerated: true,
+        });
+        return await this.findOne(articleId);
+    }
     async regenerateOutlineForArticle(id, dto = {}) {
         const article = await this.findOne(id);
         if (!ArticlesService_1.OUTLINE_EDITABLE.has(article.status)) {
@@ -384,9 +409,11 @@ let ArticlesService = ArticlesService_1 = class ArticlesService {
         }
     }
     async generateArticle(dto) {
-        const project = dto.project_id
-            ? await this.projects.findById(dto.project_id)
-            : await this.projects.findOrCreateDefault();
+        const target = dto.article_id ? await this.assertBodyTarget(dto.article_id, dto.project_id) : null;
+        const project = target?.project ??
+            (dto.project_id
+                ? await this.projects.findById(dto.project_id)
+                : await this.projects.findOrCreateDefault());
         const task = dto.task_id
             ? { id: dto.task_id }
             : await this.progress.createRunning({
@@ -407,16 +434,24 @@ let ArticlesService = ArticlesService_1 = class ArticlesService {
             await this.progress.stage(task.id, 'llm_call', 30, dto.staged ? '分段生成正文' : '模型生成正文');
             const res = await this.ai.generateArticle(dto.keyword, dto.outline, contextChunks, undefined, undefined, dto.staged);
             const title = dto.outline.title || dto.keyword;
-            const row = await this.articles.save(this.articles.create({
-                project,
-                title,
-                contentHtml: res.data.html,
-                outlineJson: dto.outline,
-                status: 'draft',
-                modelProvider: res.data.provider ?? null,
-                modelName: res.data.model ?? null,
-                aiGenerated: true,
-            }));
+            const row = target
+                ? await this.writeBodyIntoArticle(target.id, target.title, {
+                    title,
+                    html: res.data.html,
+                    outline: dto.outline,
+                    modelProvider: res.data.provider ?? null,
+                    modelName: res.data.model ?? null,
+                })
+                : await this.articles.save(this.articles.create({
+                    project,
+                    title,
+                    contentHtml: res.data.html,
+                    outlineJson: dto.outline,
+                    status: 'draft',
+                    modelProvider: res.data.provider ?? null,
+                    modelName: res.data.model ?? null,
+                    aiGenerated: true,
+                }));
             const selfCheck = {
                 score: null,
                 issues: [],
@@ -942,6 +977,7 @@ let ArticlesService = ArticlesService_1 = class ArticlesService {
 };
 exports.ArticlesService = ArticlesService;
 ArticlesService.OUTLINE_EDITABLE = new Set(['outline_review', 'draft', 'rejected']);
+ArticlesService.BODY_FILLABLE = new Set(['draft']);
 exports.ArticlesService = ArticlesService = ArticlesService_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.Article)),

@@ -17,6 +17,7 @@ const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
 const auth_decorators_1 = require("../../common/auth.decorators");
+const to_boolean_decorator_1 = require("../../common/to-boolean.decorator");
 const model_configs_service_1 = require("./model-configs.service");
 class CreateModelConfigDto {
 }
@@ -60,13 +61,13 @@ __decorate([
 ], CreateModelConfigDto.prototype, "max_tokens", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CreateModelConfigDto.prototype, "is_default", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CreateModelConfigDto.prototype, "is_active", void 0);
@@ -112,13 +113,13 @@ __decorate([
 ], UpdateModelConfigDto.prototype, "max_tokens", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], UpdateModelConfigDto.prototype, "is_default", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], UpdateModelConfigDto.prototype, "is_active", void 0);

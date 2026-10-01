@@ -135,6 +135,21 @@ import { Injectable } from '@nestjs/common'
         take: 500,
       })
       if (!stored.length) {
+        // 异步路径的任务行由入队时创建、worker 已置为 running:这里什么都不做会
+        // 让它永远停在 running(worker 只在抛异常时兜底标失败)。空项目不是错误,
+        // 按「完成、无产出」结掉。
+        if (taskId) {
+          await this.progress.finish(
+            taskId,
+            {
+              status: 'completed',
+              stage: 'done',
+              outputJson: { keyword_count: 0 },
+              finishedAt: new Date(),
+            },
+            '项目下暂无可分析的关键词',
+          )
+        }
         return { taskId: taskId ?? null, projectId: project.id, keywords: [] }
       }
 

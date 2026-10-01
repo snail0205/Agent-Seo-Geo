@@ -35,26 +35,28 @@ let AlertsService = AlertsService_1 = class AlertsService {
         this.logger = new common_1.Logger(AlertsService_1.name);
     }
     async list(projectId) {
-        const alerts = [];
-        await this.safe('secret', alerts, () => this.secretAlerts());
-        await this.safe('ai-service', alerts, () => this.aiServiceAlerts());
-        await this.safe('queue', alerts, () => this.queueAlerts());
-        await this.safe('tasks', alerts, () => this.taskAlerts());
-        if (projectId) {
-            await this.safe('project', alerts, () => this.projectAlerts(projectId));
-        }
+        const sources = [
+            ['secret', () => this.secretAlerts()],
+            ['ai-service', () => this.aiServiceAlerts()],
+            ['queue', () => this.queueAlerts()],
+            ['tasks', () => this.taskAlerts()],
+        ];
+        if (projectId)
+            sources.push(['project', () => this.projectAlerts(projectId)]);
+        const alerts = (await Promise.all(sources.map(([name, fn]) => this.collect(name, fn)))).flat();
         alerts.sort((a, b) => LEVEL_WEIGHT[a.level] - LEVEL_WEIGHT[b.level] || a.code.localeCompare(b.code));
+        const actionable = alerts.filter((a) => !a.informational);
         const counts = {
-            critical: alerts.filter((a) => a.level === 'critical').length,
-            warning: alerts.filter((a) => a.level === 'warning').length,
-            info: alerts.filter((a) => a.level === 'info').length,
+            critical: actionable.filter((a) => a.level === 'critical').length,
+            warning: actionable.filter((a) => a.level === 'warning').length,
+            info: actionable.filter((a) => a.level === 'info').length,
         };
         return {
             generatedAt: new Date().toISOString(),
             level: counts.critical > 0 ? 'critical' : counts.warning > 0 ? 'warning' : counts.info > 0 ? 'info' : 'ok',
             projectId: projectId ?? null,
             counts,
-            total: alerts.length,
+            total: actionable.length,
             thresholds: {
                 failureRatePct: FAILURE_RATE_THRESHOLD,
                 failureRateMinSamples: FAILURE_RATE_MIN_SAMPLES,
@@ -64,12 +66,13 @@ let AlertsService = AlertsService_1 = class AlertsService {
             alerts,
         };
     }
-    async safe(name, out, fn) {
+    async collect(name, fn) {
         try {
-            out.push(...(await fn()));
+            return await fn();
         }
         catch (e) {
             this.logger.warn(`告警来源 ${name} 采集失败: ${e instanceof Error ? e.message : e}`);
+            return [];
         }
     }
     async secretAlerts() {
@@ -128,6 +131,7 @@ let AlertsService = AlertsService_1 = class AlertsService {
                 title: '凭证加密正常',
                 detail: `密钥来自 ${(0, secret_box_1.secretKeySource)()},全部站点与模型凭证均以 AES-256-GCM 密文存储。`,
                 scope: 'global',
+                informational: true,
             });
         }
         return out;
@@ -163,15 +167,19 @@ let AlertsService = AlertsService_1 = class AlertsService {
                 action: '恢复挂掉的实例;若为计划内下线可忽略',
             });
         }
-        const breaker = probes.find((p) => p.breaker)?.breaker;
-        if (breaker && breaker.state === 'open') {
+        const reported = probes.filter((p) => p.breaker);
+        const openBreakers = probes.filter((p) => p.breaker?.state === 'open');
+        if (openBreakers.length > 0) {
+            const worstFailures = openBreakers.reduce((max, p) => Math.max(max, Number(p.breaker?.failures ?? 0)), 0);
             out.push({
                 code: 'serp_breaker_open',
                 level: 'warning',
                 title: 'SERP 采集已熔断',
-                detail: `SearXNG 连续失败后进入熔断(${breaker.failures ?? '?'} 次),关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`,
+                detail: openBreakers.length === 1
+                    ? `实例 ${openBreakers[0].base} 的 SearXNG 连续失败后进入熔断(${worstFailures} 次),该实例上的关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`
+                    : `${openBreakers.length}/${reported.length} 个可达实例的 SearXNG 已熔断(最多连续失败 ${worstFailures} 次),这些实例上的关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`,
                 scope: 'global',
-                metric: breaker.state,
+                metric: `${openBreakers.length}/${reported.length}`,
                 action: '检查 docker compose 里的 searxng 服务',
             });
         }

@@ -108,6 +108,17 @@ export class CompetitorsService {
     return this.toClient(row)
   }
 
+  /**
+   * 供异步入队解析任务归属。ai_tasks 没有 project_id 列,项目隔离完全依赖
+   * input_json.project_id —— 入队时拿不到项目,任务在项目维度的任务中心里就是隐形的,
+   * 成员点开详情还会被 ProjectScopeGuard 判 403。这里按行权威反查,不信任客户端传值。
+   */
+  async projectIdOf(id: number): Promise<number> {
+    const row = await this.competitors.findOne({ where: { id }, relations: { project: true } })
+    if (!row) throw new NotFoundException('竞品不存在')
+    return row.project.id
+  }
+
   /** 抓取竞品页面并提取结构指标。失败时把错误写回该行,便于在列表里直接看到。 */
   async analyze(id: number, keyword?: string, taskId?: number) {
     const row = await this.competitors.findOne({ where: { id }, relations: { project: true } })

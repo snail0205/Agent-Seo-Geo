@@ -154,7 +154,7 @@ export declare class CompetitorsController {
         status: string;
         queuePosition: number;
         streamUrl: string;
-    }> | Promise<{
+    } | {
         taskId: number;
         id: number;
         url: string;

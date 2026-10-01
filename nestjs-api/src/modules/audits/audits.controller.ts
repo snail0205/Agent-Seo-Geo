@@ -1,6 +1,7 @@
 import { Body, Controller, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
 import { IsBoolean, IsInt, IsOptional, IsString } from 'class-validator'
+import { ToBoolean } from '../../common/to-boolean.decorator'
 import { TasksService } from '../tasks/tasks.service'
 import { AuditsService } from './audits.service'
 
@@ -24,7 +25,7 @@ export class RunAuditDto {
 
     /** true = 只入队,长页面抓取+审计交给 worker(PRD 4);默认同步返回结果 */
     @IsOptional()
-    @Type(() => Boolean)
+    @ToBoolean()
     @IsBoolean()
     async?: boolean
   }
@@ -48,7 +49,7 @@ export class RunAuditDto {
       project_id?: number
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       async?: boolean
   }

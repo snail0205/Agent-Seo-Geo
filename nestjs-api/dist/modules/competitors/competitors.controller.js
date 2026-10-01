@@ -16,6 +16,7 @@ exports.CompetitorsController = exports.GapAnalysisDto = exports.AnalyzeAllDto =
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const to_boolean_decorator_1 = require("../../common/to-boolean.decorator");
 const tasks_service_1 = require("../tasks/tasks.service");
 const competitors_service_1 = require("./competitors.service");
 class CreateCompetitorDto {
@@ -47,7 +48,7 @@ __decorate([
 ], AnalyzeCompetitorDto.prototype, "keyword", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], AnalyzeCompetitorDto.prototype, "async", void 0);
@@ -72,7 +73,7 @@ __decorate([
 ], AnalyzeAllDto.prototype, "keyword", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], AnalyzeAllDto.prototype, "async", void 0);
@@ -107,7 +108,7 @@ __decorate([
 ], GapAnalysisDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], GapAnalysisDto.prototype, "async", void 0);
@@ -139,9 +140,11 @@ let CompetitorsController = class CompetitorsController {
             return this.enqueue('competitor_gap', { ...dto }, dto.project_id);
         return this.competitors.gap(dto);
     }
-    analyze(id, dto) {
-        if (dto.async)
-            return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword });
+    async analyze(id, dto) {
+        if (dto.async) {
+            const projectId = await this.competitors.projectIdOf(id);
+            return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword }, projectId);
+        }
         return this.competitors.analyze(id, dto.keyword);
     }
     remove(id) {
@@ -190,7 +193,7 @@ __decorate([
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Number, AnalyzeCompetitorDto]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:returntype", Promise)
 ], CompetitorsController.prototype, "analyze", null);
 __decorate([
     (0, common_1.Delete)(':id'),

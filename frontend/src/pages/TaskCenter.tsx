@@ -23,6 +23,8 @@ import { useProject } from "@/lib/project"
 interface Task {
     id: number
     taskType: string
+    /** 后端 QUEUE_TASK_LABELS 给出的中文名,覆盖全部异步类型(前端不再自带一份会漂移的映射) */
+    taskTypeLabel: string
     status: string
     stage: string | null
     inputJson: Record<string, unknown> | null
@@ -79,22 +81,6 @@ interface StageEntry {
     at: string
     progress: number
     durationMs: number | null
-}
-
-const TASK_TYPE_LABELS: Record<string, string> = {
-    keyword_research: "关键词研究",
-    keyword_expand: "关键词扩展",
-    outline_generate: "大纲生成",
-    article_generate: "文章生成",
-    article_stage_regen: "分段重写",
-    article_compare: "多模型对比",
-    geo_enhance: "GEO 增强",
-    competitor_analyze: "竞品分析",
-    competitor_gap: "内容缺口",
-    serp_search: "SERP 检索",
-    page_audit: "站内审计",
-    rag_index: "RAG入库",
-    rag_search: "RAG检索",
 }
 
 const STATUS_META: Record<string, { label: string; badge: string }> = {
@@ -157,10 +143,6 @@ const SUMMARY_KEYS = [
     "issue_count",
     "article_id",
 ]
-
-function taskTypeLabel(type: string): string {
-    return TASK_TYPE_LABELS[type] ?? type
-}
 
 function statusMeta(status: string): { label: string; badge: string } {
     return STATUS_META[status] ?? { label: status, badge: "bg-slate-100 text-slate-600" }
@@ -630,7 +612,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                               )}
                             </td>
                             <td className="px-2 py-2.5 font-mono text-slate-500">#{t.id}</td>
-                            <td className="px-3 py-2.5 font-medium text-slate-900">{taskTypeLabel(t.taskType)}</td>
+                            <td className="px-3 py-2.5 font-medium text-slate-900">{t.taskTypeLabel}</td>
                             <td className="max-w-[240px] truncate px-3 py-2.5 text-slate-500" title={summaryOf(t.inputJson)}>
                               {summaryOf(t.inputJson)}
                             </td>

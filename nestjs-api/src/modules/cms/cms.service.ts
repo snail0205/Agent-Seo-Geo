@@ -6,6 +6,7 @@ import {
   Logger,
   NotFoundException,
   OnModuleInit,
+  ServiceUnavailableException,
 } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
@@ -13,6 +14,7 @@ import { Article, CmsPublishRecord, CmsSite } from '../../entities'
 import {
   decryptSecret,
   encryptSecret,
+  SecretKeyMissingError,
   secretKeyMissingHint,
   secretKeySource,
   secretStorageMode,
@@ -61,6 +63,20 @@ export class CmsService implements OnModuleInit {
     }
   }
 
+  /**
+   * 加密站点凭据。密钥缺失是「服务没配好」而不是「用户输错了」,必须回 503 并带上
+   * 可操作的原因;直接让 SecretKeyMissingError 冒泡会被全局过滤器兜成 500,管理员
+   * 只看到 internal_error,不知道要去配 SECRET_KEY。与模型配置中心同一处理口径。
+   */
+  private encryptSecretOrFail(plain: string | null | undefined): string | null {
+    try {
+      return encryptSecret(plain)
+    } catch (e) {
+      if (e instanceof SecretKeyMissingError) throw new ServiceUnavailableException(secretKeyMissingHint())
+      throw e
+    }
+  }
+
   // ---------- 站点管理 ----------
 
   async listSites(projectId: number): Promise<SiteView[]> {
@@ -93,7 +109,7 @@ export class CmsService implements OnModuleInit {
         kind: dto.kind,
         baseUrl: dto.base_url?.trim() || null,
         username: dto.username?.trim() || null,
-        secretCipher: encryptSecret(dto.secret),
+        secretCipher: this.encryptSecretOrFail(dto.secret),
         defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
         // 默认 meta:合规优先,机器可读标记不影响页面渲染
         aiDisclosure: normalizeAiDisclosure(dto.ai_disclosure),
@@ -121,7 +137,7 @@ export class CmsService implements OnModuleInit {
     if (dto.base_url !== undefined) site.baseUrl = dto.base_url.trim() || null
     if (dto.username !== undefined) site.username = dto.username.trim() || null
     // 传空字符串表示清空密钥;不传则保持原值(避免前端把掩码回写覆盖真密钥)
-    if (dto.secret !== undefined) site.secretCipher = dto.secret ? encryptSecret(dto.secret) : null
+    if (dto.secret !== undefined) site.secretCipher = this.encryptSecretOrFail(dto.secret)
     if (dto.default_status !== undefined) site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft'
     if (dto.ai_disclosure !== undefined) site.aiDisclosure = normalizeAiDisclosure(dto.ai_disclosure, site.aiDisclosure as never)
     if (dto.is_active !== undefined) site.isActive = dto.is_active

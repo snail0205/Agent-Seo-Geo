@@ -21,6 +21,7 @@ export declare class CmsService implements OnModuleInit {
     private readonly logger;
     constructor(sites: Repository<CmsSite>, records: Repository<CmsPublishRecord>, articles: Repository<Article>);
     onModuleInit(): void;
+    private encryptSecretOrFail;
     listSites(projectId: number): Promise<SiteView[]>;
     createSite(projectId: number, dto: {
         name: string;

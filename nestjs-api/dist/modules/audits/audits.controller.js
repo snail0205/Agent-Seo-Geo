@@ -16,6 +16,7 @@ exports.AuditsController = exports.RewriteAuditDto = exports.RunAuditDto = void 
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const to_boolean_decorator_1 = require("../../common/to-boolean.decorator");
 const tasks_service_1 = require("../tasks/tasks.service");
 const audits_service_1 = require("./audits.service");
 class RunAuditDto {
@@ -44,7 +45,7 @@ __decorate([
 ], RunAuditDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RunAuditDto.prototype, "async", void 0);
@@ -74,7 +75,7 @@ __decorate([
 ], RewriteAuditDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RewriteAuditDto.prototype, "async", void 0);

@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
 import { IsArray, IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator'
+import { ToBoolean } from '../../common/to-boolean.decorator'
 import { TasksService } from '../tasks/tasks.service'
 import { CompetitorsService } from './competitors.service'
 
@@ -26,7 +27,7 @@ export class AnalyzeCompetitorDto {
 
   /** true = 只入队(竞品分析要真实抓取对方页面,PRD 4) */
   @IsOptional()
-  @Type(() => Boolean)
+  @ToBoolean()
   @IsBoolean()
   async?: boolean
 }
@@ -46,7 +47,7 @@ export class AnalyzeAllDto {
   keyword?: string
 
   @IsOptional()
-  @Type(() => Boolean)
+  @ToBoolean()
   @IsBoolean()
   async?: boolean
 }
@@ -74,7 +75,7 @@ export class GapAnalysisDto {
   project_id?: number
 
   @IsOptional()
-  @Type(() => Boolean)
+  @ToBoolean()
   @IsBoolean()
   async?: boolean
 }
@@ -119,9 +120,13 @@ export class CompetitorsController {
   }
 
   @Post(':id/analyze')
-  analyze(@Param('id', ParseIntPipe) id: number, @Body() dto: AnalyzeCompetitorDto) {
+  async analyze(@Param('id', ParseIntPipe) id: number, @Body() dto: AnalyzeCompetitorDto) {
     // 单条分析也要能异步:抓取对方站点 + 模型提取指标,同步跑会一直占着请求
-    if (dto.async) return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword })
+    if (dto.async) {
+      // 项目归属由行反查(顺带在入队前把「竞品不存在」报成 404,而不是入队后才失败)
+      const projectId = await this.competitors.projectIdOf(id)
+      return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword }, projectId)
+    }
     return this.competitors.analyze(id, dto.keyword)
   }
 

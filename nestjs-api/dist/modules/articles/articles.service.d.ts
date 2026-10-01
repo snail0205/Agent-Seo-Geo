@@ -49,6 +49,9 @@ export declare class ArticlesService {
     approve(id: number, note?: string): Promise<Article>;
     rollback(id: number, note?: string): Promise<Article>;
     private static readonly OUTLINE_EDITABLE;
+    private static readonly BODY_FILLABLE;
+    private assertBodyTarget;
+    private writeBodyIntoArticle;
     regenerateOutlineForArticle(id: number, dto?: {
         intent?: string;
         with_rag?: boolean;
@@ -97,6 +100,7 @@ export declare class ArticlesService {
         project_id?: number;
         keyword_id?: number;
         staged?: boolean;
+        article_id?: number;
         task_id?: number;
     }): Promise<{
         taskId: number;

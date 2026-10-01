@@ -43,6 +43,14 @@ export interface AlertItem {
   threshold?: number | string | null
   /** 建议动作,直接展示给运营 */
   action?: string
+  /**
+   * 巡检正常项的汇报(如「凭证加密正常」)。
+   *
+   * 这类条目要能被看到(否则运维只能去翻启动日志),但它不是「待办」——
+   * 计入 level/total/counts 会让整页永远停在 info、前端「正常」态永远不可达。
+   * 因此保留在 alerts 里展示,但不参与整体状态口径。
+   */
+  informational?: boolean
 }
 
 const LEVEL_WEIGHT: Record<AlertLevel, number> = { critical: 0, warning: 1, info: 2 }
@@ -60,31 +68,33 @@ export class AlertsService {
   ) {}
 
   async list(projectId?: number) {
-    const alerts: AlertItem[] = []
+    // 各来源互不依赖(各自是独立的 DB 查询 / HTTP 探测),并发取:页面时延等于最慢的
+    // 一个来源,而不是五者之和。健康探测单个就有 3s 超时,串行时一个坏实例就拖满整页。
+    const sources: Array<[string, () => Promise<AlertItem[]>]> = [
+      ['secret', () => this.secretAlerts()],
+      ['ai-service', () => this.aiServiceAlerts()],
+      ['queue', () => this.queueAlerts()],
+      ['tasks', () => this.taskAlerts()],
+    ]
+    if (projectId) sources.push(['project', () => this.projectAlerts(projectId)])
 
-    // 各来源独立 try/catch:某个探测失败不能让整页告警变成 500 ——
-    // 那等于"监控挂了就什么都监控不到"。
-    await this.safe('secret', alerts, () => this.secretAlerts())
-    await this.safe('ai-service', alerts, () => this.aiServiceAlerts())
-    await this.safe('queue', alerts, () => this.queueAlerts())
-    await this.safe('tasks', alerts, () => this.taskAlerts())
-    if (projectId) {
-      await this.safe('project', alerts, () => this.projectAlerts(projectId))
-    }
+    const alerts = (await Promise.all(sources.map(([name, fn]) => this.collect(name, fn)))).flat()
 
     alerts.sort((a, b) => LEVEL_WEIGHT[a.level] - LEVEL_WEIGHT[b.level] || a.code.localeCompare(b.code))
 
+    // 「巡检正常」类条目只作展示,不参与整体状态:否则有它在,level 永远是 info。
+    const actionable = alerts.filter((a) => !a.informational)
     const counts = {
-      critical: alerts.filter((a) => a.level === 'critical').length,
-      warning: alerts.filter((a) => a.level === 'warning').length,
-      info: alerts.filter((a) => a.level === 'info').length,
+      critical: actionable.filter((a) => a.level === 'critical').length,
+      warning: actionable.filter((a) => a.level === 'warning').length,
+      info: actionable.filter((a) => a.level === 'info').length,
     }
     return {
       generatedAt: new Date().toISOString(),
       level: counts.critical > 0 ? 'critical' : counts.warning > 0 ? 'warning' : counts.info > 0 ? 'info' : 'ok',
       projectId: projectId ?? null,
       counts,
-      total: alerts.length,
+      total: actionable.length,
       thresholds: {
         failureRatePct: FAILURE_RATE_THRESHOLD,
         failureRateMinSamples: FAILURE_RATE_MIN_SAMPLES,
@@ -95,11 +105,13 @@ export class AlertsService {
     }
   }
 
-  private async safe(name: string, out: AlertItem[], fn: () => Promise<AlertItem[]>): Promise<void> {
+  /** 单来源采集。失败只降级该来源(返回空),绝不让整页告警变成 500 —— 那等于"监控挂了就什么都监控不到"。 */
+  private async collect(name: string, fn: () => Promise<AlertItem[]>): Promise<AlertItem[]> {
     try {
-      out.push(...(await fn()))
+      return await fn()
     } catch (e) {
       this.logger.warn(`告警来源 ${name} 采集失败: ${e instanceof Error ? e.message : e}`)
+      return []
     }
   }
 
@@ -162,6 +174,8 @@ export class AlertsService {
         title: '凭证加密正常',
         detail: `密钥来自 ${secretKeySource()},全部站点与模型凭证均以 AES-256-GCM 密文存储。`,
         scope: 'global',
+        // 汇报项而非待办:展示出来,但别把整页从「正常」拽到「提示」
+        informational: true,
       })
     }
     return out
@@ -201,16 +215,27 @@ export class AlertsService {
       })
     }
 
-    // SERP 熔断:PRD 8.3「检索为空允许降级生成」的前提是运维知道自己在降级
-    const breaker = probes.find((p) => p.breaker)?.breaker
-    if (breaker && breaker.state === 'open') {
+    // SERP 熔断:PRD 8.3「检索为空允许降级生成」的前提是运维知道自己在降级。
+    // 必须遍历全部实例并逐个取熔断状态 —— 只看第一个(probes.find)时,多实例下
+    // 前位实例正常、后位实例已熔断的场景会被静默盖掉。只统计真正上报了熔断状态的实例,
+    // 不可达的实例由上面的 ai_service_* 告警负责,不该混进熔断比例里。
+    const reported = probes.filter((p) => p.breaker)
+    const openBreakers = probes.filter((p) => (p.breaker as { state?: string } | undefined)?.state === 'open')
+    if (openBreakers.length > 0) {
+      const worstFailures = openBreakers.reduce(
+        (max, p) => Math.max(max, Number((p.breaker as { failures?: number })?.failures ?? 0)),
+        0,
+      )
       out.push({
         code: 'serp_breaker_open',
         level: 'warning',
         title: 'SERP 采集已熔断',
-        detail: `SearXNG 连续失败后进入熔断(${breaker.failures ?? '?'} 次),关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`,
+        detail:
+          openBreakers.length === 1
+            ? `实例 ${openBreakers[0].base} 的 SearXNG 连续失败后进入熔断(${worstFailures} 次),该实例上的关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`
+            : `${openBreakers.length}/${reported.length} 个可达实例的 SearXNG 已熔断(最多连续失败 ${worstFailures} 次),这些实例上的关键词扩展正在降级为纯模型生成 —— 结果缺少真实搜索依据。`,
         scope: 'global',
-        metric: breaker.state,
+        metric: `${openBreakers.length}/${reported.length}`,
         action: '检查 docker compose 里的 searxng 服务',
       })
     }

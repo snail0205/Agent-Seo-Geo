@@ -11,6 +11,7 @@ export interface AlertItem {
     metric?: number | string | null;
     threshold?: number | string | null;
     action?: string;
+    informational?: boolean;
 }
 export declare class AlertsService {
     private readonly tasks;
@@ -38,7 +39,7 @@ export declare class AlertsService {
         };
         alerts: AlertItem[];
     }>;
-    private safe;
+    private collect;
     private secretAlerts;
     private aiServiceAlerts;
     private probeHealth;

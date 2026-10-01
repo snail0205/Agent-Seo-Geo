@@ -36,6 +36,16 @@ let CmsService = CmsService_1 = class CmsService {
             this.logger.log(`凭证加密已启用(密钥来自 ${(0, secret_box_1.secretKeySource)()})`);
         }
     }
+    encryptSecretOrFail(plain) {
+        try {
+            return (0, secret_box_1.encryptSecret)(plain);
+        }
+        catch (e) {
+            if (e instanceof secret_box_1.SecretKeyMissingError)
+                throw new common_1.ServiceUnavailableException((0, secret_box_1.secretKeyMissingHint)());
+            throw e;
+        }
+    }
     async listSites(projectId) {
         const rows = await this.sites.find({ where: { projectId }, order: { id: 'ASC' } });
         return rows.map((r) => this.toView(r));
@@ -54,7 +64,7 @@ let CmsService = CmsService_1 = class CmsService {
             kind: dto.kind,
             baseUrl: dto.base_url?.trim() || null,
             username: dto.username?.trim() || null,
-            secretCipher: (0, secret_box_1.encryptSecret)(dto.secret),
+            secretCipher: this.encryptSecretOrFail(dto.secret),
             defaultStatus: dto.default_status === 'publish' ? 'publish' : 'draft',
             aiDisclosure: (0, ai_disclosure_1.normalizeAiDisclosure)(dto.ai_disclosure),
             isActive: true,
@@ -72,7 +82,7 @@ let CmsService = CmsService_1 = class CmsService {
         if (dto.username !== undefined)
             site.username = dto.username.trim() || null;
         if (dto.secret !== undefined)
-            site.secretCipher = dto.secret ? (0, secret_box_1.encryptSecret)(dto.secret) : null;
+            site.secretCipher = this.encryptSecretOrFail(dto.secret);
         if (dto.default_status !== undefined)
             site.defaultStatus = dto.default_status === 'publish' ? 'publish' : 'draft';
         if (dto.ai_disclosure !== undefined)

@@ -17,6 +17,7 @@ exports.ArticlesController = exports.PublishDto = exports.AdjustConfidenceDto = 
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const to_boolean_decorator_1 = require("../../common/to-boolean.decorator");
 const tasks_service_1 = require("../tasks/tasks.service");
 const articles_service_1 = require("./articles.service");
 class OutlineDto {
@@ -40,18 +41,19 @@ __decorate([
 ], OutlineDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], OutlineDto.prototype, "with_rag", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], OutlineDto.prototype, "async", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], OutlineDto.prototype, "persist", void 0);
@@ -92,17 +94,25 @@ __decorate([
 ], GenerateArticleDto.prototype, "keyword_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], GenerateArticleDto.prototype, "article_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, to_boolean_decorator_1.ToBoolean)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], GenerateArticleDto.prototype, "staged", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], GenerateArticleDto.prototype, "with_rag", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], GenerateArticleDto.prototype, "async", void 0);
@@ -140,7 +150,8 @@ __decorate([
 ], RegenerateStageDto.prototype, "model", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RegenerateStageDto.prototype, "with_rag", void 0);
 __decorate([
@@ -157,7 +168,7 @@ __decorate([
 ], RegenerateStageDto.prototype, "article_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RegenerateStageDto.prototype, "async", void 0);
@@ -193,7 +204,8 @@ __decorate([
 ], CompareArticleDto.prototype, "context_chunks", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
+    (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CompareArticleDto.prototype, "with_rag", void 0);
 __decorate([
@@ -210,7 +222,7 @@ __decorate([
 ], CompareArticleDto.prototype, "models", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], CompareArticleDto.prototype, "async", void 0);
@@ -258,7 +270,7 @@ __decorate([
 ], PickArticleDto.prototype, "seo", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], PickArticleDto.prototype, "async", void 0);
@@ -298,7 +310,7 @@ __decorate([
 ], GeoEnhanceDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], GeoEnhanceDto.prototype, "async", void 0);
@@ -319,7 +331,7 @@ __decorate([
 ], RagIndexDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RagIndexDto.prototype, "async", void 0);
@@ -344,7 +356,7 @@ __decorate([
 ], RagIndexTextDto.prototype, "project_id", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RagIndexTextDto.prototype, "async", void 0);
@@ -419,13 +431,13 @@ __decorate([
 ], RegenerateOutlineDto.prototype, "intent", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RegenerateOutlineDto.prototype, "with_rag", void 0);
 __decorate([
     (0, class_validator_1.IsOptional)(),
-    (0, class_transformer_1.Type)(() => Boolean),
+    (0, to_boolean_decorator_1.ToBoolean)(),
     (0, class_validator_1.IsBoolean)(),
     __metadata("design:type", Boolean)
 ], RegenerateOutlineDto.prototype, "async", void 0);
@@ -547,9 +559,10 @@ let ArticlesController = class ArticlesController {
     rollback(id, dto) {
         return this.articles.rollback(id, dto.note);
     }
-    regenerateOutline(id, dto) {
+    async regenerateOutline(id, dto) {
         if (dto.async) {
-            return this.enqueue('article_outline_regen', { article_id: id, intent: dto.intent, with_rag: dto.with_rag });
+            const article = await this.articles.findOne(id);
+            return this.enqueue('article_outline_regen', { article_id: id, intent: dto.intent, with_rag: dto.with_rag }, article.project?.id);
         }
         return this.articles.regenerateOutlineForArticle(id, dto);
     }
@@ -712,7 +725,7 @@ __decorate([
     __param(1, (0, common_1.Body)()),
     __metadata("design:type", Function),
     __metadata("design:paramtypes", [Number, RegenerateOutlineDto]),
-    __metadata("design:returntype", void 0)
+    __metadata("design:returntype", Promise)
 ], ArticlesController.prototype, "regenerateOutline", null);
 __decorate([
     (0, common_1.Post)(':id/confidence'),

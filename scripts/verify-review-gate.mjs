@@ -311,8 +311,90 @@ async function main() {
 
   await setStubAuditScore(85)
 
+  // ---------- 8. 确认大纲后就地生成正文 ----------
+  // 大纲门此前是断链:大纲能落库、能确认,但确认之后这篇文章永远拿不到正文 ——
+  // 没有任何入口在同一行上生成,POST /articles 只会另建一篇。
+  // 且非法请求(未确认大纲 / 已有正文)必须在**调用模型之前**就被拒,不能白烧一次生成。
+  console.log('\n— 确认大纲后就地生成正文 —')
+  const bodyKeyword = `${keyword}-就地生成`
+  const outlineForBody = await call('/api/articles/outline', {
+    method: 'POST',
+    body: JSON.stringify({ keyword: bodyKeyword, project_id: projectId, persist: true }),
+  })
+  const bodyArticleId = unwrap(outlineForBody.json)?.articleId
+  check('第二篇大纲落库为待确认状态', outlineForBody.status < 300 && !!bodyArticleId, `articleId=${bodyArticleId}`)
+
+  await call(`/api/articles/${bodyArticleId}/review`, { method: 'POST', body: JSON.stringify({ action: 'approve' }) })
+  const confirmed = await getArticle(bodyArticleId)
+  check(
+    '确认后进入 draft 且仍然没有正文',
+    confirmed.status === 'draft' && !confirmed.contentHtml,
+    `status=${confirmed.status} · contentHtml=${confirmed.contentHtml ? '有' : '无'}`,
+  )
+
+  // 未确认大纲就写正文 = 绕过大纲门,必须 400
+  const unconfirmed = await call('/api/articles/outline', {
+    method: 'POST',
+    body: JSON.stringify({ keyword: `${keyword}-未确认`, project_id: projectId, persist: true }),
+  })
+  const gateArticleId = unwrap(unconfirmed.json)?.articleId
+  const tooEarly = await call('/api/articles', {
+    method: 'POST',
+    body: JSON.stringify({
+      article_id: gateArticleId,
+      keyword: `${keyword}-未确认`,
+      outline: unwrap(unconfirmed.json)?.outline,
+      project_id: projectId,
+    }),
+  })
+  check(
+    '未确认大纲就写正文被拒(大纲门不是摆设)',
+    tooEarly.status === 400,
+    `HTTP ${tooEarly.status} · ${tooEarly.error ?? ''}`,
+  )
+
+  const bodyGen = await call('/api/articles', {
+    method: 'POST',
+    body: JSON.stringify({
+      article_id: bodyArticleId,
+      keyword: bodyKeyword,
+      outline: confirmed.outlineJson,
+      project_id: projectId,
+    }),
+  })
+  const bodyGenData = unwrap(bodyGen.json)
+  check(
+    '正文写进同一篇,而不是另建一行',
+    bodyGen.status < 300 && Number(bodyGenData?.article?.id) === Number(bodyArticleId),
+    `返回 articleId=${bodyGenData?.article?.id} · 期望 ${bodyArticleId}`,
+  )
+  const filled = await getArticle(bodyArticleId)
+  check(
+    '文章真的有正文了(断链已通)',
+    typeof filled.contentHtml === 'string' && filled.contentHtml.length > 0,
+    `contentHtml=${filled.contentHtml?.length ?? 0} 字符 · status=${filled.status}`,
+  )
+
+  // 再点一次不能静默覆盖已生成的正文(等价于覆盖人工编辑)
+  const overwrite = await call('/api/articles', {
+    method: 'POST',
+    body: JSON.stringify({
+      article_id: bodyArticleId,
+      keyword: bodyKeyword,
+      outline: filled.outlineJson,
+      project_id: projectId,
+    }),
+  })
+  check(
+    '已有正文时拒绝就地生成(避免覆盖人工编辑)',
+    overwrite.status === 400,
+    `HTTP ${overwrite.status} · ${overwrite.error ?? ''}`,
+  )
+
   // 清理:与其它校验脚本一致,跑完不把测试数据留在文章库里(用户看的是真实内容列表)
-  const created = [articleId, contentArticleId].filter((x) => Number.isFinite(Number(x)) && Number(x) > 0)
+  const created = [articleId, contentArticleId, bodyArticleId, gateArticleId].filter(
+    (x) => Number.isFinite(Number(x)) && Number(x) > 0,
+  )
   for (const id of created) await call(`/api/articles/${id}`, { method: 'DELETE' })
   console.log(`\n已清理测试数据:${created.length} 篇文章(含其审核留痕)`)
 

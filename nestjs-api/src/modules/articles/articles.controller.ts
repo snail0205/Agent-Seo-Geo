@@ -2,6 +2,7 @@ import { Body, Controller, Delete, Get, Param, ParseIntPipe, Patch, Post, Query,
 import { Type } from 'class-transformer'
 import { ArrayNotEmpty, IsArray, IsBoolean, IsIn, IsInt, IsNotEmpty, IsObject, IsOptional, IsString, Max, Min, MinLength, ValidateNested } from 'class-validator'
 import type { Request } from 'express'
+import { ToBoolean } from '../../common/to-boolean.decorator'
 import type { AuthUser } from '../auth/auth.service'
 import { TasksService } from '../tasks/tasks.service'
 import { ArticlesService } from './articles.service'
@@ -35,11 +36,12 @@ type AuthedRequest = Request & { user?: AuthUser }
       project_id?: number
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
+      @IsBoolean()
       with_rag?: boolean
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       async?: boolean
 
@@ -48,7 +50,7 @@ type AuthedRequest = Request & { user?: AuthUser }
        * 返回里会带 articleId,前端据此进入大纲审核动作。
        */
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       persist?: boolean
 
@@ -80,16 +82,27 @@ type AuthedRequest = Request & { user?: AuthUser }
       @IsInt()
       keyword_id?: number
 
+      /**
+       * 就地生成:把正文写进这篇已有文章(确认大纲后的 draft),而不是新建一行。
+       * 与 project_id 一并传(ProjectScopeGuard 靠它判 ACL;service 会核对文章归属)。
+       */
       @IsOptional()
-      @Type(() => Boolean)
+      @Type(() => Number)
+      @IsInt()
+      article_id?: number
+
+      @IsOptional()
+      @ToBoolean()
+      @IsBoolean()
       staged?: boolean
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
+      @IsBoolean()
       with_rag?: boolean
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       async?: boolean
     }
@@ -119,7 +132,8 @@ type AuthedRequest = Request & { user?: AuthUser }
       model?: string
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
+      @IsBoolean()
       with_rag?: boolean
 
       @IsOptional()
@@ -136,7 +150,7 @@ type AuthedRequest = Request & { user?: AuthUser }
       article_id?: number
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       async?: boolean
     }
@@ -163,7 +177,8 @@ type AuthedRequest = Request & { user?: AuthUser }
         context_chunks?: Array<{ source_url: string; chunk: string }>
 
         @IsOptional()
-        @Type(() => Boolean)
+        @ToBoolean()
+        @IsBoolean()
         with_rag?: boolean
 
         @IsOptional()
@@ -177,7 +192,7 @@ type AuthedRequest = Request & { user?: AuthUser }
         models: CompareModelDto[]
 
         @IsOptional()
-        @Type(() => Boolean)
+        @ToBoolean()
         @IsBoolean()
         async?: boolean
       }
@@ -222,7 +237,7 @@ type AuthedRequest = Request & { user?: AuthUser }
         }
 
         @IsOptional()
-        @Type(() => Boolean)
+        @ToBoolean()
         @IsBoolean()
         async?: boolean
     }
@@ -254,7 +269,7 @@ type AuthedRequest = Request & { user?: AuthUser }
           project_id?: number
 
           @IsOptional()
-          @Type(() => Boolean)
+          @ToBoolean()
           @IsBoolean()
           async?: boolean
       }
@@ -271,7 +286,7 @@ type AuthedRequest = Request & { user?: AuthUser }
         project_id?: number
 
         @IsOptional()
-        @Type(() => Boolean)
+        @ToBoolean()
         @IsBoolean()
         async?: boolean
       }
@@ -291,7 +306,7 @@ type AuthedRequest = Request & { user?: AuthUser }
         project_id?: number
 
         @IsOptional()
-        @Type(() => Boolean)
+        @ToBoolean()
         @IsBoolean()
         async?: boolean
       }
@@ -358,13 +373,13 @@ type AuthedRequest = Request & { user?: AuthUser }
       intent?: string
 
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       with_rag?: boolean
 
       /** true = 只入队,大纲重做交给 worker(与其它生成入口一致) */
       @IsOptional()
-      @Type(() => Boolean)
+      @ToBoolean()
       @IsBoolean()
       async?: boolean
     }
@@ -529,10 +544,17 @@ type AuthedRequest = Request & { user?: AuthUser }
 
       /** 大纲节点重做(PRD 7.4 回退之后的再生成) */
       @Post(':id/outline')
-      regenerateOutline(@Param('id', ParseIntPipe) id: number, @Body() dto: RegenerateOutlineDto) {
+      async regenerateOutline(@Param('id', ParseIntPipe) id: number, @Body() dto: RegenerateOutlineDto) {
         // 与其它生成入口同一套:async=true 只入队,重做大纲不再阻塞请求
         if (dto.async) {
-          return this.enqueue('article_outline_regen', { article_id: id, intent: dto.intent, with_rag: dto.with_rag })
+          // 项目归属按文章反查,与 sync 路径 regenerateOutlineForArticle 的口径一致:
+          // 缺了它任务 input_json.project_id 为空 —— 项目任务中心看不到、成员查详情 403
+          const article = await this.articles.findOne(id)
+          return this.enqueue(
+            'article_outline_regen',
+            { article_id: id, intent: dto.intent, with_rag: dto.with_rag },
+            article.project?.id,
+          )
         }
         return this.articles.regenerateOutlineForArticle(id, dto)
       }

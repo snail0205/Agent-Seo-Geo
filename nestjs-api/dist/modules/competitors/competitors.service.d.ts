@@ -125,6 +125,7 @@ export declare class CompetitorsService {
         lastAnalyzedAt: Date | null;
         createdAt: Date;
     }>;
+    projectIdOf(id: number): Promise<number>;
     analyze(id: number, keyword?: string, taskId?: number): Promise<{
         taskId: number;
         id: number;

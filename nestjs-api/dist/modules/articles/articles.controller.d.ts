@@ -23,6 +23,7 @@ export declare class GenerateArticleDto {
     }>;
     project_id?: number;
     keyword_id?: number;
+    article_id?: number;
     staged?: boolean;
     with_rag?: boolean;
     async?: boolean;
@@ -357,7 +358,7 @@ export declare class ArticlesController {
         status: string;
         queuePosition: number;
         streamUrl: string;
-    }> | Promise<{
+    } | {
         articleId: number;
         taskId: number;
         outline: import("./articles.service").OutlineDraft;
