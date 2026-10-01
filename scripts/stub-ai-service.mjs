@@ -9,8 +9,8 @@
  * - 服务级鉴权照样校验 X-Internal-Token:CI 顺带验证"内部接口不是裸奔的"。
  * - /rag/index 会**真的去抓**给定 URL:并发实测依赖"每个 URL 被抓几次"作为
  *   重复消费的独立证据,桩里假装成功就把这层证据弄没了。
- * - 提供 /__stub/config 注入失败(PRD 8.3 失败重试需要确定性的失败)与
- *   /__stub/stats 调用计数(断言"没有重复调用模型")。
+ * - 提供 /__stub/config 注入失败(PRD 8.3 失败重试需要确定性的失败)、注入审计分
+ *   (人工审核门需要一篇 < 80 分的文章)与 /__stub/stats 调用计数(断言"没有重复调用模型")。
  *
  * 用法:
  *   node scripts/stub-ai-service.mjs            # 默认 8100 端口
@@ -25,6 +25,12 @@ const TOKEN = process.env.INTERNAL_API_TOKEN || 'dev-internal-token'
 const RAG_HITS = Number(process.env.STUB_RAG_HITS || 0)
 /** 模拟推理耗时(毫秒):并发实测需要一段"任务在途"的窗口 */
 let LATENCY_MS = Number(process.env.STUB_LATENCY_MS || 0)
+/**
+ * /audit/page 返回的 SEO 分。默认 85(>= 80 → 生成后自动完成)。
+ * 校验"人工审核门"时需要一篇文章正好落在 < 80 的区间(会转 pending_review),
+ * 所以留一个可注入的旋钮,而不是让脚本去改库伪造状态。
+ */
+let AUDIT_SCORE = Number(process.env.STUB_AUDIT_SCORE || 85)
 
 /** projectId -> Map<sourceUrl, chunks> */
 const ragStore = new Map()
@@ -154,12 +160,16 @@ const server = createServer(async (req, res) => {
     if (body.fail) for (const [p, n] of Object.entries(body.fail)) failures.set(p, Number(n))
     // 并发实测需要一段"任务在途"的窗口:桩太快的话两个 worker 永远采不到同时繁忙
     if (body.latency_ms != null) LATENCY_MS = Math.max(0, Number(body.latency_ms))
+    if (body.audit_score != null) AUDIT_SCORE = Math.max(0, Math.min(100, Number(body.audit_score)))
     if (body.reset) {
       calls.clear()
       failures.clear()
       ragStore.clear()
     }
-    send({ status: 'success', data: { failures: Object.fromEntries(failures), latency_ms: LATENCY_MS } })
+    send({
+      status: 'success',
+      data: { failures: Object.fromEntries(failures), latency_ms: LATENCY_MS, audit_score: AUDIT_SCORE },
+    })
     return
   }
 
@@ -414,7 +424,7 @@ const server = createServer(async (req, res) => {
           envelope(
             {
               url: body.url ?? null,
-              score: 85,
+              score: AUDIT_SCORE,
               issues: [],
               suggestions: ['可以补充 JSON-LD 结构化数据'],
               geo: geoGood(),

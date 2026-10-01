@@ -217,14 +217,27 @@ async function main() {
   )
 
   // ---------- 文章详情 ----------
+  // 断言"抽屉展示的就是库里的真值",而不是"库里恰好是 60":
+  // 可信度是随生成依据算出来的(素材命中数 / 降级阶段 / 模型回退,再加上人工审核与改写),
+  // 把一个魔数写死在 UI 校验里,只要可信度模型的权重或前置脚本的夹具一变,这条就会假红。
+  const articlesForDetail = JSON.parse(await cdp.eval(fetchJson('/api/articles?project_id=1')))
+  // clickRowContaining 点的是**列表里第一个**含「低可信度」的行,而列表按 id 倒序,
+  // 所以这里必须取"id 最大的那条低可信度文章",否则断言的是另一篇文章的分数
+  const lowOne = articlesForDetail
+    .filter((a) => a.confidence != null && Number(a.confidence) <= 60)
+    .sort((a, b) => Number(b.id) - Number(a.id))[0]
+  const expectedConfidence = lowOne ? Number(lowOne.confidence) : null
+
   await cdp.eval(clickRowContaining('低可信度'))
   await cdp.waitFor(textOf('AI 标记与可信度'), { label: '详情抽屉', timeoutMs: 30000 })
   const drawerText = await cdp.eval(`document.querySelector('div.fixed.inset-0').innerText`)
   check('详情面板出现「AI 标记与可信度」区块', drawerText.includes('AI 标记与可信度'))
   check(
     '详情展示可信度分值与低可信度结论',
-    drawerText.includes('低可信度') && /可信度[\s\S]{0,80}?60/.test(drawerText),
-    `含「${(drawerText.match(/可信度\(依据是否充分\)/) ?? ['可信度'])[0]}」与分值 60`,
+    !!expectedConfidence &&
+      drawerText.includes('低可信度') &&
+      new RegExp(`可信度[\\s\\S]{0,80}?${expectedConfidence}`).test(drawerText),
+    `接口真值 confidence=${expectedConfidence} · 含「${(drawerText.match(/可信度\(依据是否充分\)/) ?? ['可信度'])[0]}」`,
   )
   const reasonShown = drawerText.includes('素材库没有命中') || drawerText.includes('已请求检索')
   check(

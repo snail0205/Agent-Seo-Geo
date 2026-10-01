@@ -22,6 +22,15 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}${detail ? `  → ${detail}` : ''}`)
 }
 
+/**
+ * 已建立的 CDP 连接。
+ *
+ * 必须显式关掉:WebSocket 是长活句柄,不关的话 node 的事件循环一直有引用,
+ * 脚本跑完也不会退出 —— 而 ci-local 用 spawnSync 调这些 UI 脚本,子进程不退出
+ * 整条流水线就停在那里(表现为"最后一个 UI 校验之后没有任何输出,也不结束")。
+ */
+let cdpRef = null
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 class Cdp {
@@ -103,6 +112,15 @@ class Cdp {
       await sleep(intervalMs)
     }
   }
+
+  /** 关闭 CDP 连接(见文件头 cdpRef 的说明) */
+  close() {
+    try {
+      this.ws.close()
+    } catch {
+      /* 可能已关闭 */
+    }
+  }
 }
 
 const textOf = (needle) =>
@@ -157,6 +175,7 @@ const countButtons = (text) => `(() => {
 
 async function main() {
   const cdp = await Cdp.attach()
+  cdpRef = cdp
   await cdp.send('Page.enable')
   await cdp.send('Runtime.enable')
   // 视口必须够宽:侧边栏是 hidden md:flex,窄视口下路由入口都点不到
@@ -290,7 +309,13 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(`UI 校验异常: ${e.message}`)
-  process.exitCode = 1
-})
+main()
+  .catch((e) => {
+    console.error(`UI 校验异常: ${e.message}`)
+    process.exitCode = 1
+  })
+  .finally(() => {
+    // 关掉 CDP 连接并兜底退出:ci-local 是 spawnSync 调用,脚本不退出流水线就卡死
+    cdpRef?.close()
+    setTimeout(() => process.exit(process.exitCode ?? 0), 100)
+  })

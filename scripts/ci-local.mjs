@@ -14,6 +14,7 @@
  *   node scripts/ci-local.mjs --batch=25      # 队列实测用小批量(CI 更快)
  *   node scripts/ci-local.mjs --ui            # 额外跑浏览器点击校验
  *   node scripts/ci-local.mjs --skip-build    # 跳过构建(已经构建过)
+ *   node scripts/ci-local.mjs --only=review   # 只跑匹配的端到端校验(跳过队列实测/多实例/可选项)
  */
 import { spawn, spawnSync } from 'node:child_process'
 import { createRequire } from 'node:module'
@@ -61,6 +62,12 @@ const flagValue = (name, fallback) => {
 const BATCH = flagValue('batch', process.env.QUEUE_BATCH || '100')
 const WITH_UI = hasFlag('ui')
 const SKIP_BUILD = hasFlag('skip-build')
+/**
+ * 只跑名字里含该子串的端到端校验(排障与迭代用):
+ *   node scripts/ci-local.mjs --skip-build --only=review
+ * 队列实测 / 多实例 / 可选项不受它影响 —— 它只筛那批 verify-*.mjs。
+ */
+const ONLY = flagValue('only', '')
 const API_PORT = Number(flagValue('api-port', process.env.PORT || 3000))
 const STUB_PORT = Number(flagValue('stub-port', 8100))
 const WEB_PORT = Number(flagValue('web-port', 5600))
@@ -278,27 +285,47 @@ async function main() {
     CHROME_PATH: CHROME,
   }
   const scripts = [
-    { file: 'scripts/verify-ai-marking.mjs', name: '内容可信度与 AI 合规标记校验' },
+    // KEEP=1:这一步的产物是后面两步的**前置数据**,不能清理。
+    //   - verify-async-longtasks 明确要求文章库里先有一篇正文(空库会直接抛错);
+    //   - ui-check-ai-marking 明确要求库里有一篇低可信度文章与一篇已披露的已发布文章
+    //     (见该脚本头部说明)。
+    // 之前这里没传 KEEP,verify-ai-marking 跑完就把自己的文章删干净,后面两步只能靠
+    // "上一轮手工跑剩下来的数据"才通过 —— 干净环境(CI 的全新库)必然红。
+    {
+      file: 'scripts/verify-ai-marking.mjs',
+      name: '内容可信度与 AI 合规标记校验',
+      env: { KEEP: '1' },
+    },
     { file: 'scripts/verify-async-longtasks.mjs', name: '异步长任务校验(入队→进度→产物)' },
+    // A 组收口:异步覆盖面(白名单 ⇄ handler 一致性 + 业务入口 async)
+    { file: 'scripts/verify-async-coverage.mjs', name: '异步覆盖面校验(白名单一致性 / 业务入口 async / 产物可回读)' },
+    // 人工审核门:大纲落库 → 门挡住 → 确认/驳回/回退/重做 + 留痕 + 任务联动
+    { file: 'scripts/verify-review-gate.mjs', name: '人工审核门校验(大纲门 / 状态机 / 留痕 / 任务收尾)' },
+    // 密钥安全:fail-closed、密文落库、不回传、跨语言解密、存量迁移
+    { file: 'scripts/verify-secrets.mjs', name: '密钥安全校验(加密落库 / 不回传 / 跨语言 / 存量迁移)' },
   ]
   for (const s of scripts) {
-    run(process.execPath, [s.file], { env: scriptEnv, label: s.name })
+    if (ONLY && !s.file.includes(ONLY) && !s.name.includes(ONLY)) continue
+    run(process.execPath, [s.file], { env: { ...scriptEnv, ...(s.env ?? {}) }, label: s.name })
   }
 
   // 队列实测要求独占队列:先停掉常驻 worker,由它自己按场景拉起/杀掉 worker
-  await stopProcess('worker')
-  await delay(1000)
-  run(process.execPath, ['scripts/verify-queue-concurrency.mjs'], {
-    env: scriptEnv,
-    label: `队列并发实测(${BATCH} 个任务)`,
-  })
+  // (--only 迭代时不跑:它要独占队列且耗时长,排障时只关心被筛出来的那几项)
+  if (!ONLY) {
+    await stopProcess('worker')
+    await delay(1000)
+    run(process.execPath, ['scripts/verify-queue-concurrency.mjs'], {
+      env: scriptEnv,
+      label: `队列并发实测(${BATCH} 个任务)`,
+    })
 
-  // ---------- 3.4 多实例与故障转移(PRD 11 可扩容) ----------
-  // 它自己拉起两个 API + 两个 AI 桩(端口 3010/3011、8120/8130,刻意避开本流程的 3000/8100)
-  run(process.execPath, ['scripts/verify-multi-instance.mjs'], {
-    env: { ...scriptEnv, INTERNAL_API_TOKEN: scriptEnv.INTERNAL_API_TOKEN },
-    label: '多实例与故障转移校验',
-  })
+    // ---------- 3.4 多实例与故障转移(PRD 11 可扩容) ----------
+    // 它自己拉起两个 API + 两个 AI 桩(端口 3010/3011、8120/8130,刻意避开本流程的 3000/8100)
+    run(process.execPath, ['scripts/verify-multi-instance.mjs'], {
+      env: { ...scriptEnv, INTERNAL_API_TOKEN: scriptEnv.INTERNAL_API_TOKEN },
+      label: '多实例与故障转移校验',
+    })
+  }
 
   // ---------- 3.5 可选的真实 SERP 校验 ----------
   // 刻意不放进默认流程:它依赖外部搜索引擎(经自建 SearXNG 出网),
@@ -374,6 +401,31 @@ async function main() {
     if (!existsSync(CHROME)) {
       step('浏览器校验', false, `找不到 Chrome(${CHROME}),可用 CHROME_PATH 指定`)
     } else {
+      // 队列实测前把常驻 worker 停了(它要独占队列),而浏览器校验里
+      // ui-check-async 点的是「交给后台对比」——没有 worker 消费,任务会一直停在 queued,
+      // 脚本只能等到超时。这里把 worker 起回来,让浏览器校验跑在"有人在消费"的真实状态下。
+      const uiWorkerEnv = { ...apiEnv, WORKER_ID: 'ci-ui-w1', WORKER_CONCURRENCY: '1', WORKER_SWEEP_MS: '2000' }
+      startProcess('ui-worker', process.execPath, ['dist/worker.js'], { cwd: `${ROOT}nestjs-api`, env: uiWorkerEnv })
+      const uiWorkerUp = await waitForLog('ui-worker', /WorkerService\]/, 45000)
+      step('浏览器校验前重新拉起 worker(异步按钮需要有人消费队列)', uiWorkerUp, 'WORKER_ID=ci-ui-w1')
+
+      // 桩的模拟耗时在队列实测里被压到 120ms(那是为了让并发场景有窗口)。
+      // 但浏览器校验要验的是「进度面板会不会随阶段推进」——任务在面板轮询之前就跑完,
+      // 面板只会看到终态 done,断言必然失败。这里把节奏调回接近真实推理的量级。
+      try {
+        await fetch(`http://127.0.0.1:${STUB_PORT}/__stub/config`, {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-internal-token': process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+          },
+          body: JSON.stringify({ latency_ms: 800 }),
+        })
+        step('把桩的推理耗时调到 800ms(让进度推进可被观察)', true, 'POST /__stub/config')
+      } catch (e) {
+        step('把桩的推理耗时调到 800ms(让进度推进可被观察)', false, e instanceof Error ? e.message : String(e))
+      }
+
       startProcess('vite', 'npm', ['run', 'dev', '--', '--port', String(WEB_PORT)], { cwd: `${ROOT}frontend`, shell: true })
       const webOk = await waitForHttp(`http://localhost:${WEB_PORT}/`)
       step('前端 dev server 启动', webOk, `http://localhost:${WEB_PORT}`)
@@ -394,6 +446,8 @@ async function main() {
         const uiEnv = { ...scriptEnv, UI_BASE: `http://localhost:${WEB_PORT}`, CDP_BASE: `http://127.0.0.1:${CDP_PORT}` }
         run(process.execPath, ['scripts/ui-check-ai-marking.mjs'], { env: uiEnv, label: '浏览器:文章库/设置/报告' })
         run(process.execPath, ['scripts/ui-check-async.mjs'], { env: uiEnv, label: '浏览器:后台执行长任务' })
+        // 导航死链只有真点一遍才会露出来,静态检查抓不到
+        run(process.execPath, ['scripts/ui-check-nav.mjs'], { env: uiEnv, label: '浏览器:逐个导航项无死链' })
       }
     }
   }
