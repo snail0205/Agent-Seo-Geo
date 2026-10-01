@@ -21,6 +21,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
     Loader2,
     LogOut,
     ShieldAlert,
+    Radar,
   } from "lucide-react"
   import { cn } from "@/lib/utils"
   import Dashboard from "@/pages/Dashboard"
@@ -36,6 +37,8 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
   import Reports from "@/pages/Reports"
   import Competitors from "@/pages/Competitors"
   import SerpResearch from "@/pages/SerpResearch"
+  import Alerts from "@/pages/Alerts"
+  import AiVisibility from "@/pages/AiVisibility"
   // 页面组件与 lucide 的 Settings 图标同名,这里用别名避免冲突
   import SettingsPage from "@/pages/Settings"
   import ProjectSelector from "@/components/ProjectSelector"
@@ -53,7 +56,7 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
 
     const OVERVIEW_NAV: NavItem[] = [
       { to: "/", label: "Dashboard", icon: LayoutDashboard, end: true },
-      { to: "/ai-overview", label: "AI Overview", icon: Sparkles, badge: "New" },
+      { to: "/ai-visibility", label: "AI Visibility", icon: Radar },
       { to: "/geo", label: "Geo Performance", icon: Map },
       { to: "/keywords", label: "Keyword Research", icon: Search },
       { to: "/serp", label: "SERP Research", icon: Globe },
@@ -228,6 +231,8 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
                 <Route path="/reports" element={<Reports />} />
                 <Route path="/competitors" element={<Competitors />} />
                 <Route path="/serp" element={<SerpResearch />} />
+                <Route path="/alerts" element={<Alerts />} />
+                <Route path="/ai-visibility" element={<AiVisibility />} />
                 <Route path="/settings" element={<SettingsPage />} />
                 <Route path="*" element={<Placeholder />} />
               </Routes>

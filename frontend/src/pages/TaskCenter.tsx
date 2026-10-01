@@ -1,7 +1,9 @@
 import { Fragment, useEffect, useMemo, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
 import {
+    Check,
     CheckCircle2,
     ChevronDown,
     ChevronRight,
@@ -38,6 +40,38 @@ interface Task {
     updatedAt: string | null
     startedAt: string | null
     finishedAt: string | null
+    /** 任务产出的文章(来自 output_json.article_id),没有则为 null */
+    articleId: number | null
+    /** 只有卡在人工审核门(status=pending_review 且有文章)时才非空 */
+    review: TaskReview | null
+}
+
+/** 后端给的人工审核动作描述:按钮文案与"是否必填说明"都由它决定 */
+interface ReviewAction {
+    action: 'approve' | 'rollback' | 'reject'
+    label: string
+    requiresNote: boolean
+}
+
+interface TaskReview {
+    articleId: number
+    endpoint: string
+    actions: ReviewAction[]
+}
+
+/** 审核动作返回的是文章行,这里只关心状态变化的展示 */
+interface ReviewedArticle {
+    id: number
+    status: string
+}
+
+const ARTICLE_STATUS_LABELS: Record<string, string> = {
+    outline_review: "待确认大纲",
+    draft: "草稿",
+    in_review: "待审核",
+    approved: "已通过",
+    rejected: "已驳回",
+    published: "已发布",
 }
 
 interface StageEntry {
@@ -85,6 +119,13 @@ const STAGE_LABELS: Record<string, string> = {
     scanning: "页面扫描",
     done: "完成",
     canceled: "已取消",
+    // 人工审核门裁决后后端把阶段改成 review_<decision>(见 ArticlesService.settleReviewTasks)
+    review_approved: "人工审核通过",
+    review_outline_approved: "大纲确认通过",
+    review_rejected: "人工驳回",
+    review_outline_rejected: "大纲驳回",
+    review_rolled_back_to_outline_review: "回退到大纲节点",
+    review_rolled_back_to_in_review: "回退到待审核",
 }
 
 // 排队中/执行中都属于「没结束」,需要轮询兜底 + 订阅实时流
@@ -237,6 +278,154 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     )
   }
 
+  /**
+   * 人工审核门(PRD 7.4)的可操作入口。
+   *
+   * 之前这里只有一句"请到内容写作确认"的提示 —— 人工门只有提示没有按钮,等于没门。
+   * 现在按钮完全由后端 review.actions 驱动:哪些动作在当前状态合法是状态机的知识,
+   * 前端再抄一份必然漂移;非法流转由后端返回 400,这里照原样展示原因。
+   * 必填说明用行内输入(不是 window.prompt),因为驳回意见是要落库的正式字段。
+   */
+  function ReviewGate({
+    taskId,
+    review,
+    seoScore,
+    seoIssueCount,
+    onRefresh,
+    onFeedback,
+  }: {
+    taskId: number
+    review: TaskReview
+    seoScore: string | null
+    seoIssueCount: string | null
+    onRefresh: () => Promise<void> | void
+    onFeedback: (feedback: { taskId: number; message: string; ok: boolean }) => void
+  }) {
+    const [note, setNote] = useState("")
+    /** 正在等待填写说明的动作(requiresNote 的动作点一下不会直接提交) */
+    const [askingNote, setAskingNote] = useState<ReviewAction['action'] | null>(null)
+    const [busy, setBusy] = useState(false)
+    const [error, setError] = useState<string | null>(null)
+
+    async function submit(action: ReviewAction, withNote?: string) {
+      const trimmed = (withNote ?? "").trim()
+      if (action.requiresNote && !trimmed) {
+        setError(`「${action.label}」必须填写说明,空说明会被后端拒绝(400)`)
+        return
+      }
+      setBusy(true)
+      setError(null)
+      try {
+        const article = await api<ReviewedArticle>(review.endpoint, {
+          method: "POST",
+          body: JSON.stringify(trimmed ? { action: action.action, note: trimmed } : { action: action.action }),
+        })
+        setAskingNote(null)
+        setNote("")
+        // 任务一旦被裁决就不再是 pending_review,这个门会消失,
+        // 所以结果文案交给父级挂在展开面板上,否则用户什么都看不到。
+        onFeedback({
+          taskId,
+          ok: true,
+          message: `已提交「${action.label}」,文章 #${article.id} 当前状态:${ARTICLE_STATUS_LABELS[article.status] ?? article.status}`,
+        })
+        await onRefresh()
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setBusy(false)
+      }
+    }
+
+    const askingAction = askingNote ? review.actions.find((a) => a.action === askingNote) ?? null : null
+
+    return (
+      <div className="mb-4 rounded-md bg-amber-50 p-3 ring-1 ring-amber-200/70">
+        <div className="flex items-start gap-2">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0 text-amber-600" />
+          <div className="min-w-0 flex-1">
+            <p className="text-xs text-amber-800">
+              该任务卡在人工审核门:文章 #{review.articleId}
+              {seoScore != null && (
+                <>
+                  ,SEO 自检分 <b>{seoScore}</b>
+                  {seoIssueCount != null && <>、<b>{seoIssueCount}</b> 个问题</>}
+                </>
+              )}
+              ,低于阈值,需要人工裁决后才会进入下一步。
+            </p>
+
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              {review.actions.map((a) => (
+                <Button
+                  key={a.action}
+                  size="sm"
+                  variant={a.action === "reject" ? "destructive" : a.action === "approve" ? "default" : "outline"}
+                  disabled={busy}
+                  onClick={() => {
+                    if (a.requiresNote) {
+                      setAskingNote(a.action)
+                      setNote("")
+                      setError(null)
+                      return
+                    }
+                    void submit(a)
+                  }}
+                >
+                  {busy ? (
+                    <Loader2 className="mr-1 size-3.5 animate-spin" />
+                  ) : a.action === "approve" ? (
+                    <Check className="mr-1 size-3.5" />
+                  ) : null}
+                  {a.label}
+                </Button>
+              ))}
+              <span className="text-[11px] text-amber-700/80">
+                动作由后端状态机裁决,当前状态不允许的动作会返回 400 并在此处显示原因
+              </span>
+            </div>
+
+            {askingAction && (
+              <div className="mt-2 space-y-2 rounded-md bg-white/70 p-2 ring-1 ring-amber-200">
+                <p className="text-[11px] text-slate-500">
+                  「{askingAction.label}」必须填写说明(必填,留空后端会返回 400)
+                </p>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Input
+                    className="min-w-[240px] flex-1 bg-white"
+                    value={note}
+                    onChange={(e) => setNote(e.target.value)}
+                    placeholder="例如:结构不符,需要退回大纲重做"
+                  />
+                  <Button size="sm" disabled={busy} onClick={() => void submit(askingAction, note)}>
+                    {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}
+                    确认提交
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busy}
+                    onClick={() => {
+                      setAskingNote(null)
+                      setNote("")
+                      setError(null)
+                    }}
+                  >
+                    取消
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {error && (
+              <p className="mt-2 rounded-md bg-red-50 p-2 text-xs text-red-700 ring-1 ring-red-100">{error}</p>
+            )}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
   export default function TaskCenter() {
     const [tasks, setTasks] = useState<Task[]>([])
     const [loading, setLoading] = useState(true)
@@ -246,6 +435,13 @@ function summaryOf(obj: Record<string, unknown> | null): string {
     const [hasBusy, setHasBusy] = useState(false)
     // 实时流收到的阶段(终态后丢弃,改用数据库里带真实耗时的 stages)
     const [liveStages, setLiveStages] = useState<Record<number, StageEntry[]>>({})
+    /**
+     * 人工审核动作的结果。动作成功后任务就不再是 pending_review,审核门会卸载,
+     * 因此结果文案必须存在父级(挂在展开面板上),否则用户看不到任何反馈。
+     */
+    const [reviewFeedback, setReviewFeedback] = useState<{ taskId: number; message: string; ok: boolean } | null>(
+      null,
+    )
 
     const { currentProjectId } = useProject()
 
@@ -468,18 +664,41 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                             <tr>
                               <td />
                               <td colSpan={8} className="bg-slate-50/60 px-5 py-4">
-                                 {t.status === "pending_review" && (
-                                    <div className="mb-4 flex items-start gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-800 ring-1 ring-amber-200/70">
-                                      <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-                                      <p>
-                                        该文章自检分数低于 80,已标记为待审核。
-                                        {t.outputJson?.seo_score != null && (
-                                          <>当前分数 <b>{String(t.outputJson.seo_score)}</b>,共 <b>{String(t.outputJson.seo_issue_count ?? 0)}</b> 个问题。</>
-                                        )}
-                                        请到「AI 内容写作」确认并优化后发布。
-                                      </p>
-                                    </div>
-                                  )}
+                                 {t.status === "pending_review" && t.review && (
+                                   <ReviewGate
+                                     taskId={t.id}
+                                     review={t.review}
+                                     seoScore={t.outputJson?.seo_score != null ? String(t.outputJson.seo_score) : null}
+                                     seoIssueCount={
+                                       t.outputJson?.seo_issue_count != null
+                                         ? String(t.outputJson.seo_issue_count)
+                                         : null
+                                     }
+                                     onRefresh={load}
+                                     onFeedback={setReviewFeedback}
+                                   />
+                                 )}
+                                 {t.status === "pending_review" && !t.review && (
+                                   <div className="mb-4 flex items-start gap-2 rounded-md bg-amber-50 p-3 text-xs text-amber-800 ring-1 ring-amber-200/70">
+                                     <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+                                     <p>
+                                       该任务停在「待审核」,但接口没有返回可执行的审核动作(任务未关联文章)。
+                                       请到「文章库」按文章状态处理。
+                                     </p>
+                                   </div>
+                                 )}
+                                 {reviewFeedback?.taskId === t.id && (
+                                   <p
+                                     className={cn(
+                                       "mb-4 rounded-md p-3 text-xs ring-1",
+                                       reviewFeedback.ok
+                                         ? "bg-emerald-50 text-emerald-800 ring-emerald-200/70"
+                                         : "bg-red-50 text-red-700 ring-red-100",
+                                     )}
+                                   >
+                                     {reviewFeedback.message}
+                                   </p>
+                                 )}
                                 <div className="mb-4">
                                   <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
                                     阶段时间线
@@ -516,6 +735,7 @@ function summaryOf(obj: Record<string, unknown> | null): string {
                                 <p className="mt-3 text-xs text-slate-400">
                                   Trace ID: {t.traceId ?? "—"} · 模型:{" "}
                                   {t.modelName ? `${t.modelProvider ?? ""}/${t.modelName}` : "—"}
+                                  {t.articleId != null && <> · 关联文章: #{t.articleId}</>}
                                 </p>
                               </td>
                             </tr>

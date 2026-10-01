@@ -2,7 +2,7 @@ import { Fragment, useEffect, useMemo, useState } from "react"
   import { Button } from "@/components/ui/button"
   import { Input } from "@/components/ui/input"
   import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
-  import { Check, Loader2, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-react"
+  import { Ban, Check, KeyRound, Loader2, Pencil, Plus, RefreshCw, Trash2, TriangleAlert, X } from "lucide-react"
   import { cn } from "@/lib/utils"
   import { api } from "@/lib/api"
 
@@ -11,13 +11,16 @@ import { Fragment, useEffect, useMemo, useState } from "react"
     provider: string
     modelName: string
     baseUrl: string | null
-    apiKey: string | null
     capability: string
     temperature: number | null
     maxTokens: number | null
     isDefault: boolean
     isActive: boolean
     createdAt: string
+    /** 密钥是否已保存。密钥本身永不回传,前端只能知道「有没有」 */
+    apiKeySet: boolean
+    /** encrypted = 已加密;legacy-plaintext = 历史明文(重启时迁移);empty = 未配置 */
+    apiKeyStorage: "encrypted" | "legacy-plaintext" | "empty"
   }
 
   interface FormState {
@@ -44,6 +47,13 @@ import { Fragment, useEffect, useMemo, useState } from "react"
     is_active: true,
   }
 
+  /** 该行密钥的存储形态标签:明文存储需要在界面上明确告警,不能只在文档里说明 */
+  const KEY_STORAGE_META: Record<ModelConfig["apiKeyStorage"], { label: string; className: string }> = {
+    encrypted: { label: "已配置(加密)", className: "bg-emerald-50 text-emerald-700" },
+    "legacy-plaintext": { label: "明文存储,重启后自动迁移", className: "bg-amber-100 text-amber-700" },
+    empty: { label: "未配置", className: "text-slate-400" },
+  }
+
   const FILTERS = [
     { value: "all", label: "全部" },
     { value: "chat", label: "对话" },
@@ -63,7 +73,9 @@ import { Fragment, useEffect, useMemo, useState } from "react"
       provider: r.provider,
       model_name: r.modelName,
       base_url: r.baseUrl ?? "",
-      api_key: r.apiKey ?? "",
+      // 接口不再回传密钥,所以编辑表单永远从空开始:
+      // 空 = 不改动(PATCH 里不带 api_key),要清除得显式点「清除密钥」。
+      api_key: "",
       capability: r.capability,
       temperature: r.temperature != null ? String(r.temperature) : "0.7",
       max_tokens: r.maxTokens != null ? String(r.maxTokens) : "2048",
@@ -72,8 +84,23 @@ import { Fragment, useEffect, useMemo, useState } from "react"
     }
   }
 
-  function ConfigForm({ form, onChange }: { form: FormState; onChange: (f: FormState) => void }) {
+  function ConfigForm({
+    form,
+    onChange,
+    keyStatus,
+    onClearKey,
+    clearDisabled,
+  }: {
+    form: FormState
+    onChange: (f: FormState) => void
+    /** 编辑已有配置时传入该行的密钥状态;新增表单没有历史密钥,故不传 */
+    keyStatus?: { apiKeySet: boolean; apiKeyStorage: ModelConfig["apiKeyStorage"] }
+    /** 清除已保存的密钥(PATCH api_key: ""),不传则隐藏该按钮 */
+    onClearKey?: () => void
+    clearDisabled?: boolean
+  }) {
     const set = (patch: Partial<FormState>) => onChange({ ...form, ...patch })
+    const keySet = keyStatus?.apiKeySet ?? false
     return (
       <div className="grid gap-3 md:grid-cols-2">
         <label className="text-sm">
@@ -97,10 +124,39 @@ import { Fragment, useEffect, useMemo, useState } from "react"
           <span className="text-xs text-slate-400">Base URL</span>
           <Input className="mt-1" placeholder="http://localhost:11434" value={form.base_url} onChange={(e) => set({ base_url: e.target.value })} />
         </label>
-        <label className="text-sm">
-          <span className="text-xs text-slate-400">API Key(外部模型需要)</span>
-          <Input className="mt-1" placeholder="sk-..." value={form.api_key} onChange={(e) => set({ api_key: e.target.value })} />
-        </label>
+        <div className="text-sm">
+          <span className="flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
+            <KeyRound className="size-3" />
+            API Key(外部模型需要)
+            <span
+              className={cn(
+                "rounded px-1.5 py-0.5 text-[11px] font-medium",
+                keySet ? "bg-emerald-50 text-emerald-700" : "bg-slate-100 text-slate-500",
+              )}
+            >
+              {keySet ? "已配置(留空表示不修改)" : "未配置"}
+            </span>
+          </span>
+          <div className="mt-1 flex gap-2">
+            <Input
+              placeholder={keySet ? "留空 = 保持现有密钥" : "sk-..."}
+              value={form.api_key}
+              onChange={(e) => set({ api_key: e.target.value })}
+            />
+            {onClearKey && (
+              <Button
+                size="sm"
+                variant="outline"
+                className="shrink-0 text-red-500 hover:text-red-600"
+                onClick={onClearKey}
+                disabled={!keySet || !!clearDisabled}
+                title={keySet ? '清除已保存的密钥(提交 api_key: "")' : "当前没有已保存的密钥可清除"}
+              >
+                <Ban className="mr-1 size-3.5" /> 清除密钥
+              </Button>
+            )}
+          </div>
+        </div>
         <label className="text-sm">
           <span className="text-xs text-slate-400">Temperature</span>
           <Input className="mt-1" type="number" step="0.1" min="0" max="2" value={form.temperature} onChange={(e) => set({ temperature: e.target.value })} />
@@ -133,6 +189,8 @@ import { Fragment, useEffect, useMemo, useState } from "react"
     const [addForm, setAddForm] = useState<FormState>(EMPTY_FORM)
     const [editForms, setEditForms] = useState<Record<number, FormState>>({})
     const [saving, setSaving] = useState(false)
+    /** 保存/清除密钥后的一句话结果(密钥不回传,只能靠动作本身说明结果) */
+    const [notice, setNotice] = useState<string | null>(null)
 
     async function load() {
       try {
@@ -158,22 +216,31 @@ import { Fragment, useEffect, useMemo, useState } from "react"
     function startEdit(row: ModelConfig) {
       setEditingId(row.id)
       setEditForms((prev) => ({ ...prev, [row.id]: formFromRow(row) }))
+      setNotice(null)
     }
 
     async function createConfig() {
       setSaving(true)
       setError(null)
+      setNotice(null)
       try {
         await api("/api/model-configs", {
           method: "POST",
           body: JSON.stringify({
-            ...addForm,
+            provider: addForm.provider,
+            model_name: addForm.model_name,
+            base_url: addForm.base_url,
+            api_key: addForm.api_key.trim(),
+            capability: addForm.capability,
             temperature: addForm.temperature ? Number(addForm.temperature) : undefined,
             max_tokens: addForm.max_tokens ? Number(addForm.max_tokens) : undefined,
+            is_default: addForm.is_default,
+            is_active: addForm.is_active,
           }),
         })
         setShowAdd(false)
         setAddForm(EMPTY_FORM)
+        setNotice(addForm.api_key.trim() ? "已新增配置(含密钥)" : "已新增配置(未设置密钥)")
         await load()
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
@@ -187,16 +254,50 @@ import { Fragment, useEffect, useMemo, useState } from "react"
       if (!form) return
       setSaving(true)
       setError(null)
+      setNotice(null)
+      // PATCH 的 api_key 是三态语义:不带 = 保持原值,空串 = 清除,有值 = 覆盖。
+      // 密钥拿不到原文,所以「表单里的 api_key 为空」必须翻译成「不带这个字段」,
+      // 否则每次保存都会把已经配置好的密钥清掉。
+      const key = form.api_key.trim()
       try {
         await api(`/api/model-configs/${id}`, {
           method: "PATCH",
           body: JSON.stringify({
-            ...form,
+            provider: form.provider,
+            model_name: form.model_name,
+            base_url: form.base_url,
+            capability: form.capability,
             temperature: form.temperature ? Number(form.temperature) : undefined,
             max_tokens: form.max_tokens ? Number(form.max_tokens) : undefined,
+            is_default: form.is_default,
+            is_active: form.is_active,
+            ...(key ? { api_key: key } : {}),
           }),
         })
+        setNotice(key ? "已保存,密钥已替换" : "已保存,密钥保持原值不变")
         setEditingId(null)
+        await load()
+      } catch (e) {
+        setError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setSaving(false)
+      }
+    }
+
+    /** 显式清除密钥:三态语义里的「空串」,与「不改动」严格区分 */
+    async function clearKey(id: number) {
+      if (!window.confirm("确认清除该配置已保存的密钥？清除后调用该 Provider 会失败,直到重新填写。")) return
+      setSaving(true)
+      setError(null)
+      setNotice(null)
+      try {
+        await api(`/api/model-configs/${id}`, {
+          method: "PATCH",
+          body: JSON.stringify({ api_key: "" }),
+        })
+        // 表单里残留在输入框里的替换值也要一起丢掉,否则一保存又把密钥写回去了
+        setEditForms((prev) => (prev[id] ? { ...prev, [id]: { ...prev[id], api_key: "" } } : prev))
+        setNotice("密钥已清除")
         await load()
       } catch (e) {
         setError(e instanceof Error ? e.message : String(e))
@@ -255,6 +356,7 @@ import { Fragment, useEffect, useMemo, useState } from "react"
         </div>
 
         {error && <p className="text-sm text-red-600">{error}</p>}
+        {notice && <p className="text-sm text-emerald-600">{notice}</p>}
 
         {showAdd && (
           <Card>
@@ -305,6 +407,7 @@ import { Fragment, useEffect, useMemo, useState } from "react"
                       <th className="px-5 py-2 font-medium">模型</th>
                       <th className="px-3 py-2 font-medium">能力</th>
                       <th className="px-3 py-2 font-medium">Base URL</th>
+                      <th className="px-3 py-2 font-medium">密钥</th>
                       <th className="px-3 py-2 font-medium">Temp / Max</th>
                       <th className="px-3 py-2 font-medium">默认</th>
                       <th className="px-3 py-2 font-medium">启用</th>
@@ -315,6 +418,7 @@ import { Fragment, useEffect, useMemo, useState } from "react"
                     {filtered.map((row) => {
                       const editing = editingId === row.id
                       const form = editForms[row.id]
+                      const keyMeta = KEY_STORAGE_META[row.apiKeyStorage] ?? KEY_STORAGE_META.empty
                       return (
                         <Fragment key={row.id}>
                           <tr className="transition-colors hover:bg-slate-50/70">
@@ -326,6 +430,25 @@ import { Fragment, useEffect, useMemo, useState } from "react"
                             </td>
                             <td className="px-3 py-2.5 text-slate-500">{row.capability === "embed" ? "向量" : "对话"}</td>
                             <td className="max-w-[220px] truncate px-3 py-2.5 font-mono text-slate-500" title={row.baseUrl ?? ""}>{row.baseUrl ?? "—"}</td>
+                            <td className="px-3 py-2.5">
+                              {/* 密钥不回传,这里只说状态;明文存量必须显式告警,否则用户不会知道去重启 */}
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] font-medium",
+                                  keyMeta.className,
+                                )}
+                                title={
+                                  row.apiKeyStorage === "legacy-plaintext"
+                                    ? "该凭证仍是加密收紧之前写入的明文,服务下次启动时会自动加密迁移"
+                                    : row.apiKeySet
+                                      ? "已保存加密凭证,密钥原文不会回传给前端"
+                                      : "未保存密钥(本地 Ollama 通常不需要)"
+                                }
+                              >
+                                {row.apiKeyStorage === "legacy-plaintext" && <TriangleAlert className="size-3" />}
+                                {keyMeta.label}
+                              </span>
+                            </td>
                             <td className="px-3 py-2.5 font-mono text-slate-500">{row.temperature ?? "—"} / {row.maxTokens ?? "—"}</td>
                             <td className="px-3 py-2.5">
                               {row.isDefault ? (
@@ -360,8 +483,14 @@ import { Fragment, useEffect, useMemo, useState } from "react"
                           </tr>
                           {editing && form && (
                             <tr>
-                              <td colSpan={7} className="bg-slate-50/60 px-5 py-4">
-                                <ConfigForm form={form} onChange={(f) => setEditForms((prev) => ({ ...prev, [row.id]: f }))} />
+                              <td colSpan={8} className="bg-slate-50/60 px-5 py-4">
+                                <ConfigForm
+                                  form={form}
+                                  onChange={(f) => setEditForms((prev) => ({ ...prev, [row.id]: f }))}
+                                  keyStatus={{ apiKeySet: row.apiKeySet, apiKeyStorage: row.apiKeyStorage }}
+                                  onClearKey={() => void clearKey(row.id)}
+                                  clearDisabled={saving}
+                                />
                                 <div className="mt-3 flex gap-2">
                                   <Button size="sm" onClick={() => saveConfig(row.id)} disabled={saving}>
                                     {saving ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : <Check className="mr-1 size-3.5" />}

@@ -5,12 +5,15 @@ import { useCallback, useEffect, useState } from "react"
   import {
     Check,
     Eye,
+    ListTree,
     Loader2,
     Pencil,
     RefreshCw,
     Rocket,
+    RotateCcw,
     Send,
     Trash2,
+    Undo2,
     X,
   } from "lucide-react"
   import { cn } from "@/lib/utils"
@@ -26,6 +29,8 @@ import { useCallback, useEffect, useState } from "react"
     modelName: string | null
     modelProvider: string | null
     contentHtml: string | null
+    /** 大纲(PRD 7.4):outline_review 的文章只有大纲、还没有正文 */
+    outlineJson: Record<string, unknown> | null
     reviewNotes: string | null
     reviewedAt: string | null
     publishedAt: string | null
@@ -44,6 +49,7 @@ import { useCallback, useEffect, useState } from "react"
   }
 
   const STATUS_META: Record<string, { label: string; badge: string; dot: string }> = {
+    outline_review: { label: "待确认大纲", badge: "bg-[#7E67F6]/10 text-[#7E67F6]", dot: "bg-[#7E67F6]" },
     draft:     { label: "草稿",   badge: "bg-slate-100 text-slate-600", dot: "bg-slate-400" },
     in_review: { label: "待审核", badge: "bg-amber-100 text-amber-700", dot: "bg-amber-500" },
     approved:  { label: "已通过", badge: "bg-blue-100 text-blue-700",   dot: "bg-blue-500" },
@@ -53,12 +59,81 @@ import { useCallback, useEffect, useState } from "react"
 
   const FILTERS = [
     { value: "all", label: "全部" },
+    { value: "outline_review", label: "待确认大纲" },
     { value: "draft", label: "草稿" },
     { value: "in_review", label: "待审核" },
     { value: "approved", label: "已通过" },
     { value: "published", label: "已发布" },
     { value: "rejected", label: "已驳回" },
   ]
+
+  /**
+   * 可回退的状态 —— 与后端 ROLLBACK_TARGET 一致:
+   * draft/rejected/in_review -> outline_review,approved -> in_review。
+   * published 没有上一节点,后端会返回 400,所以这里干脆不给按钮。
+   */
+  const ROLLBACKABLE_STATUSES = ["draft", "rejected", "in_review", "approved"]
+
+  /** 允许在大纲节点重做的状态(与后端 OUTLINE_EDITABLE 一致) */
+  const OUTLINE_EDITABLE_STATUSES = ["outline_review", "draft", "rejected"]
+
+  const OUTLINE_SECTION_LABELS: Record<string, string> = {
+    h1: "H1",
+    h2: "H2",
+    h3: "H3",
+    intro: "引言",
+    conclusion: "结论",
+    faq: "FAQ",
+    section: "小节",
+  }
+
+  interface OutlineSection {
+    type: string
+    text: string
+    suggestions: string | null
+  }
+
+  interface OutlineView {
+    title: string | null
+    metaDescription: string | null
+    sections: OutlineSection[]
+  }
+
+  /** 重做大纲接口的返回(后端 regenerateOutlineForArticle) */
+  interface RegenerateOutlineResult {
+    articleId: number
+    taskId: number
+    outline: Record<string, unknown>
+    model: string | null
+    provider: string | null
+    ragChunks: number
+  }
+
+  /**
+   * 大纲是模型的产物,字段缺失或类型漂移都可能发生。
+   * 这里只做防御性读取:读不到就当作空,绝不补造内容。
+   */
+  function readOutline(raw: Record<string, unknown> | null | undefined): OutlineView {
+    const src = raw ?? {}
+    const rawSections = Array.isArray(src.sections) ? src.sections : []
+    const sections: OutlineSection[] = []
+    for (const item of rawSections) {
+      if (!item || typeof item !== "object") continue
+      const s = item as Record<string, unknown>
+      const text = typeof s.text === "string" ? s.text : ""
+      if (!text) continue
+      sections.push({
+        type: typeof s.type === "string" ? s.type : "section",
+        text,
+        suggestions: typeof s.suggestions === "string" ? s.suggestions : null,
+      })
+    }
+    return {
+      title: typeof src.title === "string" ? src.title : null,
+      metaDescription: typeof src.meta_description === "string" ? src.meta_description : null,
+      sections,
+    }
+  }
 
   function scoreColor(score: number) {
     if (score >= 80) return "text-green-600"
@@ -117,8 +192,11 @@ import { useCallback, useEffect, useState } from "react"
     const [selected, setSelected] = useState<ArticleRow | null>(null)
     const [busy, setBusy] = useState(false)
     const [actionError, setActionError] = useState<string | null>(null)
-    const [confirming, setConfirming] = useState<string | null>(null) // reject | publish | null
+    const [confirming, setConfirming] = useState<string | null>(null) // reject | publish | rollback | null
     const [rejectNote, setRejectNote] = useState("")
+    const [rollbackNote, setRollbackNote] = useState("")
+    /** 重做大纲的结果(模型/RAG 素材/任务号),只有真的调过接口才会有值 */
+    const [outlineNotice, setOutlineNotice] = useState<string | null>(null)
     const [publishUrl, setPublishUrl] = useState("")
     const [editing, setEditing] = useState(false)
     const [editTitle, setEditTitle] = useState("")
@@ -190,6 +268,8 @@ import { useCallback, useEffect, useState } from "react"
       setEditing(false)
       setConfirming(null)
       setRejectNote("")
+      setRollbackNote("")
+      setOutlineNotice(null)
       setPublishUrl(a.publishedUrl ?? "")
       setActionError(null)
       setEditTitle(a.title ?? "")
@@ -208,14 +288,20 @@ import { useCallback, useEffect, useState } from "react"
       setConfirming(null)
     }
 
+    /** 动作后重新拉列表,并把抽屉里选中的那篇同步成最新行 */
+    const refreshList = useCallback(async () => {
+      const list = await api<ArticleRow[]>(`/api/articles${currentProjectId ? `?project_id=${currentProjectId}` : ""}`)
+      setArticles(list)
+      setSelected((cur) => (cur ? list.find((a) => a.id === cur.id) ?? null : null))
+      return list
+    }, [currentProjectId])
+
     const runAction = async (act: () => Promise<unknown>) => {
       setBusy(true)
       setActionError(null)
       try {
         await act()
-        const list = await api<ArticleRow[]>(`/api/articles${currentProjectId ? `?project_id=${currentProjectId}` : ""}`)
-        setArticles(list)
-        setSelected((cur) => (cur ? list.find((a) => a.id === cur.id) ?? null : null))
+        await refreshList()
         setConfirming(null)
         setEditing(false)
       } catch (e) {
@@ -228,14 +314,74 @@ import { useCallback, useEffect, useState } from "react"
     const doSubmit = () => runAction(() => api(`/api/articles/${selected!.id}/submit`, { method: "POST" }))
     const doApprove = () => runAction(() => api(`/api/articles/${selected!.id}/approve`, { method: "POST" }))
     const doReject = () => {
-      if (!rejectNote.trim()) {
+      if (!selected || !rejectNote.trim()) {
         setActionError("请填写驳回原因")
         return
       }
+      const id = selected.id
+      const note = rejectNote.trim()
+      // 大纲节点的驳回与正文驳回是同一套状态机,统一走 /review(action=reject);
+      // 正文驳回沿用既有端点,行为不变。
+      if (selected.status === "outline_review") {
+        runAction(() =>
+          api(`/api/articles/${id}/review`, {
+            method: "POST",
+            body: JSON.stringify({ action: "reject", note }),
+          }),
+        )
+        return
+      }
       runAction(() =>
-        api(`/api/articles/${selected!.id}/reject`, {
+        api(`/api/articles/${id}/reject`, {
           method: "POST",
-          body: JSON.stringify({ note: rejectNote.trim() }),
+          body: JSON.stringify({ note }),
+        }),
+      )
+    }
+
+    /** 大纲审核门:确认大纲 -> 放行到 draft,正文才开始生成 */
+    const doApproveOutline = () =>
+      runAction(() =>
+        api(`/api/articles/${selected!.id}/review`, {
+          method: "POST",
+          body: JSON.stringify({ action: "approve" }),
+        }),
+      )
+
+    /** 在大纲节点重做大纲(同步接口,模型跑完才返回,期间按钮转圈) */
+    const doRegenerateOutline = () => {
+      if (!selected) return
+      const id = selected.id
+      setBusy(true)
+      setActionError(null)
+      setOutlineNotice(null)
+      void (async () => {
+        try {
+          const res = await api<RegenerateOutlineResult>(`/api/articles/${id}/outline`, {
+            method: "POST",
+            body: JSON.stringify({ with_rag: true }),
+          })
+          setOutlineNotice(
+            `大纲已重做:${readOutline(res.outline).sections.length} 节 · 模型 ${res.provider ?? "—"}/${res.model ?? "—"} · RAG 素材 ${res.ragChunks} 条(任务 #${res.taskId})`,
+          )
+          await refreshList()
+        } catch (e) {
+          setActionError(e instanceof Error ? e.message : String(e))
+        } finally {
+          setBusy(false)
+        }
+      })()
+    }
+
+    /** 回退到上一节点:note 可选,后端返回 400 时(没有上一节点)直接展示其原因 */
+    const doRollback = () => {
+      if (!selected) return
+      const id = selected.id
+      const note = rollbackNote.trim()
+      runAction(() =>
+        api(`/api/articles/${id}/rollback`, {
+          method: "POST",
+          body: JSON.stringify(note ? { note } : {}),
         }),
       )
     }
@@ -319,6 +465,12 @@ import { useCallback, useEffect, useState } from "react"
       if (lowOnly && !isLowConfidence(a.confidence)) return false
       return true
     })
+
+    // 大纲面板:待确认大纲的必须展示;正文还没生成的(例如刚确认完大纲的草稿)也展示
+    const selectedOutline = readOutline(selected?.outlineJson)
+    const showOutline =
+      !!selected &&
+      (selected.status === "outline_review" || (selectedOutline.sections.length > 0 && !selected.contentHtml))
 
     return (
       <div className="space-y-6">
@@ -445,6 +597,11 @@ import { useCallback, useEffect, useState } from "react"
                         <td className="px-4 py-3 text-slate-500">{fmtDate(a.createdAt)}</td>
                         <td className="px-4 py-3 text-right">
                           <div className="flex justify-end gap-1" onClick={(e) => e.stopPropagation()}>
+                            {a.status === "outline_review" && (
+                              <Button size="sm" variant="outline" onClick={() => openDetail(a)}>
+                                <ListTree className="mr-1 size-3.5" /> 查看大纲
+                              </Button>
+                            )}
                             <Button size="sm" variant="outline" onClick={() => openDetail(a)}>
                               <Eye className="mr-1 size-3.5" /> 预览
                             </Button>
@@ -677,6 +834,52 @@ import { useCallback, useEffect, useState } from "react"
                   )}
                 </div>
 
+                {/* 大纲审核门(PRD 7.4):待确认大纲的文章只有大纲,没有正文 */}
+                {selected && showOutline && (
+                  <div className="rounded-lg border border-[#7E67F6]/30 bg-[#7E67F6]/5 p-3">
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <p className="flex items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-slate-500">
+                        <ListTree className="size-3.5" /> 大纲({selectedOutline.sections.length} 节)
+                      </p>
+                      {selected.status === "outline_review" && (
+                        <span className="rounded bg-[#7E67F6]/10 px-1.5 py-0.5 text-[11px] font-medium text-[#7E67F6]">
+                          正文尚未生成,确认大纲后才会开始写作
+                        </span>
+                      )}
+                    </div>
+
+                    {outlineNotice && <p className="mb-2 text-xs text-emerald-700">{outlineNotice}</p>}
+
+                    {selectedOutline.title && (
+                      <p className="text-sm font-medium text-slate-900">{selectedOutline.title}</p>
+                    )}
+                    {selectedOutline.metaDescription && (
+                      <p className="mt-0.5 text-xs text-slate-500">Meta 描述:{selectedOutline.metaDescription}</p>
+                    )}
+
+                    {selectedOutline.sections.length === 0 ? (
+                      <p className="mt-2 text-xs text-slate-400">该文章没有可用的大纲内容(接口未返回 sections)</p>
+                    ) : (
+                      <ol className="mt-2 space-y-1.5">
+                        {selectedOutline.sections.map((s, i) => (
+                          <li
+                            key={`${s.type}-${i}`}
+                            className="rounded-md bg-white/80 p-2 ring-1 ring-slate-200/70"
+                          >
+                            <div className="flex items-start gap-2">
+                              <span className="mt-[1px] shrink-0 rounded bg-slate-100 px-1.5 py-0.5 text-[11px] font-medium text-slate-600">
+                                {OUTLINE_SECTION_LABELS[s.type] ?? s.type}
+                              </span>
+                              <span className="text-sm text-slate-800">{s.text}</span>
+                            </div>
+                            {s.suggestions && <p className="mt-1 text-xs text-slate-500">建议:{s.suggestions}</p>}
+                          </li>
+                        ))}
+                      </ol>
+                    )}
+                  </div>
+                )}
+
                 {/* 编辑区 */}
                 {editing ? (
                   <div className="space-y-3">
@@ -699,24 +902,52 @@ import { useCallback, useEffect, useState } from "react"
                       </Button>
                     </div>
                   </div>
-                ) : (
+                ) : selected.contentHtml ? (
                   <div className="rounded-lg border bg-muted/20 p-3">
                     <p className="mb-2 text-xs font-medium text-slate-500">预览</p>
                     <iframe
                       title="文章预览"
                       sandbox=""
-                      srcDoc={selected.contentHtml ?? ""}
+                      srcDoc={selected.contentHtml}
                       className="min-h-[320px] w-full rounded-md bg-white"
                     />
+                  </div>
+                ) : (
+                  <div className="rounded-lg border border-dashed p-6 text-center text-sm text-slate-400">
+                    这篇还没有正文内容
+                    {selected.status === "outline_review"
+                      ? "：确认大纲后才会进入正文生成"
+                      : "（接口未返回 content_html）"}
                   </div>
                 )}
 
                 {/* 操作区 */}
                 <div className="flex flex-wrap items-center justify-end gap-2 border-t pt-4">
-                  {!editing && (
+                  {/* 待确认大纲的文章还没有正文,给"编辑正文"入口只会让人把空正文存回去 */}
+                  {!editing && selected.status !== "outline_review" && (
                     <Button size="sm" variant="outline" onClick={() => setEditing(true)} disabled={busy}>
                       <Pencil className="mr-1 size-3.5" /> 编辑
                     </Button>
+                  )}
+                  {OUTLINE_EDITABLE_STATUSES.includes(selected.status) && (
+                    <Button size="sm" variant="outline" onClick={doRegenerateOutline} disabled={busy}>
+                      {busy ? (
+                        <Loader2 className="mr-1 size-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="mr-1 size-3.5" />
+                      )}
+                      重做大纲
+                    </Button>
+                  )}
+                  {selected.status === "outline_review" && (
+                    <>
+                      <Button size="sm" onClick={doApproveOutline} disabled={busy}>
+                        <Check className="mr-1 size-3.5" /> 确认大纲
+                      </Button>
+                      <Button size="sm" variant="destructive" onClick={() => setConfirming("reject")} disabled={busy}>
+                        驳回
+                      </Button>
+                    </>
                   )}
                   {(selected.status === "draft" || selected.status === "rejected") && (
                     <Button size="sm" onClick={doSubmit} disabled={busy}>
@@ -738,6 +969,11 @@ import { useCallback, useEffect, useState } from "react"
                       <Rocket className="mr-1 size-3.5" /> {selected.status === "published" ? "重新发布" : "发布"}
                     </Button>
                   )}
+                  {ROLLBACKABLE_STATUSES.includes(selected.status) && (
+                    <Button size="sm" variant="outline" onClick={() => setConfirming("rollback")} disabled={busy}>
+                      <Undo2 className="mr-1 size-3.5" /> 回退
+                    </Button>
+                  )}
                   <Button
                     size="sm"
                     variant="ghost"
@@ -749,7 +985,7 @@ import { useCallback, useEffect, useState } from "react"
                   </Button>
                 </div>
 
-                {/* 驳回表单 */}
+                {/* 驳回表单(正文驳回与大纲驳回共用,提交的端点按状态区分) */}
                 {confirming === "reject" && (
                   <div className="space-y-2 rounded-lg border border-red-100 bg-red-50/50 p-3">
                     <textarea
@@ -765,6 +1001,34 @@ import { useCallback, useEffect, useState } from "react"
                       <Button size="sm" variant="destructive" onClick={doReject} disabled={busy}>
                         {busy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
                         确认驳回
+                      </Button>
+                    </div>
+                  </div>
+                )}
+
+                {/* 回退表单(note 可选) */}
+                {confirming === "rollback" && (
+                  <div className="space-y-2 rounded-lg border border-amber-200 bg-amber-50/50 p-3">
+                    <p className="text-xs text-slate-600">
+                      回退会把这篇送回上一个审核节点:草稿 / 已驳回 / 待审核 → 待确认大纲,已通过 → 待审核,正文保留。
+                    </p>
+                    <textarea
+                      value={rollbackNote}
+                      onChange={(e) => setRollbackNote(e.target.value)}
+                      placeholder="回退说明（可选），会作为审核意见保存"
+                      className="min-h-[70px] w-full rounded-md border bg-white px-3 py-2 text-sm"
+                    />
+                    <div className="flex justify-end gap-2">
+                      <Button size="sm" variant="outline" onClick={() => setConfirming(null)} disabled={busy}>
+                        取消
+                      </Button>
+                      <Button size="sm" onClick={doRollback} disabled={busy}>
+                        {busy ? (
+                          <Loader2 className="mr-1 size-3.5 animate-spin" />
+                        ) : (
+                          <Undo2 className="mr-1 size-3.5" />
+                        )}
+                        确认回退
                       </Button>
                     </div>
                   </div>
