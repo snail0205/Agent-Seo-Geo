@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common'
   import { InjectRepository } from '@nestjs/typeorm'
   import { Repository } from 'typeorm'
-  import { AiTask, Article, ArticleRevision } from '../../entities'
+  import { AiTask, Article, ArticleRevision, Keyword } from '../../entities'
   import { AiClientService } from '../../common/ai-client.service'
   import { TaskProgressService } from '../../common/task-progress.service'
   import {
@@ -26,16 +26,34 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       chunk: string
     }
 
-    // 状态机：当前状态 -> 允许跳转到的状态
+    /**
+     * 状态机:当前状态 -> 允许跳转到的状态。
+     *
+     * outline_review 是 PRD 7.4「人工审核门」里的大纲节点:大纲生成完先落库停在这里,
+     * 等人确认(draft)或驳回(rejected)之后才允许生成正文。此前大纲只存在于前端内存里,
+     * 服务端既不落库也不阻塞 —— "人工门"实际上只是个页面交互,刷新即失效、也无法追溯。
+     *
+     * 回退边(draft/rejected/in_review/approved -> outline_review)是 PRD 同一条款里的
+     * 「人工继续或回退」:审核不过不必只能驳回重来,可以退回大纲节点重做结构。
+     */
     const REVIEW_FLOW: Record<string, string[]> = {
-      draft: ['in_review'],
-      rejected: ['in_review'],
-      in_review: ['approved', 'rejected'],
-      approved: ['published'],
+      outline_review: ['draft', 'rejected'],
+      draft: ['in_review', 'outline_review'],
+      rejected: ['in_review', 'outline_review'],
+      in_review: ['approved', 'rejected', 'outline_review'],
+      approved: ['published', 'in_review'],
       // 允许「再次发布」:外部 CMS 发布路径本就允许对已发布文章重发(见 cms.service),
       // 站内保持同样语义。合规修复(给老文章补上披露)依赖这条路径,否则已发布文章
       // 永远拿不到披露凭据 —— 报表会一直提示"未披露"却无从修复。
       published: ['published'],
+    }
+
+    /** 回退目标:每个审核节点的"上一站"。没有上一站的(已发布)不允许回退。 */
+    const ROLLBACK_TARGET: Record<string, string> = {
+      draft: 'outline_review',
+      rejected: 'outline_review',
+      in_review: 'outline_review',
+      approved: 'in_review',
     }
 
     @Injectable()
@@ -56,7 +74,16 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
       private async recordRevision(input: {
         articleId: number
         projectId?: number | null
-        kind: 'stage_regen' | 'manual_html' | 'status_reject' | 'confidence_adjust'
+        kind:
+          | 'stage_regen'
+          | 'manual_html'
+          | 'status_reject'
+          | 'confidence_adjust'
+          // 人工审核门(PRD 7.4):大纲确认 / 大纲驳回 / 大纲重做 / 回到上一节点
+          | 'outline_approve'
+          | 'outline_reject'
+          | 'outline_regenerate'
+          | 'rollback'
         stageKey?: string | null
         notes?: string | null
       }): Promise<void> {
@@ -176,8 +203,53 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         }
       }
 
+      /**
+       * 人工审核门被裁决之后,把对应任务的 pending_review 收掉。
+       *
+       * 不做这一步会出现一个死循环式的假象:文章已经审核通过了,可任务永远停在
+       * 「待人工审核」—— 任务中心的筛选、告警页的 pending_review 计数、报表的人工
+       * 介入统计会一直把这篇当成"还没人管"。任务是通过 output_json.article_id
+       * 关联到文章的(生成任务落库时写入)。
+       */
+      private async settleReviewTasks(articleId: number, decision: string): Promise<void> {
+        try {
+          await this.tasks
+            .createQueryBuilder()
+            .update(AiTask)
+            .set({
+              status: 'completed',
+              stage: `review_${decision}`,
+              finishedAt: new Date(),
+              updatedAt: new Date(),
+            })
+            .where('status = :pending', { pending: 'pending_review' })
+            .andWhere("output_json->>'article_id' = :articleId", { articleId: String(articleId) })
+            .execute()
+        } catch (e) {
+          // 收尾失败不该让审核动作本身回滚:文章状态已经变了,这里只影响任务视图的准确性
+          console.warn(`审核任务收尾失败 article=${articleId}: ${e}`)
+        }
+      }
+
       async approve(id: number, note?: string) {
         const article = await this.findOne(id)
+        // 大纲节点的人工门(PRD 7.4):确认大纲后放行到 draft,正文才会开始生成
+        if (article.status === 'outline_review') {
+          this.assertTransition(article, '确认大纲', 'draft')
+          await this.articles.update(id, {
+            status: 'draft',
+            reviewedAt: new Date(),
+            reviewNotes: note?.trim() || article.reviewNotes,
+          })
+          await this.recordRevision({
+            articleId: id,
+            projectId: article.project?.id ?? null,
+            kind: 'outline_approve',
+            notes: note?.trim() || '大纲确认通过',
+          })
+          await this.settleReviewTasks(id, 'outline_approved')
+          return this.findOne(id)
+        }
         this.assertTransition(article, '审核通过', 'approved')
         await this.articles.update(id, {
           status: 'approved',
@@ -186,7 +258,91 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         })
         // 审核通过 = 有人对内容负责了,给可信度加回一档(幂等:重复审核不叠加)
         await this.adjustConfidenceFor(id, 'human_reviewed', { actor: note?.trim() ? `审核人:${note.trim()}` : null })
+        await this.settleReviewTasks(id, 'approved')
         return this.findOne(id)
+      }
+
+      /**
+       * 回退到上一节点(PRD 7.4「人工继续或回退」)。
+       *
+       * 与「驳回」的区别:驳回是终态(rejected),要求填意见并算作返工信号;
+       * 回退是把内容送回上一个审核节点重做,正文保留 —— 适合"结构不对但内容可用"
+       * 的情况:退回大纲节点改完结构再往前走,不必整篇重生成。
+       */
+      async rollback(id: number, note?: string) {
+        const article = await this.findOne(id)
+        const target = ROLLBACK_TARGET[article.status]
+        if (!target) {
+          throw new BadRequestException(`当前状态「${article.status}」没有可回退的上一节点`)
+        }
+        this.assertTransition(article, '回退', target)
+        await this.articles.update(id, {
+          status: target,
+          reviewNotes: note?.trim() || article.reviewNotes,
+        })
+        await this.recordRevision({
+          articleId: id,
+          projectId: article.project?.id ?? null,
+          kind: 'rollback',
+          notes: `${article.status} → ${target}${note?.trim() ? ` · ${note.trim()}` : ''}`,
+        })
+        await this.settleReviewTasks(id, `rolled_back_to_${target}`)
+        return this.findOne(id)
+      }
+
+      /** 允许重做大纲的状态:还没进入正文审核流程的都在内 */
+      private static readonly OUTLINE_EDITABLE = new Set(['outline_review', 'draft', 'rejected'])
+
+      /**
+       * 针对已有文章重做大纲(回退到大纲节点之后的"再试一次")。
+       * 复用 generateOutline,所以 RAG 检索、任务留痕、模型归因全部一致。
+       *
+       * task_id:异步入队时由 worker 传入,复用队列里已建好的任务行,不再新建一条。
+       */
+      async regenerateOutlineForArticle(
+        id: number,
+        dto: { intent?: string; with_rag?: boolean; task_id?: number } = {},
+      ) {
+        const article = await this.findOne(id)
+        if (!ArticlesService.OUTLINE_EDITABLE.has(article.status)) {
+          throw new BadRequestException(
+            `当前状态「${article.status}」不允许重做大纲(仅 ${[...ArticlesService.OUTLINE_EDITABLE].join(' / ')})`,
+          )
+        }
+        const keyword = article.keyword?.keyword ?? article.title ?? ''
+        if (!keyword.trim()) throw new BadRequestException('文章既无关联关键词也无标题,无法重做大纲')
+
+        const result = await this.generateOutline({
+          keyword,
+          intent: dto.intent,
+          project_id: article.project?.id,
+          with_rag: dto.with_rag,
+          // 复用队列行(异步路径),并把这篇文章记进任务的 output_json ——
+          // 异步调用方只能靠回读任务知道"这次重做的是哪一篇"
+          task_id: dto.task_id,
+          link_article_id: id,
+        })
+
+        // jsonb 字段在 TypeORM 的 DeepPartial 里过不了类型检查,整体断言(既有代码同样做法)
+        await this.articles.update(id, {
+          outlineJson: result.outline as Record<string, unknown>,
+          title: (result.outline.title as string) || article.title,
+        } as any)
+        await this.recordRevision({
+          articleId: id,
+          projectId: article.project?.id ?? null,
+          kind: 'outline_regenerate',
+          notes: `重做大纲(${result.outline.sections?.length ?? 0} 节,rag_chunks=${result.ragChunks})`,
+        })
+
+        return {
+          articleId: id,
+          taskId: result.taskId,
+          outline: result.outline,
+          model: result.model,
+          provider: result.provider,
+          ragChunks: result.ragChunks,
+        }
       }
 
       async remove(id: number) {
@@ -213,18 +369,21 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         const article = await this.findOne(id)
         this.assertTransition(article, '驳回', 'rejected')
         if (!note?.trim()) throw new BadRequestException('驳回必须填写审核意见')
+        const fromOutline = article.status === 'outline_review'
         await this.articles.update(id, {
           status: 'rejected',
           reviewNotes: note.trim(),
           reviewedAt: new Date(),
         })
-        // 驳回意味着要返工,是人工干预信号(单独统计,不计入段落改写比例)
+        // 驳回意味着要返工,是人工干预信号(单独统计,不计入段落改写比例)。
+        // 大纲被驳回与正文被驳回分开记:前者说明选题/结构有问题,后者才是写作问题。
         await this.recordRevision({
           articleId: id,
           projectId: article.project?.id ?? null,
-          kind: 'status_reject',
+          kind: fromOutline ? 'outline_reject' : 'status_reject',
           notes: note.trim(),
         })
+        await this.settleReviewTasks(id, fromOutline ? 'outline_rejected' : 'rejected')
         return this.findOne(id)
       }
 
@@ -253,6 +412,17 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
         intent?: string
         project_id?: number
         with_rag?: boolean
+        /**
+         * true = 把大纲落库成 status='outline_review' 的文章,等人工确认(PRD 7.4 人工审核门)。
+         * 不落库时大纲只随响应返回,仍然是"前端内存里的草稿",服务端无法追溯也无法阻塞。
+         */
+        persist?: boolean
+        keyword_id?: number
+        /**
+         * 把"这次大纲属于哪篇文章"记进任务的 output_json,但**不**新建文章。
+         * 用于"给已有文章重做大纲"的异步路径:调用方回读任务才知道改的是哪一篇。
+         */
+        link_article_id?: number
         // 异步执行时由 worker 传入:复用队列里已建好的任务行,不重复建行
         task_id?: number
       }) {
@@ -290,12 +460,36 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           const res = await this.ai.generateOutline(dto.keyword, dto.intent, contextChunks)
           const outline = res.data.outline as OutlineDraft
 
+          // 落库成"待确认的大纲"(PRD 7.4):人工确认(approve)之后才允许生成正文。
+          // aiGenerated 保持 false —— 此刻还没有任何模型生成的正文,把它标成 AI 内容
+          // 会让合规报表与披露统计虚高。
+          let outlineArticleId: number | null = null
+          if (dto.persist) {
+            const row = await this.articles.save(
+              this.articles.create({
+                project,
+                keyword: dto.keyword_id ? ({ id: dto.keyword_id } as Keyword) : null,
+                title: (outline.title as string) || dto.keyword,
+                outlineJson: outline as Record<string, unknown>,
+                status: 'outline_review',
+                aiGenerated: false,
+              }),
+            )
+            outlineArticleId = row.id
+          }
+
           await this.progress.finish(
             task.id,
             {
               status: 'completed',
               stage: 'done',
-              outputJson: { title: outline.title, section_count: outline.sections?.length ?? 0, rag_chunks: ragChunks },
+              outputJson: {
+                title: outline.title,
+                section_count: outline.sections?.length ?? 0,
+                rag_chunks: ragChunks,
+                ...(outlineArticleId ? { article_id: outlineArticleId } : {}),
+                ...(dto.link_article_id ? { article_id: dto.link_article_id, regenerated: true } : {}),
+              },
               durationMs: Date.now() - start,
               traceId: res.trace_id ?? null,
               fallbackCount: res.data?.fallback_count ?? 0,
@@ -313,6 +507,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             model: res.data.model ?? null,
             provider: res.data.provider ?? null,
             latencyMs: res.duration_ms ?? Date.now() - start,
+            // 落库时把文章 id 一并返回:前端据此进入"待确认大纲"的审核动作
+            articleId: outlineArticleId ?? dto.link_article_id ?? null,
+            status: outlineArticleId ? 'outline_review' : null,
           }
         } catch (e) {
           await this.progress.fail(task.id, e)
@@ -405,9 +602,16 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             }
 
             // 把 SEO 分写回文章,供文章库列表直接展示
-            await this.articles.update(row.id, { seoScore: selfCheck.score })
-
             const pendingReview = selfCheck.score != null && selfCheck.score < 80
+
+            // 低于阈值 = 转人工审核,文章必须真的进入审核队列(in_review),而不是停在 draft。
+            // 之前只把**任务**标成 pending_review、文章仍是 draft,导致任务中心的「通过」
+            // 一按就 400(draft 在状态机里只能先去 in_review)—— 审核门的按钮实际不可用。
+            // 两处口径必须一致:任务说"待审核",文章就得是"待审核"。
+            await this.articles.update(row.id, {
+              seoScore: selfCheck.score,
+              ...(pendingReview ? { status: 'in_review' } : {}),
+            })
 
             const fragments = Array.isArray(res.data.fragments) ? res.data.fragments : null
             const degraded = Array.isArray(res.data.degraded) ? res.data.degraded : []
@@ -500,20 +704,20 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
           project_id?: number
           // 人工改写埋点用:PRD 2.2 需要知道「哪篇文章的哪一段」被重写了
           article_id?: number
+          // 异步入队时由 worker 传入:复用队列里已建好的任务行
+          task_id?: number
         }) {
           const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault()
 
-          const task = await this.tasks.save(
-            this.tasks.create({
-              taskType: 'article_stage_regen',
-              status: 'running',
-              stage: dto.with_rag ? 'rag_search' : 'llm_call',
-              inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, with_rag: !!dto.with_rag, project_id: project.id },
-              startedAt: new Date(),
-            }),
-          )
+          const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'article_stage_regen',
+                stage: dto.with_rag ? 'rag_search' : 'llm_call',
+                inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, with_rag: !!dto.with_rag, project_id: project.id },
+              })
 
           try {
             const start = Date.now()
@@ -523,7 +727,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               const r = await this.searchRagChunks(project, dto.keyword)
               contextChunks = r.chunks
               ragChunks = r.count
-              await this.tasks.update(task.id, { stage: 'llm_call' })
+              await this.progress.stage(task.id, 'llm_call', 50, '重新生成该章节')
             }
             const res = await this.ai.regenerateStage({
               keyword: dto.keyword,
@@ -536,7 +740,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             const data = (res.data ?? {}) as { html?: string; status?: string; retries?: number; error?: string | null }
             const ok = data.status === 'ok'
 
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
               status: 'completed',
               stage: 'done',
               outputJson: {
@@ -545,6 +749,10 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
                 retries: data.retries ?? 0,
                 html_chars: data.html?.length ?? 0,
                 rag_chunks: ragChunks,
+                // 异步执行时前端回读任务取新正文,所以这里要带上 html 本身
+                html: data.html ?? '',
+                error: ok ? null : (data.error ?? '重新生成失败'),
+                article_id: dto.article_id ?? null,
               } as any,
               durationMs: Date.now() - start,
               traceId: res.trace_id ?? null,
@@ -576,12 +784,7 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               latencyMs: res.duration_ms ?? Date.now() - start,
             }
           } catch (e) {
-            await this.tasks.update(task.id, {
-              status: 'failed',
-              stage: null,
-              errorMessage: e instanceof Error ? e.message : String(e),
-              finishedAt: new Date(),
-            })
+            await this.progress.fail(task.id, e)
             throw e
           }
         }
@@ -742,6 +945,8 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
             issues?: any[]
             suggestions?: string[]
           }
+          // 异步入队时由 worker 传入:复用队列里已建好的任务行
+          task_id?: number
         }) {
           const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
@@ -759,7 +964,9 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
               title,
               contentHtml: dto.html,
               outlineJson: dto.outline,
-              status: 'draft',
+              // 与 generateArticle 同一口径:低分内容直接进审核队列,而不是停在 draft
+              // (否则任务中心的「通过」按钮会因为 draft → approved 非法而 400)
+              status: (dto.seo?.score != null && dto.seo.score < 80) ? 'in_review' : 'draft',
               modelProvider: dto.provider,
               modelName: dto.model,
               seoScore: dto.seo?.score ?? null,
@@ -771,28 +978,39 @@ import { BadRequestException, Injectable, NotFoundException } from '@nestjs/comm
 
           const pendingReview = dto.seo?.score != null && dto.seo.score < 80
 
-          const task = await this.tasks.save(
-            this.tasks.create({
+          // pick 的终态在这一次写入里就确定了(不存在"跑一半"的中间进度),
+          // 所以新建走 createRunning + finish、复用队列行走 finish —— 两者字段完全一致,
+          // 且都经过 TaskProgressService,订阅者能收到终态事件。
+          const finalTask = {
+            status: pendingReview ? 'pending_review' : 'completed',
+            stage: pendingReview ? 'seo_check' : 'done',
+            outputJson: {
+              article_id: row.id,
+              title,
+              html_chars: dto.html?.length ?? 0,
+              seo_score: dto.seo?.score ?? null,
+              seo_issue_count: dto.seo?.issues?.length ?? 0,
+              confidence: trust.confidence,
+              low_confidence: trust.lowConfidence,
+              trust_reasons: trust.reasons.map((r) => r.code),
+            } as any,
+            modelProvider: dto.provider,
+            modelName: dto.model,
+            finishedAt: new Date(),
+          }
+          let task: { id: number }
+          if (dto.task_id) {
+            await this.progress.finish(dto.task_id, finalTask, '已采纳所选版本')
+            task = { id: dto.task_id }
+          } else {
+            const created = await this.progress.createRunning({
               taskType: 'article_pick',
-              status: pendingReview ? 'pending_review' : 'completed',
-              stage: pendingReview ? 'seo_check' : 'done',
+              stage: 'pick',
               inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, project_id: project.id },
-              outputJson: {
-                article_id: row.id,
-                title,
-                html_chars: dto.html?.length ?? 0,
-                seo_score: dto.seo?.score ?? null,
-                seo_issue_count: dto.seo?.issues?.length ?? 0,
-                confidence: trust.confidence,
-                low_confidence: trust.lowConfidence,
-                trust_reasons: trust.reasons.map((r) => r.code),
-              } as any,
-              modelProvider: dto.provider,
-              modelName: dto.model,
-              startedAt: new Date(),
-              finishedAt: new Date(),
-            }),
-          )
+            })
+            await this.progress.finish(created.id, finalTask, '已采纳所选版本')
+            task = created
+          }
 
           return {
             taskId: task.id,

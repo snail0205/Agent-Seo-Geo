@@ -125,7 +125,7 @@ import { Injectable } from '@nestjs/common'
       }
     }
 
-    async analyze(projectId?: number) {
+    async analyze(projectId?: number, taskId?: number) {
       const project = projectId
         ? await this.projects.findById(projectId)
         : await this.projects.findOrCreateDefault()
@@ -135,24 +135,23 @@ import { Injectable } from '@nestjs/common'
         take: 500,
       })
       if (!stored.length) {
-        return { taskId: null, projectId: project.id, keywords: [] }
+        return { taskId: taskId ?? null, projectId: project.id, keywords: [] }
       }
 
-      const task = await this.tasks.save(
-        this.tasks.create({
-          taskType: 'keyword_analyze',
-          status: 'running',
-          stage: 'llm_call',
-          inputJson: { project_id: project.id, keyword_count: stored.length },
-          startedAt: new Date(),
-        }),
-      )
+      const task = taskId
+        ? { id: taskId }
+        : await this.progress.createRunning({
+            taskType: 'keyword_analyze',
+            stage: 'llm_call',
+            inputJson: { project_id: project.id, keyword_count: stored.length },
+          })
 
       try {
         const start = Date.now()
         const res = await this.ai.analyzeKeywords(
           stored.map((k) => ({ keyword: k.keyword, intent: k.intent ?? undefined })),
         )
+        await this.progress.stage(task.id, 'llm_call', 40, `分析 ${stored.length} 个关键词`)
         const enriched = (res.data?.keywords ?? []) as EnrichedItem[]
         const byKeyword = new Map(enriched.map((k) => [k.keyword, k]))
 
@@ -171,7 +170,7 @@ import { Injectable } from '@nestjs/common'
         }
         await this.keywords.save(rows)
 
-        await this.tasks.update(task.id, {
+        await this.progress.finish(task.id, {
           status: 'completed',
           stage: 'done',
           outputJson: { keyword_count: rows.length },
@@ -193,12 +192,7 @@ import { Injectable } from '@nestjs/common'
           clustering: (res.data?.clustering as ClusterMeta | undefined) ?? null,
         }
       } catch (e) {
-        await this.tasks.update(task.id, {
-          status: 'failed',
-          stage: null,
-          errorMessage: e instanceof Error ? e.message : String(e),
-          finishedAt: new Date(),
-        })
+        await this.progress.fail(task.id, e)
         throw e
       }
     }

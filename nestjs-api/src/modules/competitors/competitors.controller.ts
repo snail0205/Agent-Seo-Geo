@@ -1,6 +1,7 @@
 import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Query } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { IsArray, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator'
+import { IsArray, IsBoolean, IsInt, IsNotEmpty, IsOptional, IsString } from 'class-validator'
+import { TasksService } from '../tasks/tasks.service'
 import { CompetitorsService } from './competitors.service'
 
 export class CreateCompetitorDto {
@@ -22,6 +23,12 @@ export class AnalyzeCompetitorDto {
   @IsOptional()
   @IsString()
   keyword?: string
+
+  /** true = 只入队(竞品分析要真实抓取对方页面,PRD 4) */
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  async?: boolean
 }
 
 export class AnalyzeAllDto {
@@ -37,6 +44,11 @@ export class AnalyzeAllDto {
   @IsOptional()
   @IsString()
   keyword?: string
+
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  async?: boolean
 }
 
 export class GapAnalysisDto {
@@ -60,11 +72,24 @@ export class GapAnalysisDto {
   @Type(() => Number)
   @IsInt()
   project_id?: number
+
+  @IsOptional()
+  @Type(() => Boolean)
+  @IsBoolean()
+  async?: boolean
 }
 
 @Controller('competitors')
 export class CompetitorsController {
-  constructor(private readonly competitors: CompetitorsService) {}
+  constructor(
+    private readonly competitors: CompetitorsService,
+    private readonly tasks: TasksService,
+  ) {}
+
+  private enqueue(taskType: string, dto: Record<string, unknown>, projectId?: number) {
+    const { async: _asyncFlag, ...payload } = dto
+    return this.tasks.enqueue({ task_type: taskType, payload, project_id: projectId })
+  }
 
   @Get()
   list(@Query('project_id') projectId?: string) {
@@ -83,16 +108,20 @@ export class CompetitorsController {
 
   @Post('analyze-all')
   analyzeAll(@Body() dto: AnalyzeAllDto) {
+    if (dto.async) return this.enqueue('competitor_analyze_all', { ...dto }, dto.project_id)
     return this.competitors.analyzeAll(dto.project_id, dto.ids, dto.keyword)
   }
 
   @Post('gap')
   gap(@Body() dto: GapAnalysisDto) {
+    if (dto.async) return this.enqueue('competitor_gap', { ...dto }, dto.project_id)
     return this.competitors.gap(dto)
   }
 
   @Post(':id/analyze')
   analyze(@Param('id', ParseIntPipe) id: number, @Body() dto: AnalyzeCompetitorDto) {
+    // 单条分析也要能异步:抓取对方站点 + 模型提取指标,同步跑会一直占着请求
+    if (dto.async) return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword })
     return this.competitors.analyze(id, dto.keyword)
   }
 

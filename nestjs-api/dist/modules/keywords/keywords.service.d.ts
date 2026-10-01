@@ -41,8 +41,8 @@ export declare class KeywordsService {
         serpResultCount: any;
         serpMessage: any;
     }>;
-    analyze(projectId?: number): Promise<{
-        taskId: null;
+    analyze(projectId?: number, taskId?: number): Promise<{
+        taskId: number | null;
         projectId: number;
         keywords: never[];
         model?: undefined;

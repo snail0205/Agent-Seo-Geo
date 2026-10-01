@@ -30,8 +30,10 @@ let CmsService = CmsService_1 = class CmsService {
     }
     onModuleInit() {
         if ((0, secret_box_1.secretStorageMode)() === 'plaintext') {
-            this.logger.warn('未配置 CMS_SECRET_KEY:CMS 站点凭证将以明文存储(带 plain: 前缀)。' +
-                '建议设置该环境变量以启用 AES-256-GCM 加密。');
+            this.logger.warn(`未配置 ${(0, secret_box_1.secretKeyMissingHint)()}现有明文凭证仍可读取,但新的站点凭证/模型密钥将被拒绝保存。`);
+        }
+        else {
+            this.logger.log(`凭证加密已启用(密钥来自 ${(0, secret_box_1.secretKeySource)()})`);
         }
     }
     async listSites(projectId) {

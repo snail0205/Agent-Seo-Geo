@@ -1,6 +1,7 @@
 import { Repository } from "typeorm";
 import { AiTask, AuditReport } from '../../entities';
 import { AiClientService } from '../../common/ai-client.service';
+import { TaskProgressService } from '../../common/task-progress.service';
 import { ProjectsService } from "../projects/projects.service";
 export interface AuditIssue {
     type: string;
@@ -30,7 +31,8 @@ export declare class AuditsService {
     private readonly tasks;
     private readonly ai;
     private readonly projects;
-    constructor(reports: Repository<AuditReport>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService);
+    private readonly progress;
+    constructor(reports: Repository<AuditReport>, tasks: Repository<AiTask>, ai: AiClientService, projects: ProjectsService, progress: TaskProgressService);
     list(projectId?: number): Promise<AuditReport[]>;
     findOne(id: number): Promise<AuditReport>;
     run(dto: {
@@ -38,6 +40,7 @@ export declare class AuditsService {
         url?: string;
         keyword?: string;
         project_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         reportId: number;
@@ -54,6 +57,7 @@ export declare class AuditsService {
         url?: string;
         keyword?: string;
         project_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         suggestions: RewriteSuggestion[];

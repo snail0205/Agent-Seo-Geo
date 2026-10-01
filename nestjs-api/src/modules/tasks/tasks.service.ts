@@ -138,6 +138,10 @@ export class TasksService {
   }
 
   private toView(row: AiTask) {
+    // 文章类任务在 output_json 里带了 article_id —— 任务中心据此直接在原地完成
+    // 「通过 / 驳回 / 回退」,不必让用户自己跳到文章库再找那一篇(PRD 7.4)。
+    const articleId = Number((row.outputJson as Record<string, unknown> | null)?.article_id)
+    const hasArticle = Number.isFinite(articleId) && articleId > 0
     return {
       id: row.id,
       taskType: row.taskType,
@@ -159,6 +163,20 @@ export class TasksService {
       updatedAt: row.updatedAt,
       startedAt: row.startedAt,
       finishedAt: row.finishedAt,
+      articleId: hasArticle ? articleId : null,
+      // 只有"卡在人工审核门"的任务才给动作菜单:终态任务再给按钮只会让人误点
+      review:
+        hasArticle && row.status === 'pending_review'
+          ? {
+              articleId,
+              endpoint: `/api/articles/${articleId}/review`,
+              actions: [
+                { action: 'approve', label: '通过', requiresNote: false },
+                { action: 'rollback', label: '回退到大纲', requiresNote: false },
+                { action: 'reject', label: '驳回', requiresNote: true },
+              ],
+            }
+          : null,
     }
   }
 }

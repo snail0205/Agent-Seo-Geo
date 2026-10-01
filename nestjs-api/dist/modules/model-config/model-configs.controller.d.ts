@@ -24,9 +24,9 @@ export declare class UpdateModelConfigDto {
 export declare class ModelConfigsController {
     private readonly configs;
     constructor(configs: ModelConfigsService);
-    list(capability?: string): Promise<import("../../entities").ModelConfig[]>;
-    create(dto: CreateModelConfigDto): Promise<import("../../entities").ModelConfig>;
-    update(id: number, dto: UpdateModelConfigDto): Promise<import("../../entities").ModelConfig>;
+    list(capability?: string): Promise<import("./model-configs.service").ModelConfigView[]>;
+    create(dto: CreateModelConfigDto): Promise<import("./model-configs.service").ModelConfigView>;
+    update(id: number, dto: UpdateModelConfigDto): Promise<import("./model-configs.service").ModelConfigView>;
     remove(id: number): Promise<{
         id: number;
         deleted: boolean;

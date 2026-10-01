@@ -109,23 +109,23 @@ export class CompetitorsService {
   }
 
   /** 抓取竞品页面并提取结构指标。失败时把错误写回该行,便于在列表里直接看到。 */
-  async analyze(id: number, keyword?: string) {
+  async analyze(id: number, keyword?: string, taskId?: number) {
     const row = await this.competitors.findOne({ where: { id }, relations: { project: true } })
     if (!row) throw new NotFoundException('竞品不存在')
 
-    const task = await this.tasks.save(
-      this.tasks.create({
-        taskType: 'competitor_analyze',
-        status: 'running',
-        stage: 'fetching',
-        inputJson: { competitor_id: row.id, url: row.url, keyword, project_id: row.project.id },
-        startedAt: new Date(),
-      }),
-    )
+    const task = taskId
+      ? { id: taskId }
+      : await this.progress.createRunning({
+          taskType: 'competitor_analyze',
+          stage: 'fetching',
+          inputJson: { competitor_id: row.id, url: row.url, keyword, project_id: row.project.id },
+        })
 
     const start = Date.now()
     try {
+      await this.progress.stage(task.id, 'fetching', 20, `抓取竞品页面:${row.url}`)
       const html = await fetchPageHtml(row.url)
+      await this.progress.stage(task.id, 'analyze', 60, '提取结构指标')
       const res = await this.ai.analyzeCompetitor({ html, url: row.url, keyword })
       const metrics = (res.data ?? {}) as CompetitorMetrics
 
@@ -139,7 +139,7 @@ export class CompetitorsService {
       row.lastAnalyzedAt = new Date()
       await this.competitors.save(row)
 
-      await this.tasks.update(task.id, {
+      await this.progress.finish(task.id, {
         status: 'completed',
         stage: 'done',
         outputJson: {
@@ -163,13 +163,7 @@ export class CompetitorsService {
       row.lastAnalyzedAt = new Date()
       await this.competitors.save(row)
 
-      await this.tasks.update(task.id, {
-        status: 'failed',
-        stage: null,
-        errorMessage: message,
-        durationMs: Date.now() - start,
-        finishedAt: new Date(),
-      })
+      await this.progress.fail(task.id, message, { durationMs: Date.now() - start })
       throw new BadRequestException(message)
     }
   }
@@ -238,7 +232,14 @@ export class CompetitorsService {
   }
 
   /** 自有页面 vs 竞品的内容缺口分析。竞品需先分析过(否则没有结构指标可对比)。 */
-  async gap(dto: { url?: string; html?: string; keyword?: string; competitor_ids?: number[]; project_id?: number }) {
+  async gap(dto: {
+    url?: string
+    html?: string
+    keyword?: string
+    competitor_ids?: number[]
+    project_id?: number
+    task_id?: number
+  }) {
     const project = dto.project_id
       ? await this.projects.findById(dto.project_id)
       : await this.projects.findOrCreateDefault()
@@ -258,24 +259,23 @@ export class CompetitorsService {
     const ownHtml = dto.html?.trim() || (dto.url ? await this.fetchOwn(dto.url) : '')
     if (!ownHtml) throw new BadRequestException('请提供自有页面的 URL 或 HTML')
 
-    const task = await this.tasks.save(
-      this.tasks.create({
-        taskType: 'competitor_gap',
-        status: 'running',
-        stage: 'llm_call',
-        inputJson: {
-          url: dto.url,
-          keyword: dto.keyword,
-          competitor_count: rows.length,
-          html_chars: ownHtml.length,
-          project_id: project.id,
-        },
-        startedAt: new Date(),
-      }),
-    )
+    const task = dto.task_id
+      ? { id: dto.task_id }
+      : await this.progress.createRunning({
+          taskType: 'competitor_gap',
+          stage: 'llm_call',
+          inputJson: {
+            url: dto.url,
+            keyword: dto.keyword,
+            competitor_count: rows.length,
+            html_chars: ownHtml.length,
+            project_id: project.id,
+          },
+        })
 
     const start = Date.now()
     try {
+      await this.progress.stage(task.id, 'llm_call', 40, `与 ${rows.length} 个竞品做内容缺口对比`)
       const res = await this.ai.competitorGap({
         ownHtml,
         ownUrl: dto.url,
@@ -299,13 +299,27 @@ export class CompetitorsService {
         model_error?: string | null
       }
 
-      await this.tasks.update(task.id, {
+      await this.progress.finish(task.id, {
         status: 'completed',
         stage: 'done',
         outputJson: {
           competitor_count: rows.length,
           gap_count: data.gaps?.length ?? 0,
           model_error: data.model_error ?? null,
+          // 异步执行时前端拿不到同步响应,只能回读任务 —— 所以完整结果必须落进
+          // output_json,否则"异步跑完了但看不到内容"。
+          result: {
+            keyword: dto.keyword ?? null,
+            own_url: dto.url ?? null,
+            own: data.own ?? null,
+            rivals: rows.map((r) => ({ id: r.id, url: r.url, domain: r.domain, label: r.label })),
+            comparison: data.comparison ?? [],
+            uncovered_headings: data.uncoveredHeadings ?? [],
+            gaps: data.gaps ?? [],
+            outline_additions: data.outlineAdditions ?? [],
+            recommendations: data.recommendations ?? [],
+            model_error: data.model_error ?? null,
+          },
         } as any,
         durationMs: Date.now() - start,
         traceId: res.trace_id ?? null,
@@ -333,12 +347,7 @@ export class CompetitorsService {
         modelError: data.model_error ?? null,
       }
     } catch (e) {
-      await this.tasks.update(task.id, {
-        status: 'failed',
-        stage: null,
-        errorMessage: e instanceof Error ? e.message : String(e),
-        finishedAt: new Date(),
-      })
+      await this.progress.fail(task.id, e)
       throw e
     }
   }

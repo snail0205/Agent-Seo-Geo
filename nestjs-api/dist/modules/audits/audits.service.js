@@ -19,6 +19,7 @@ const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
 const ai_client_service_1 = require("../../common/ai-client.service");
 const page_fetch_1 = require("../../common/page-fetch");
+const task_progress_service_1 = require("../../common/task-progress.service");
 const projects_service_1 = require("../projects/projects.service");
 const GEO_LABELS = [
     'answer_block',
@@ -51,11 +52,12 @@ function categoryScores(issues) {
     return scores;
 }
 let AuditsService = class AuditsService {
-    constructor(reports, tasks, ai, projects) {
+    constructor(reports, tasks, ai, projects, progress) {
         this.reports = reports;
         this.tasks = tasks;
         this.ai = ai;
         this.projects = projects;
+        this.progress = progress;
     }
     list(projectId) {
         const where = projectId ? { project: { id: projectId } } : {};
@@ -79,15 +81,18 @@ let AuditsService = class AuditsService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'page_audit',
-            status: 'running',
-            stage: 'scanning',
-            inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'page_audit',
+                stage: 'scanning',
+                inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
+            });
         try {
             const start = Date.now();
+            if (dto.url)
+                await this.progress.stage(task.id, 'fetching', 20, `抓取页面:${dto.url}`);
+            await this.progress.stage(task.id, 'scanning', 60, '结构扫描与规则评分');
             const res = await this.ai.auditPage({ html, url: dto.url, keyword: dto.keyword });
             const audit = (res.data ?? {});
             const issues = audit.issues ?? [];
@@ -97,11 +102,11 @@ let AuditsService = class AuditsService {
                 project,
                 url: dto.url ?? null,
                 auditType: 'page',
-                resultJson: { issues, suggestions: audit.suggestions ?? [], geo },
+                resultJson: { issues, suggestions: audit.suggestions ?? [], geo, categoryScores: categoryScores(issues) },
                 score,
                 geoScore: geo?.score ?? null,
             }));
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: { report_id: row.id, score, geo_score: geo?.score ?? null, issue_count: issues.length },
@@ -109,7 +114,7 @@ let AuditsService = class AuditsService {
                 traceId: res.trace_id ?? null,
                 fallbackCount: res.data?.fallback_count ?? 0,
                 finishedAt: new Date(),
-            });
+            }, `审计完成,得分 ${score}`);
             return {
                 taskId: task.id,
                 reportId: row.id,
@@ -123,12 +128,7 @@ let AuditsService = class AuditsService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -139,25 +139,27 @@ let AuditsService = class AuditsService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'audit_rewrite',
-            status: 'running',
-            stage: 'llm_call',
-            inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'audit_rewrite',
+                stage: 'llm_call',
+                inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
+            });
         try {
             const start = Date.now();
+            await this.progress.stage(task.id, 'llm_call', 40, '模型生成改写建议');
             const res = await this.ai.rewriteSuggestions({ html, url: dto.url, keyword: dto.keyword });
             const data = (res.data ?? {});
             const suggestions = data.suggestions ?? [];
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
                     suggestion_count: suggestions.length,
                     audit_score: data.audit_score ?? null,
                     model_error: data.model_error ?? null,
+                    suggestions,
                 },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
@@ -165,7 +167,7 @@ let AuditsService = class AuditsService {
                 modelProvider: data.provider ?? null,
                 modelName: data.model ?? null,
                 finishedAt: new Date(),
-            });
+            }, `${suggestions.length} 条改写建议`);
             return {
                 taskId: task.id,
                 suggestions,
@@ -178,12 +180,7 @@ let AuditsService = class AuditsService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -275,6 +272,7 @@ exports.AuditsService = AuditsService = __decorate([
     __metadata("design:paramtypes", [typeorm_2.Repository,
         typeorm_2.Repository,
         ai_client_service_1.AiClientService,
-        projects_service_1.ProjectsService])
+        projects_service_1.ProjectsService,
+        task_progress_service_1.TaskProgressService])
 ], AuditsService);
 //# sourceMappingURL=audits.service.js.map

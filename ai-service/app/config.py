@@ -30,6 +30,11 @@ class Settings(BaseSettings):
     fallback_llm_provider: str = "openai"
     # 服务间鉴权
     internal_api_token: str = "dev-internal-token"
+    # 凭据解密(与 NestJS 侧 secret-box.ts 同序):model_configs.api_key 是加密存储的,
+    # 外部 Provider 的调用发生在本服务,所以这里必须能解开。SECRET_KEY 为准,
+    # CMS_SECRET_KEY 是历史别名(改名会让已加密数据当场解不开,故保留)。
+    secret_key: str = ""
+    cms_secret_key: str = ""
     # 模型调用超时与重试
     llm_timeout_seconds: float = 120.0
     llm_max_retries: int = 1

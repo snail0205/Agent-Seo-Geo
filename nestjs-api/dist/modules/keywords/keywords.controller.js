@@ -16,6 +16,7 @@ exports.KeywordsController = exports.AnalyzeDto = exports.ExpandDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const tasks_service_1 = require("../tasks/tasks.service");
 const keywords_service_1 = require("./keywords.service");
 class ExpandDto {
     constructor() {
@@ -42,6 +43,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], ExpandDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], ExpandDto.prototype, "async", void 0);
 class AnalyzeDto {
 }
 exports.AnalyzeDto = AnalyzeDto;
@@ -51,17 +58,32 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], AnalyzeDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], AnalyzeDto.prototype, "async", void 0);
 let KeywordsController = class KeywordsController {
-    constructor(keywords) {
+    constructor(keywords, tasks) {
         this.keywords = keywords;
+        this.tasks = tasks;
+    }
+    enqueue(taskType, dto, projectId) {
+        const { async: _asyncFlag, ...payload } = dto;
+        return this.tasks.enqueue({ task_type: taskType, payload, project_id: projectId });
     }
     list(projectId) {
         return this.keywords.list(projectId ? Number(projectId) : undefined);
     }
     expand(dto) {
+        if (dto.async)
+            return this.enqueue('keyword_expand', { ...dto }, dto.project_id);
         return this.keywords.expand(dto.seed, dto.count, dto.project_id);
     }
     analyze(dto) {
+        if (dto.async)
+            return this.enqueue('keyword_analyze', { ...dto }, dto.project_id);
         return this.keywords.analyze(dto.project_id);
     }
 };
@@ -89,6 +111,7 @@ __decorate([
 ], KeywordsController.prototype, "analyze", null);
 exports.KeywordsController = KeywordsController = __decorate([
     (0, common_1.Controller)('keywords'),
-    __metadata("design:paramtypes", [keywords_service_1.KeywordsService])
+    __metadata("design:paramtypes", [keywords_service_1.KeywordsService,
+        tasks_service_1.TasksService])
 ], KeywordsController);
 //# sourceMappingURL=keywords.controller.js.map

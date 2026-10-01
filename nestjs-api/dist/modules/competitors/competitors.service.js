@@ -87,20 +87,22 @@ let CompetitorsService = class CompetitorsService {
         }));
         return this.toClient(row);
     }
-    async analyze(id, keyword) {
+    async analyze(id, keyword, taskId) {
         const row = await this.competitors.findOne({ where: { id }, relations: { project: true } });
         if (!row)
             throw new common_1.NotFoundException('竞品不存在');
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'competitor_analyze',
-            status: 'running',
-            stage: 'fetching',
-            inputJson: { competitor_id: row.id, url: row.url, keyword, project_id: row.project.id },
-            startedAt: new Date(),
-        }));
+        const task = taskId
+            ? { id: taskId }
+            : await this.progress.createRunning({
+                taskType: 'competitor_analyze',
+                stage: 'fetching',
+                inputJson: { competitor_id: row.id, url: row.url, keyword, project_id: row.project.id },
+            });
         const start = Date.now();
         try {
+            await this.progress.stage(task.id, 'fetching', 20, `抓取竞品页面:${row.url}`);
             const html = await (0, page_fetch_1.fetchPageHtml)(row.url);
+            await this.progress.stage(task.id, 'analyze', 60, '提取结构指标');
             const res = await this.ai.analyzeCompetitor({ html, url: row.url, keyword });
             const metrics = (res.data ?? {});
             row.status = 'analyzed';
@@ -112,7 +114,7 @@ let CompetitorsService = class CompetitorsService {
             row.errorMessage = null;
             row.lastAnalyzedAt = new Date();
             await this.competitors.save(row);
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -135,13 +137,7 @@ let CompetitorsService = class CompetitorsService {
             row.errorMessage = message;
             row.lastAnalyzedAt = new Date();
             await this.competitors.save(row);
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: message,
-                durationMs: Date.now() - start,
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, message, { durationMs: Date.now() - start });
             throw new common_1.BadRequestException(message);
         }
     }
@@ -214,21 +210,22 @@ let CompetitorsService = class CompetitorsService {
         const ownHtml = dto.html?.trim() || (dto.url ? await this.fetchOwn(dto.url) : '');
         if (!ownHtml)
             throw new common_1.BadRequestException('请提供自有页面的 URL 或 HTML');
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'competitor_gap',
-            status: 'running',
-            stage: 'llm_call',
-            inputJson: {
-                url: dto.url,
-                keyword: dto.keyword,
-                competitor_count: rows.length,
-                html_chars: ownHtml.length,
-                project_id: project.id,
-            },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'competitor_gap',
+                stage: 'llm_call',
+                inputJson: {
+                    url: dto.url,
+                    keyword: dto.keyword,
+                    competitor_count: rows.length,
+                    html_chars: ownHtml.length,
+                    project_id: project.id,
+                },
+            });
         const start = Date.now();
         try {
+            await this.progress.stage(task.id, 'llm_call', 40, `与 ${rows.length} 个竞品做内容缺口对比`);
             const res = await this.ai.competitorGap({
                 ownHtml,
                 ownUrl: dto.url,
@@ -240,13 +237,25 @@ let CompetitorsService = class CompetitorsService {
                 })),
             });
             const data = (res.data ?? {});
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
                     competitor_count: rows.length,
                     gap_count: data.gaps?.length ?? 0,
                     model_error: data.model_error ?? null,
+                    result: {
+                        keyword: dto.keyword ?? null,
+                        own_url: dto.url ?? null,
+                        own: data.own ?? null,
+                        rivals: rows.map((r) => ({ id: r.id, url: r.url, domain: r.domain, label: r.label })),
+                        comparison: data.comparison ?? [],
+                        uncovered_headings: data.uncoveredHeadings ?? [],
+                        gaps: data.gaps ?? [],
+                        outline_additions: data.outlineAdditions ?? [],
+                        recommendations: data.recommendations ?? [],
+                        model_error: data.model_error ?? null,
+                    },
                 },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
@@ -274,12 +283,7 @@ let CompetitorsService = class CompetitorsService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }

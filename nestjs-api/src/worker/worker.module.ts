@@ -5,6 +5,7 @@ import { KeywordsModule } from '../modules/keywords/keywords.module'
 import { SerpModule } from '../modules/serp/serp.module'
 import { CompetitorsModule } from '../modules/competitors/competitors.module'
 import { BacklinksModule } from '../modules/backlinks/backlins.module'
+import { AuditsModule } from '../modules/audits/audits.module'
 import { WorkerService } from './worker.service'
 
 /**
@@ -24,6 +25,7 @@ import { WorkerService } from './worker.service'
     SerpModule,
     CompetitorsModule,
     BacklinksModule,
+    AuditsModule,
   ],
   providers: [WorkerService],
   exports: [WorkerService],

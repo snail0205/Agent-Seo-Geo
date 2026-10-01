@@ -1,19 +1,24 @@
+import { TasksService } from '../tasks/tasks.service';
 import { AuditsService } from './audits.service';
 export declare class RunAuditDto {
     html?: string;
     url?: string;
     keyword?: string;
     project_id?: number;
+    async?: boolean;
 }
 export declare class RewriteAuditDto {
     html?: string;
     url?: string;
     keyword?: string;
     project_id?: number;
+    async?: boolean;
 }
 export declare class AuditsController {
     private readonly audits;
-    constructor(audits: AuditsService);
+    private readonly tasks;
+    constructor(audits: AuditsService, tasks: TasksService);
+    private enqueue;
     list(projectId?: string): Promise<import("../../entities").AuditReport[]>;
     geoSummary(projectId?: string): Promise<{
         totalAudits: number;
@@ -44,6 +49,13 @@ export declare class AuditsController {
     findOne(id: number): Promise<import("../../entities").AuditReport>;
     run(dto: RunAuditDto): Promise<{
         taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        taskId: number;
         reportId: number;
         url: string | null;
         score: number;
@@ -54,6 +66,13 @@ export declare class AuditsController {
         latencyMs: number;
     }>;
     rewrite(dto: RewriteAuditDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         suggestions: import("./audits.service").RewriteSuggestion[];
         model: string | null;

@@ -45,7 +45,22 @@ export declare class ArticlesService {
         reasons: import("../../common/ai-disclosure").TrustReason[];
         aiGenerated: boolean;
     }>;
+    private settleReviewTasks;
     approve(id: number, note?: string): Promise<Article>;
+    rollback(id: number, note?: string): Promise<Article>;
+    private static readonly OUTLINE_EDITABLE;
+    regenerateOutlineForArticle(id: number, dto?: {
+        intent?: string;
+        with_rag?: boolean;
+        task_id?: number;
+    }): Promise<{
+        articleId: number;
+        taskId: number;
+        outline: OutlineDraft;
+        model: any;
+        provider: any;
+        ragChunks: number;
+    }>;
     remove(id: number): Promise<{
         id: number;
     }>;
@@ -58,6 +73,9 @@ export declare class ArticlesService {
         intent?: string;
         project_id?: number;
         with_rag?: boolean;
+        persist?: boolean;
+        keyword_id?: number;
+        link_article_id?: number;
         task_id?: number;
     }): Promise<{
         taskId: number;
@@ -67,6 +85,8 @@ export declare class ArticlesService {
         model: any;
         provider: any;
         latencyMs: number;
+        articleId: number | null;
+        status: string | null;
     }>;
     private searchRagChunks;
     generateArticle(dto: {
@@ -108,6 +128,7 @@ export declare class ArticlesService {
         model?: string;
         project_id?: number;
         article_id?: number;
+        task_id?: number;
     }): Promise<{
         taskId: number;
         html: string;
@@ -167,6 +188,7 @@ export declare class ArticlesService {
             issues?: any[];
             suggestions?: string[];
         };
+        task_id?: number;
     }): Promise<{
         taskId: number;
         pendingReview: boolean;

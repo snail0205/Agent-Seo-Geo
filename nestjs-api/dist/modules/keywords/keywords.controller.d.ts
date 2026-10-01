@@ -1,17 +1,29 @@
+import { TasksService } from '../tasks/tasks.service';
 import { KeywordsService } from './keywords.service';
 export declare class ExpandDto {
     seed: string;
     count: number;
     project_id?: number;
+    async?: boolean;
 }
 export declare class AnalyzeDto {
     project_id?: number;
+    async?: boolean;
 }
 export declare class KeywordsController {
     private readonly keywords;
-    constructor(keywords: KeywordsService);
+    private readonly tasks;
+    constructor(keywords: KeywordsService, tasks: TasksService);
+    private enqueue;
     list(projectId?: string): Promise<import("../../entities").Keyword[]>;
     expand(dto: ExpandDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         projectId: number;
         keywords: {
@@ -36,7 +48,14 @@ export declare class KeywordsController {
         serpMessage: any;
     }>;
     analyze(dto: AnalyzeDto): Promise<{
-        taskId: null;
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        taskId: number | null;
         projectId: number;
         keywords: never[];
         model?: undefined;

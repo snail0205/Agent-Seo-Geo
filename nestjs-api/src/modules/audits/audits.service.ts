@@ -4,6 +4,7 @@ import { Repository } from "typeorm";
 import { AiTask, AuditReport } from '../../entities'
 import { AiClientService } from '../../common/ai-client.service'
 import { fetchPageHtml } from '../../common/page-fetch'
+import { TaskProgressService } from '../../common/task-progress.service'
 import { ProjectsService } from "../projects/projects.service";
 
 export interface AuditIssue {
@@ -73,6 +74,9 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
       @InjectRepository(AiTask) private readonly tasks: Repository<AiTask>,
       private readonly ai: AiClientService,
       private readonly projects: ProjectsService,
+      // 进度写入必须走 TaskProgressService:直接 tasks.update() 只改库、不广播,
+      // 异步任务的订阅者会永远停在"执行中"(PRD 4 要求进度可推送,不只是可查询)
+      private readonly progress: TaskProgressService,
     ) {}
 
     list(projectId?: number) {
@@ -91,7 +95,7 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
       return report
     }
 
-    async run(dto: { html?: string; url?: string; keyword?: string; project_id?: number }) {
+    async run(dto: { html?: string; url?: string; keyword?: string; project_id?: number; task_id?: number }) {
       const html = dto.html?.trim() || (dto.url ? await this.fetchHtml(dto.url) : '')
       if (!html) throw new BadRequestException('请提供 HTML 或可访问的 URL')
 
@@ -99,18 +103,20 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
         ? await this.projects.findById(dto.project_id)
         : await this.projects.findOrCreateDefault()
 
-      const task = await this.tasks.save(
-        this.tasks.create({
-          taskType: 'page_audit',
-          status: 'running',
-          stage: 'scanning',
-          inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
-          startedAt: new Date(),
-        }),
-      )
+      // 异步入队时复用队列里已建好的任务行(PRD 4:长耗时任务统一异步化),
+      // 同步调用才自建行。两种入口共用同一套落库与进度语义。
+      const task = dto.task_id
+        ? { id: dto.task_id }
+        : await this.progress.createRunning({
+            taskType: 'page_audit',
+            stage: 'scanning',
+            inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
+          })
 
       try {
         const start = Date.now()
+        if (dto.url) await this.progress.stage(task.id, 'fetching', 20, `抓取页面:${dto.url}`)
+        await this.progress.stage(task.id, 'scanning', 60, '结构扫描与规则评分')
         const res = await this.ai.auditPage({ html, url: dto.url, keyword: dto.keyword })
         const audit = (res.data ?? {}) as {
           score?: number
@@ -127,21 +133,27 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
             project,
             url: dto.url ?? null,
             auditType: 'page',
-            resultJson: { issues, suggestions: audit.suggestions ?? [], geo },
+            // categoryScores 也一并存:异步执行时前端是"提交任务 → 回读报告"两段式,
+            // 只存 issues 会让异步路径比同步路径少一块视图。
+            resultJson: { issues, suggestions: audit.suggestions ?? [], geo, categoryScores: categoryScores(issues) },
             score,
             geoScore: geo?.score ?? null,
           }),
         )
 
-        await this.tasks.update(task.id, {
-          status: 'completed',
-          stage: 'done',
-          outputJson: { report_id: row.id, score, geo_score: geo?.score ?? null, issue_count: issues.length } as any,
-          durationMs: Date.now() - start,
-          traceId: res.trace_id ?? null,
-          fallbackCount: res.data?.fallback_count ?? 0,
-          finishedAt: new Date(),
-        })
+        await this.progress.finish(
+          task.id,
+          {
+            status: 'completed',
+            stage: 'done',
+            outputJson: { report_id: row.id, score, geo_score: geo?.score ?? null, issue_count: issues.length } as any,
+            durationMs: Date.now() - start,
+            traceId: res.trace_id ?? null,
+            fallbackCount: res.data?.fallback_count ?? 0,
+            finishedAt: new Date(),
+          },
+          `审计完成,得分 ${score}`,
+        )
 
         return {
           taskId: task.id,
@@ -155,17 +167,12 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           latencyMs: res.duration_ms ?? Date.now() - start,
         }
       } catch (e) {
-        await this.tasks.update(task.id, {
-          status: 'failed',
-          stage: null,
-          errorMessage: e instanceof Error ? e.message : String(e),
-          finishedAt: new Date(),
-        })
+        await this.progress.fail(task.id, e)
         throw e
       }
     }
 
-    async rewrite(dto: { html?: string; url?: string; keyword?: string; project_id?: number }) {
+    async rewrite(dto: { html?: string; url?: string; keyword?: string; project_id?: number; task_id?: number }) {
         const html = dto.html?.trim() || (dto.url ? await this.fetchHtml(dto.url) : '')
         if (!html) throw new BadRequestException('请提供 HTML 或可访问的 URL')
 
@@ -173,17 +180,16 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           ? await this.projects.findById(dto.project_id)
           : await this.projects.findOrCreateDefault()
 
-        const task = await this.tasks.save(
-          this.tasks.create({
-            taskType: 'audit_rewrite',
-            status: 'running',
-            stage: 'llm_call',
-            inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
-            startedAt: new Date(),
-          }),
-        )
+        const task = dto.task_id
+          ? { id: dto.task_id }
+          : await this.progress.createRunning({
+              taskType: 'audit_rewrite',
+              stage: 'llm_call',
+              inputJson: { url: dto.url, keyword: dto.keyword, html_chars: html.length, project_id: project.id },
+            })
       try {
         const start = Date.now()
+        await this.progress.stage(task.id, 'llm_call', 40, '模型生成改写建议')
         const res = await this.ai.rewriteSuggestions({ html, url: dto.url, keyword: dto.keyword })
         const data = (res.data ?? {}) as {
           suggestions?: RewriteSuggestion[]
@@ -196,21 +202,27 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
         }
         const suggestions = data.suggestions ?? []
 
-        await this.tasks.update(task.id, {
-          status: 'completed',
-          stage: 'done',
-          outputJson: {
-            suggestion_count: suggestions.length,
-            audit_score: data.audit_score ?? null,
-            model_error: data.model_error ?? null,
-          } as any,
-          durationMs: Date.now() - start,
-          traceId: res.trace_id ?? null,
-          fallbackCount: res.data?.fallback_count ?? 0,
-          modelProvider: data.provider ?? null,
-          modelName: data.model ?? null,
-          finishedAt: new Date(),
-        })
+        await this.progress.finish(
+          task.id,
+          {
+            status: 'completed',
+            stage: 'done',
+            outputJson: {
+              suggestion_count: suggestions.length,
+              audit_score: data.audit_score ?? null,
+              model_error: data.model_error ?? null,
+              // 同 page_audit:异步路径要靠回读任务拿到建议本身
+              suggestions,
+            } as any,
+            durationMs: Date.now() - start,
+            traceId: res.trace_id ?? null,
+            fallbackCount: res.data?.fallback_count ?? 0,
+            modelProvider: data.provider ?? null,
+            modelName: data.model ?? null,
+            finishedAt: new Date(),
+          },
+          `${suggestions.length} 条改写建议`,
+        )
 
         return {
           taskId: task.id,
@@ -223,12 +235,7 @@ function categoryScores(issues: AuditIssue[]): Record<string, number> {
           issueCount: data.issue_count ?? 0,
         }
       } catch (e) {
-        await this.tasks.update(task.id, {
-          status: 'failed',
-          stage: null,
-          errorMessage: e instanceof Error ? e.message : String(e),
-          finishedAt: new Date(),
-        })
+        await this.progress.fail(task.id, e)
         throw e
       }
     }

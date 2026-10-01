@@ -6,6 +6,7 @@ import { KeywordsService } from '../modules/keywords/keywords.service'
 import { SerpService } from '../modules/serp/serp.service'
 import { CompetitorsService } from '../modules/competitors/competitors.service'
 import { BacklinksService } from '../modules/backlinks/backlinks.service'
+import { AuditsService } from '../modules/audits/audits.service'
 
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled']
 
@@ -51,6 +52,7 @@ export class WorkerService implements OnModuleDestroy {
     private readonly serp: SerpService,
     private readonly competitors: CompetitorsService,
     private readonly backlinks: BacklinksService,
+    private readonly audits: AuditsService,
   ) {}
 
   async start(): Promise<void> {
@@ -289,6 +291,69 @@ export class WorkerService implements OnModuleDestroy {
           payload.project_id ? Number(payload.project_id) : undefined,
           taskId,
         )
+        return
+      // ---------- 以下为"业务入口异步化"补齐的类型 ----------
+      // 此前只有通用 POST /api/tasks 能异步跑长任务,而审计/关键词分析/竞品/章节重生成
+      // 等入口只能同步阻塞请求;现在它们与生成任务走同一条队列。
+      case 'page_audit':
+        await this.audits.run({
+          html: payload.html ? String(payload.html) : undefined,
+          url: payload.url ? String(payload.url) : undefined,
+          keyword: payload.keyword ? String(payload.keyword) : undefined,
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        })
+        return
+      case 'audit_rewrite':
+        await this.audits.rewrite({
+          html: payload.html ? String(payload.html) : undefined,
+          url: payload.url ? String(payload.url) : undefined,
+          keyword: payload.keyword ? String(payload.keyword) : undefined,
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        })
+        return
+      case 'keyword_analyze':
+        await this.keywords.analyze(
+          payload.project_id ? Number(payload.project_id) : undefined,
+          taskId,
+        )
+        return
+      case 'competitor_analyze':
+        await this.competitors.analyze(
+          Number(payload.competitor_id),
+          payload.keyword ? String(payload.keyword) : undefined,
+          taskId,
+        )
+        return
+      case 'competitor_gap':
+        await this.competitors.gap({
+          ...(payload as Record<string, unknown>),
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        })
+        return
+      case 'article_outline_regen':
+        // 给已有文章重做大纲:article_id 必填(异步路径没有"当前编辑的文章"这个上下文)
+        await this.articles.regenerateOutlineForArticle(Number(payload.article_id), {
+          intent: payload.intent ? String(payload.intent) : undefined,
+          with_rag: !!payload.with_rag,
+          task_id: taskId,
+        })
+        return
+      case 'article_stage_regen':
+        await this.articles.regenerateStage({
+          ...(payload as Record<string, unknown>),
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        } as Parameters<ArticlesService['regenerateStage']>[0])
+        return
+      case 'article_pick':
+        await this.articles.pick({
+          ...(payload as Record<string, unknown>),
+          project_id: payload.project_id ? Number(payload.project_id) : undefined,
+          task_id: taskId,
+        } as Parameters<ArticlesService['pick']>[0])
         return
       default:
         throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`)

@@ -14,6 +14,7 @@ const keywords_module_1 = require("../modules/keywords/keywords.module");
 const serp_module_1 = require("../modules/serp/serp.module");
 const competitors_module_1 = require("../modules/competitors/competitors.module");
 const backlins_module_1 = require("../modules/backlinks/backlins.module");
+const audits_module_1 = require("../modules/audits/audits.module");
 const worker_service_1 = require("./worker.service");
 let WorkerModule = class WorkerModule {
 };
@@ -27,6 +28,7 @@ exports.WorkerModule = WorkerModule = __decorate([
             serp_module_1.SerpModule,
             competitors_module_1.CompetitorsModule,
             backlins_module_1.BacklinksModule,
+            audits_module_1.AuditsModule,
         ],
         providers: [worker_service_1.WorkerService],
         exports: [worker_service_1.WorkerService],

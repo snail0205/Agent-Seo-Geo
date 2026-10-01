@@ -13,10 +13,11 @@ var __param = (this && this.__param) || function (paramIndex, decorator) {
 };
 var _a;
 Object.defineProperty(exports, "__esModule", { value: true });
-exports.ArticlesController = exports.PublishDto = exports.AdjustConfidenceDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagClearDto = exports.RagSourceDeleteDto = exports.RagIndexTextDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
+exports.ArticlesController = exports.PublishDto = exports.AdjustConfidenceDto = exports.RegenerateOutlineDto = exports.ArticleReviewDto = exports.ReviewActionDto = exports.UpdateArticleDto = exports.RagClearDto = exports.RagSourceDeleteDto = exports.RagIndexTextDto = exports.RagIndexDto = exports.GeoEnhanceDto = exports.PickArticleDto = exports.CompareArticleDto = exports.CompareModelDto = exports.RegenerateStageDto = exports.GenerateArticleDto = exports.OutlineDto = void 0;
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const tasks_service_1 = require("../tasks/tasks.service");
 const articles_service_1 = require("./articles.service");
 class OutlineDto {
 }
@@ -42,6 +43,24 @@ __decorate([
     (0, class_transformer_1.Type)(() => Boolean),
     __metadata("design:type", Boolean)
 ], OutlineDto.prototype, "with_rag", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], OutlineDto.prototype, "async", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], OutlineDto.prototype, "persist", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Number),
+    (0, class_validator_1.IsInt)(),
+    __metadata("design:type", Number)
+], OutlineDto.prototype, "keyword_id", void 0);
 class GenerateArticleDto {
 }
 exports.GenerateArticleDto = GenerateArticleDto;
@@ -81,6 +100,12 @@ __decorate([
     (0, class_transformer_1.Type)(() => Boolean),
     __metadata("design:type", Boolean)
 ], GenerateArticleDto.prototype, "with_rag", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GenerateArticleDto.prototype, "async", void 0);
 class RegenerateStageDto {
 }
 exports.RegenerateStageDto = RegenerateStageDto;
@@ -130,6 +155,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RegenerateStageDto.prototype, "article_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RegenerateStageDto.prototype, "async", void 0);
 class CompareModelDto {
 }
 exports.CompareModelDto = CompareModelDto;
@@ -177,6 +208,12 @@ __decorate([
     (0, class_transformer_1.Type)(() => CompareModelDto),
     __metadata("design:type", Array)
 ], CompareArticleDto.prototype, "models", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], CompareArticleDto.prototype, "async", void 0);
 class PickArticleDto {
 }
 exports.PickArticleDto = PickArticleDto;
@@ -219,6 +256,12 @@ __decorate([
     (0, class_validator_1.IsObject)(),
     __metadata("design:type", Object)
 ], PickArticleDto.prototype, "seo", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], PickArticleDto.prototype, "async", void 0);
 class GeoEnhanceDto {
 }
 exports.GeoEnhanceDto = GeoEnhanceDto;
@@ -253,6 +296,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], GeoEnhanceDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GeoEnhanceDto.prototype, "async", void 0);
 class RagIndexDto {
 }
 exports.RagIndexDto = RagIndexDto;
@@ -268,6 +317,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RagIndexDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RagIndexDto.prototype, "async", void 0);
 class RagIndexTextDto {
 }
 exports.RagIndexTextDto = RagIndexTextDto;
@@ -287,6 +342,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RagIndexTextDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RagIndexTextDto.prototype, "async", void 0);
 class RagSourceDeleteDto {
 }
 exports.RagSourceDeleteDto = RagSourceDeleteDto;
@@ -336,6 +397,38 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], ReviewActionDto.prototype, "note", void 0);
+class ArticleReviewDto {
+}
+exports.ArticleReviewDto = ArticleReviewDto;
+__decorate([
+    (0, class_validator_1.IsIn)(['approve', 'reject', 'rollback']),
+    __metadata("design:type", String)
+], ArticleReviewDto.prototype, "action", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], ArticleReviewDto.prototype, "note", void 0);
+class RegenerateOutlineDto {
+}
+exports.RegenerateOutlineDto = RegenerateOutlineDto;
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_validator_1.IsString)(),
+    __metadata("design:type", String)
+], RegenerateOutlineDto.prototype, "intent", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RegenerateOutlineDto.prototype, "with_rag", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RegenerateOutlineDto.prototype, "async", void 0);
 class AdjustConfidenceDto {
 }
 exports.AdjustConfidenceDto = AdjustConfidenceDto;
@@ -361,8 +454,13 @@ __decorate([
     __metadata("design:type", String)
 ], PublishDto.prototype, "url", void 0);
 let ArticlesController = class ArticlesController {
-    constructor(articles) {
+    constructor(articles, tasks) {
         this.articles = articles;
+        this.tasks = tasks;
+    }
+    enqueue(taskType, dto, projectId) {
+        const { async: _asyncFlag, ...payload } = dto;
+        return this.tasks.enqueue({ task_type: taskType, payload, project_id: projectId });
     }
     list(projectId) {
         return this.articles.list(projectId ? Number(projectId) : undefined);
@@ -371,27 +469,43 @@ let ArticlesController = class ArticlesController {
         return this.articles.findOne(id);
     }
     outline(dto) {
+        if (dto.async)
+            return this.enqueue('outline_generate', { ...dto }, dto.project_id);
         return this.articles.generateOutline(dto);
     }
     create(dto) {
+        if (dto.async)
+            return this.enqueue('article_generate', { ...dto }, dto.project_id);
         return this.articles.generateArticle(dto);
     }
     compare(dto) {
+        if (dto.async)
+            return this.enqueue('article_compare', { ...dto }, dto.project_id);
         return this.articles.compare(dto);
     }
     pick(dto) {
+        if (dto.async)
+            return this.enqueue('article_pick', { ...dto }, dto.project_id);
         return this.articles.pick(dto);
     }
     regenerateStage(dto) {
+        if (dto.async)
+            return this.enqueue('article_stage_regen', { ...dto }, dto.project_id);
         return this.articles.regenerateStage(dto);
     }
     geoEnhance(dto) {
+        if (dto.async)
+            return this.enqueue('geo_enhance', { ...dto }, dto.project_id);
         return this.articles.geoEnhance(dto);
     }
     ragIndex(dto) {
+        if (dto.async)
+            return this.enqueue('rag_index', { ...dto }, dto.project_id);
         return this.articles.ragIndex(dto);
     }
     ragIndexText(dto) {
+        if (dto.async)
+            return this.enqueue('rag_index', { ...dto }, dto.project_id);
         return this.articles.ragIndexText(dto);
     }
     ragDeleteSource(dto) {
@@ -417,6 +531,27 @@ let ArticlesController = class ArticlesController {
     }
     reject(id, dto) {
         return this.articles.reject(id, dto.note ?? '');
+    }
+    review(id, dto) {
+        switch (dto.action) {
+            case 'approve':
+                return this.articles.approve(id, dto.note);
+            case 'reject':
+                return this.articles.reject(id, dto.note ?? '');
+            case 'rollback':
+                return this.articles.rollback(id, dto.note);
+            default:
+                throw new common_1.BadRequestException(`不支持的审核动作: ${String(dto.action)}`);
+        }
+    }
+    rollback(id, dto) {
+        return this.articles.rollback(id, dto.note);
+    }
+    regenerateOutline(id, dto) {
+        if (dto.async) {
+            return this.enqueue('article_outline_regen', { article_id: id, intent: dto.intent, with_rag: dto.with_rag });
+        }
+        return this.articles.regenerateOutlineForArticle(id, dto);
     }
     adjustConfidence(id, dto, req) {
         return this.articles.adjustConfidence(id, dto, req.user?.email ?? null);
@@ -556,6 +691,30 @@ __decorate([
     __metadata("design:returntype", void 0)
 ], ArticlesController.prototype, "reject", null);
 __decorate([
+    (0, common_1.Post)(':id/review'),
+    __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, ArticleReviewDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "review", null);
+__decorate([
+    (0, common_1.Post)(':id/rollback'),
+    __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, ReviewActionDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "rollback", null);
+__decorate([
+    (0, common_1.Post)(':id/outline'),
+    __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
+    __param(1, (0, common_1.Body)()),
+    __metadata("design:type", Function),
+    __metadata("design:paramtypes", [Number, RegenerateOutlineDto]),
+    __metadata("design:returntype", void 0)
+], ArticlesController.prototype, "regenerateOutline", null);
+__decorate([
     (0, common_1.Post)(':id/confidence'),
     __param(0, (0, common_1.Param)('id', common_1.ParseIntPipe)),
     __param(1, (0, common_1.Body)()),
@@ -574,6 +733,7 @@ __decorate([
 ], ArticlesController.prototype, "publish", null);
 exports.ArticlesController = ArticlesController = __decorate([
     (0, common_1.Controller)('articles'),
-    __metadata("design:paramtypes", [articles_service_1.ArticlesService])
+    __metadata("design:paramtypes", [articles_service_1.ArticlesService,
+        tasks_service_1.TasksService])
 ], ArticlesController);
 //# sourceMappingURL=articles.controller.js.map

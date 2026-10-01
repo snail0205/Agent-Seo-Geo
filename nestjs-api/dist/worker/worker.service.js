@@ -19,11 +19,12 @@ const keywords_service_1 = require("../modules/keywords/keywords.service");
 const serp_service_1 = require("../modules/serp/serp.service");
 const competitors_service_1 = require("../modules/competitors/competitors.service");
 const backlinks_service_1 = require("../modules/backlinks/backlinks.service");
+const audits_service_1 = require("../modules/audits/audits.service");
 const TERMINAL = ['completed', 'failed', 'pending_review', 'canceled'];
 const NO_RETRY_TYPES = new Set(['competitor_analyze_all', 'backlink_check']);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 let WorkerService = WorkerService_1 = class WorkerService {
-    constructor(queue, progress, articles, keywords, serp, competitors, backlinks) {
+    constructor(queue, progress, articles, keywords, serp, competitors, backlinks, audits) {
         this.queue = queue;
         this.progress = progress;
         this.articles = articles;
@@ -31,6 +32,7 @@ let WorkerService = WorkerService_1 = class WorkerService {
         this.serp = serp;
         this.competitors = competitors;
         this.backlinks = backlinks;
+        this.audits = audits;
         this.logger = new common_1.Logger(WorkerService_1.name);
         this.workerId = process.env.WORKER_ID || 'worker-1';
         this.concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2));
@@ -221,6 +223,58 @@ let WorkerService = WorkerService_1 = class WorkerService {
             case 'backlink_check':
                 await this.backlinks.check(Array.isArray(payload.ids) ? payload.ids : undefined, payload.project_id ? Number(payload.project_id) : undefined, taskId);
                 return;
+            case 'page_audit':
+                await this.audits.run({
+                    html: payload.html ? String(payload.html) : undefined,
+                    url: payload.url ? String(payload.url) : undefined,
+                    keyword: payload.keyword ? String(payload.keyword) : undefined,
+                    project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                    task_id: taskId,
+                });
+                return;
+            case 'audit_rewrite':
+                await this.audits.rewrite({
+                    html: payload.html ? String(payload.html) : undefined,
+                    url: payload.url ? String(payload.url) : undefined,
+                    keyword: payload.keyword ? String(payload.keyword) : undefined,
+                    project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                    task_id: taskId,
+                });
+                return;
+            case 'keyword_analyze':
+                await this.keywords.analyze(payload.project_id ? Number(payload.project_id) : undefined, taskId);
+                return;
+            case 'competitor_analyze':
+                await this.competitors.analyze(Number(payload.competitor_id), payload.keyword ? String(payload.keyword) : undefined, taskId);
+                return;
+            case 'competitor_gap':
+                await this.competitors.gap({
+                    ...payload,
+                    project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                    task_id: taskId,
+                });
+                return;
+            case 'article_outline_regen':
+                await this.articles.regenerateOutlineForArticle(Number(payload.article_id), {
+                    intent: payload.intent ? String(payload.intent) : undefined,
+                    with_rag: !!payload.with_rag,
+                    task_id: taskId,
+                });
+                return;
+            case 'article_stage_regen':
+                await this.articles.regenerateStage({
+                    ...payload,
+                    project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                    task_id: taskId,
+                });
+                return;
+            case 'article_pick':
+                await this.articles.pick({
+                    ...payload,
+                    project_id: payload.project_id ? Number(payload.project_id) : undefined,
+                    task_id: taskId,
+                });
+                return;
             default:
                 throw new Error(`未知任务类型: ${taskType}(worker 未实现对应 handler)`);
         }
@@ -235,6 +289,7 @@ exports.WorkerService = WorkerService = WorkerService_1 = __decorate([
         keywords_service_1.KeywordsService,
         serp_service_1.SerpService,
         competitors_service_1.CompetitorsService,
-        backlinks_service_1.BacklinksService])
+        backlinks_service_1.BacklinksService,
+        audits_service_1.AuditsService])
 ], WorkerService);
 //# sourceMappingURL=worker.service.js.map

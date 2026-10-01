@@ -11,6 +11,7 @@ var __metadata = (this && this.__metadata) || function (k, v) {
 var __param = (this && this.__param) || function (paramIndex, decorator) {
     return function (target, key) { decorator(target, key, paramIndex); }
 };
+var ArticlesService_1;
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.ArticlesService = void 0;
 const common_1 = require("@nestjs/common");
@@ -22,13 +23,20 @@ const task_progress_service_1 = require("../../common/task-progress.service");
 const ai_disclosure_1 = require("../../common/ai-disclosure");
 const projects_service_1 = require("../projects/projects.service");
 const REVIEW_FLOW = {
-    draft: ['in_review'],
-    rejected: ['in_review'],
-    in_review: ['approved', 'rejected'],
-    approved: ['published'],
+    outline_review: ['draft', 'rejected'],
+    draft: ['in_review', 'outline_review'],
+    rejected: ['in_review', 'outline_review'],
+    in_review: ['approved', 'rejected', 'outline_review'],
+    approved: ['published', 'in_review'],
     published: ['published'],
 };
-let ArticlesService = class ArticlesService {
+const ROLLBACK_TARGET = {
+    draft: 'outline_review',
+    rejected: 'outline_review',
+    in_review: 'outline_review',
+    approved: 'in_review',
+};
+let ArticlesService = ArticlesService_1 = class ArticlesService {
     constructor(articles, tasks, revisions, ai, projects, progress) {
         this.articles = articles;
         this.tasks = tasks;
@@ -131,8 +139,43 @@ let ArticlesService = class ArticlesService {
             aiGenerated: article.aiGenerated,
         };
     }
+    async settleReviewTasks(articleId, decision) {
+        try {
+            await this.tasks
+                .createQueryBuilder()
+                .update(entities_1.AiTask)
+                .set({
+                status: 'completed',
+                stage: `review_${decision}`,
+                finishedAt: new Date(),
+                updatedAt: new Date(),
+            })
+                .where('status = :pending', { pending: 'pending_review' })
+                .andWhere("output_json->>'article_id' = :articleId", { articleId: String(articleId) })
+                .execute();
+        }
+        catch (e) {
+            console.warn(`审核任务收尾失败 article=${articleId}: ${e}`);
+        }
+    }
     async approve(id, note) {
         const article = await this.findOne(id);
+        if (article.status === 'outline_review') {
+            this.assertTransition(article, '确认大纲', 'draft');
+            await this.articles.update(id, {
+                status: 'draft',
+                reviewedAt: new Date(),
+                reviewNotes: note?.trim() || article.reviewNotes,
+            });
+            await this.recordRevision({
+                articleId: id,
+                projectId: article.project?.id ?? null,
+                kind: 'outline_approve',
+                notes: note?.trim() || '大纲确认通过',
+            });
+            await this.settleReviewTasks(id, 'outline_approved');
+            return this.findOne(id);
+        }
         this.assertTransition(article, '审核通过', 'approved');
         await this.articles.update(id, {
             status: 'approved',
@@ -140,7 +183,63 @@ let ArticlesService = class ArticlesService {
             reviewedAt: new Date(),
         });
         await this.adjustConfidenceFor(id, 'human_reviewed', { actor: note?.trim() ? `审核人:${note.trim()}` : null });
+        await this.settleReviewTasks(id, 'approved');
         return this.findOne(id);
+    }
+    async rollback(id, note) {
+        const article = await this.findOne(id);
+        const target = ROLLBACK_TARGET[article.status];
+        if (!target) {
+            throw new common_1.BadRequestException(`当前状态「${article.status}」没有可回退的上一节点`);
+        }
+        this.assertTransition(article, '回退', target);
+        await this.articles.update(id, {
+            status: target,
+            reviewNotes: note?.trim() || article.reviewNotes,
+        });
+        await this.recordRevision({
+            articleId: id,
+            projectId: article.project?.id ?? null,
+            kind: 'rollback',
+            notes: `${article.status} → ${target}${note?.trim() ? ` · ${note.trim()}` : ''}`,
+        });
+        await this.settleReviewTasks(id, `rolled_back_to_${target}`);
+        return this.findOne(id);
+    }
+    async regenerateOutlineForArticle(id, dto = {}) {
+        const article = await this.findOne(id);
+        if (!ArticlesService_1.OUTLINE_EDITABLE.has(article.status)) {
+            throw new common_1.BadRequestException(`当前状态「${article.status}」不允许重做大纲(仅 ${[...ArticlesService_1.OUTLINE_EDITABLE].join(' / ')})`);
+        }
+        const keyword = article.keyword?.keyword ?? article.title ?? '';
+        if (!keyword.trim())
+            throw new common_1.BadRequestException('文章既无关联关键词也无标题,无法重做大纲');
+        const result = await this.generateOutline({
+            keyword,
+            intent: dto.intent,
+            project_id: article.project?.id,
+            with_rag: dto.with_rag,
+            task_id: dto.task_id,
+            link_article_id: id,
+        });
+        await this.articles.update(id, {
+            outlineJson: result.outline,
+            title: result.outline.title || article.title,
+        });
+        await this.recordRevision({
+            articleId: id,
+            projectId: article.project?.id ?? null,
+            kind: 'outline_regenerate',
+            notes: `重做大纲(${result.outline.sections?.length ?? 0} 节,rag_chunks=${result.ragChunks})`,
+        });
+        return {
+            articleId: id,
+            taskId: result.taskId,
+            outline: result.outline,
+            model: result.model,
+            provider: result.provider,
+            ragChunks: result.ragChunks,
+        };
     }
     async remove(id) {
         const article = await this.findOne(id);
@@ -164,6 +263,7 @@ let ArticlesService = class ArticlesService {
         this.assertTransition(article, '驳回', 'rejected');
         if (!note?.trim())
             throw new common_1.BadRequestException('驳回必须填写审核意见');
+        const fromOutline = article.status === 'outline_review';
         await this.articles.update(id, {
             status: 'rejected',
             reviewNotes: note.trim(),
@@ -172,9 +272,10 @@ let ArticlesService = class ArticlesService {
         await this.recordRevision({
             articleId: id,
             projectId: article.project?.id ?? null,
-            kind: 'status_reject',
+            kind: fromOutline ? 'outline_reject' : 'status_reject',
             notes: note.trim(),
         });
+        await this.settleReviewTasks(id, fromOutline ? 'outline_rejected' : 'rejected');
         return this.findOne(id);
     }
     async publish(id, url) {
@@ -225,10 +326,28 @@ let ArticlesService = class ArticlesService {
             await this.progress.stage(task.id, 'llm_call', 45, '模型生成大纲');
             const res = await this.ai.generateOutline(dto.keyword, dto.intent, contextChunks);
             const outline = res.data.outline;
+            let outlineArticleId = null;
+            if (dto.persist) {
+                const row = await this.articles.save(this.articles.create({
+                    project,
+                    keyword: dto.keyword_id ? { id: dto.keyword_id } : null,
+                    title: outline.title || dto.keyword,
+                    outlineJson: outline,
+                    status: 'outline_review',
+                    aiGenerated: false,
+                }));
+                outlineArticleId = row.id;
+            }
             await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
-                outputJson: { title: outline.title, section_count: outline.sections?.length ?? 0, rag_chunks: ragChunks },
+                outputJson: {
+                    title: outline.title,
+                    section_count: outline.sections?.length ?? 0,
+                    rag_chunks: ragChunks,
+                    ...(outlineArticleId ? { article_id: outlineArticleId } : {}),
+                    ...(dto.link_article_id ? { article_id: dto.link_article_id, regenerated: true } : {}),
+                },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
                 fallbackCount: res.data?.fallback_count ?? 0,
@@ -243,6 +362,8 @@ let ArticlesService = class ArticlesService {
                 model: res.data.model ?? null,
                 provider: res.data.provider ?? null,
                 latencyMs: res.duration_ms ?? Date.now() - start,
+                articleId: outlineArticleId ?? dto.link_article_id ?? null,
+                status: outlineArticleId ? 'outline_review' : null,
             };
         }
         catch (e) {
@@ -312,8 +433,11 @@ let ArticlesService = class ArticlesService {
             catch {
                 await this.progress.stage(task.id, 'seo_check_failed', 85, 'SEO 自检失败,保留已生成正文');
             }
-            await this.articles.update(row.id, { seoScore: selfCheck.score });
             const pendingReview = selfCheck.score != null && selfCheck.score < 80;
+            await this.articles.update(row.id, {
+                seoScore: selfCheck.score,
+                ...(pendingReview ? { status: 'in_review' } : {}),
+            });
             const fragments = Array.isArray(res.data.fragments) ? res.data.fragments : null;
             const degraded = Array.isArray(res.data.degraded) ? res.data.degraded : [];
             const trust = (0, ai_disclosure_1.scoreTrust)({
@@ -385,13 +509,13 @@ let ArticlesService = class ArticlesService {
         const project = dto.project_id
             ? await this.projects.findById(dto.project_id)
             : await this.projects.findOrCreateDefault();
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'article_stage_regen',
-            status: 'running',
-            stage: dto.with_rag ? 'rag_search' : 'llm_call',
-            inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, with_rag: !!dto.with_rag, project_id: project.id },
-            startedAt: new Date(),
-        }));
+        const task = dto.task_id
+            ? { id: dto.task_id }
+            : await this.progress.createRunning({
+                taskType: 'article_stage_regen',
+                stage: dto.with_rag ? 'rag_search' : 'llm_call',
+                inputJson: { keyword: dto.keyword, stage_key: dto.stage_key, with_rag: !!dto.with_rag, project_id: project.id },
+            });
         try {
             const start = Date.now();
             let contextChunks = (dto.context_chunks ?? []).slice();
@@ -400,7 +524,7 @@ let ArticlesService = class ArticlesService {
                 const r = await this.searchRagChunks(project, dto.keyword);
                 contextChunks = r.chunks;
                 ragChunks = r.count;
-                await this.tasks.update(task.id, { stage: 'llm_call' });
+                await this.progress.stage(task.id, 'llm_call', 50, '重新生成该章节');
             }
             const res = await this.ai.regenerateStage({
                 keyword: dto.keyword,
@@ -412,7 +536,7 @@ let ArticlesService = class ArticlesService {
             });
             const data = (res.data ?? {});
             const ok = data.status === 'ok';
-            await this.tasks.update(task.id, {
+            await this.progress.finish(task.id, {
                 status: 'completed',
                 stage: 'done',
                 outputJson: {
@@ -421,6 +545,9 @@ let ArticlesService = class ArticlesService {
                     retries: data.retries ?? 0,
                     html_chars: data.html?.length ?? 0,
                     rag_chunks: ragChunks,
+                    html: data.html ?? '',
+                    error: ok ? null : (data.error ?? '重新生成失败'),
+                    article_id: dto.article_id ?? null,
                 },
                 durationMs: Date.now() - start,
                 traceId: res.trace_id ?? null,
@@ -450,12 +577,7 @@ let ArticlesService = class ArticlesService {
             };
         }
         catch (e) {
-            await this.tasks.update(task.id, {
-                status: 'failed',
-                stage: null,
-                errorMessage: e instanceof Error ? e.message : String(e),
-                finishedAt: new Date(),
-            });
+            await this.progress.fail(task.id, e);
             throw e;
         }
     }
@@ -572,7 +694,7 @@ let ArticlesService = class ArticlesService {
             title,
             contentHtml: dto.html,
             outlineJson: dto.outline,
-            status: 'draft',
+            status: (dto.seo?.score != null && dto.seo.score < 80) ? 'in_review' : 'draft',
             modelProvider: dto.provider,
             modelName: dto.model,
             seoScore: dto.seo?.score ?? null,
@@ -581,11 +703,9 @@ let ArticlesService = class ArticlesService {
             confidenceReasons: trust.reasons,
         }));
         const pendingReview = dto.seo?.score != null && dto.seo.score < 80;
-        const task = await this.tasks.save(this.tasks.create({
-            taskType: 'article_pick',
+        const finalTask = {
             status: pendingReview ? 'pending_review' : 'completed',
             stage: pendingReview ? 'seo_check' : 'done',
-            inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, project_id: project.id },
             outputJson: {
                 article_id: row.id,
                 title,
@@ -598,9 +718,22 @@ let ArticlesService = class ArticlesService {
             },
             modelProvider: dto.provider,
             modelName: dto.model,
-            startedAt: new Date(),
             finishedAt: new Date(),
-        }));
+        };
+        let task;
+        if (dto.task_id) {
+            await this.progress.finish(dto.task_id, finalTask, '已采纳所选版本');
+            task = { id: dto.task_id };
+        }
+        else {
+            const created = await this.progress.createRunning({
+                taskType: 'article_pick',
+                stage: 'pick',
+                inputJson: { keyword: dto.keyword, sections: dto.outline.sections?.length ?? 0, project_id: project.id },
+            });
+            await this.progress.finish(created.id, finalTask, '已采纳所选版本');
+            task = created;
+        }
         return {
             taskId: task.id,
             pendingReview,
@@ -808,7 +941,8 @@ let ArticlesService = class ArticlesService {
     }
 };
 exports.ArticlesService = ArticlesService;
-exports.ArticlesService = ArticlesService = __decorate([
+ArticlesService.OUTLINE_EDITABLE = new Set(['outline_review', 'draft', 'rejected']);
+exports.ArticlesService = ArticlesService = ArticlesService_1 = __decorate([
     (0, common_1.Injectable)(),
     __param(0, (0, typeorm_1.InjectRepository)(entities_1.Article)),
     __param(1, (0, typeorm_1.InjectRepository)(entities_1.AiTask)),

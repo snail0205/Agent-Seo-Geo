@@ -19,7 +19,8 @@ env:
   NODE_VERSION: '24'
   # 桩服务用的内部令牌;真机由 .env 提供,CI 里显式给出
   INTERNAL_API_TOKEN: dev-internal-token
-  CMS_SECRET_KEY: ci-cms-secret-key-0123456789ab
+  # 凭据加密密钥(PRD 11):CI 用固定测试值,校验脚本会断言密钥确实以密文落库
+  SECRET_KEY: ci-secret-key-0123456789abcdef
   AI_SERVICE_URL: http://127.0.0.1:8100
   PUBLIC_BASE_URL: http://localhost:3000
   # 全新库里没有任何用户,登录态由这个引导账号创建(密码需 ≥8 位)

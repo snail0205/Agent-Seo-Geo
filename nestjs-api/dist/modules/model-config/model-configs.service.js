@@ -17,14 +17,16 @@ const common_1 = require("@nestjs/common");
 const typeorm_1 = require("@nestjs/typeorm");
 const typeorm_2 = require("typeorm");
 const entities_1 = require("../../entities");
+const secret_box_1 = require("../../common/secret-box");
 const CAPABILITIES = ['chat', 'embed'];
 let ModelConfigsService = class ModelConfigsService {
     constructor(configs) {
         this.configs = configs;
     }
-    list(capability) {
+    async list(capability) {
         const where = capability ? { capability } : {};
-        return this.configs.find({ where, order: { id: 'DESC' } });
+        const rows = await this.configs.find({ where, order: { id: 'DESC' } });
+        return rows.map((row) => this.toView(row));
     }
     async create(dto) {
         const capability = (dto.capability ?? 'chat').toLowerCase();
@@ -37,7 +39,7 @@ let ModelConfigsService = class ModelConfigsService {
             provider: dto.provider,
             modelName: dto.model_name,
             baseUrl: dto.base_url ?? null,
-            apiKey: dto.api_key ?? null,
+            apiKey: this.encryptOrFail(dto.api_key),
             capability,
             temperature: dto.temperature ?? 0.7,
             maxTokens: dto.max_tokens ?? 2048,
@@ -46,7 +48,7 @@ let ModelConfigsService = class ModelConfigsService {
         });
         if (row.isDefault)
             await this.clearDefaultExclusive(capability);
-        return this.configs.save(row);
+        return this.toView(await this.configs.save(row));
     }
     async update(id, dto) {
         const row = await this.configs.findOne({ where: { id } });
@@ -64,8 +66,9 @@ let ModelConfigsService = class ModelConfigsService {
         }
         if (dto.base_url !== undefined)
             row.baseUrl = dto.base_url;
-        if (dto.api_key !== undefined)
-            row.apiKey = dto.api_key;
+        if (dto.api_key !== undefined) {
+            row.apiKey = dto.api_key === '' ? null : this.encryptOrFail(dto.api_key);
+        }
         if (dto.capability)
             row.capability = capability;
         if (dto.temperature !== undefined)
@@ -81,7 +84,7 @@ let ModelConfigsService = class ModelConfigsService {
         else if (dto.is_default === false) {
             row.isDefault = false;
         }
-        return this.configs.save(row);
+        return this.toView(await this.configs.save(row));
     }
     async remove(id) {
         const row = await this.configs.findOne({ where: { id } });
@@ -89,6 +92,32 @@ let ModelConfigsService = class ModelConfigsService {
             throw new common_1.NotFoundException('模型配置不存在');
         await this.configs.delete(id);
         return { id, deleted: true };
+    }
+    encryptOrFail(plain) {
+        try {
+            return (0, secret_box_1.encryptSecret)(plain);
+        }
+        catch (e) {
+            if (e instanceof secret_box_1.SecretKeyMissingError)
+                throw new common_1.ServiceUnavailableException((0, secret_box_1.secretKeyMissingHint)());
+            throw e;
+        }
+    }
+    toView(row) {
+        return {
+            id: row.id,
+            provider: row.provider,
+            modelName: row.modelName,
+            baseUrl: row.baseUrl,
+            capability: row.capability,
+            temperature: row.temperature == null ? null : Number(row.temperature),
+            maxTokens: row.maxTokens,
+            isDefault: row.isDefault,
+            isActive: row.isActive,
+            createdAt: row.createdAt ?? null,
+            apiKeySet: !!row.apiKey,
+            apiKeyStorage: (0, secret_box_1.describeSecret)(row.apiKey),
+        };
     }
     async clearDefaultExclusive(capability) {
         await this.configs

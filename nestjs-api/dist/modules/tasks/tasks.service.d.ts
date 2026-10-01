@@ -37,6 +37,16 @@ export declare class TasksService {
         updatedAt: Date | null;
         startedAt: Date | null;
         finishedAt: Date | null;
+        articleId: number | null;
+        review: {
+            articleId: number;
+            endpoint: string;
+            actions: {
+                action: string;
+                label: string;
+                requiresNote: boolean;
+            }[];
+        } | null;
     }[]>;
     findOne(id: number): Promise<{
         id: number;
@@ -64,6 +74,16 @@ export declare class TasksService {
         updatedAt: Date | null;
         startedAt: Date | null;
         finishedAt: Date | null;
+        articleId: number | null;
+        review: {
+            articleId: number;
+            endpoint: string;
+            actions: {
+                action: string;
+                label: string;
+                requiresNote: boolean;
+            }[];
+        } | null;
     }>;
     enqueue(dto: {
         task_type: string;
@@ -99,7 +119,7 @@ export declare class TasksService {
         } | null;
         queueError: string | null;
         supportedTypes: {
-            type: "article_generate" | "outline_generate" | "keyword_expand" | "rag_index" | "serp_search" | "geo_enhance" | "article_compare" | "competitor_analyze_all" | "backlink_check";
+            type: "article_generate" | "outline_generate" | "article_outline_regen" | "article_stage_regen" | "article_pick" | "article_compare" | "geo_enhance" | "keyword_expand" | "keyword_analyze" | "serp_search" | "rag_index" | "page_audit" | "audit_rewrite" | "competitor_analyze" | "competitor_analyze_all" | "competitor_gap" | "backlink_check";
             label: string;
         }[];
     }>;

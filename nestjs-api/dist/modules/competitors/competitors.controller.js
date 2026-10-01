@@ -16,6 +16,7 @@ exports.CompetitorsController = exports.GapAnalysisDto = exports.AnalyzeAllDto =
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const tasks_service_1 = require("../tasks/tasks.service");
 const competitors_service_1 = require("./competitors.service");
 class CreateCompetitorDto {
 }
@@ -44,6 +45,12 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], AnalyzeCompetitorDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], AnalyzeCompetitorDto.prototype, "async", void 0);
 class AnalyzeAllDto {
 }
 exports.AnalyzeAllDto = AnalyzeAllDto;
@@ -63,6 +70,12 @@ __decorate([
     (0, class_validator_1.IsString)(),
     __metadata("design:type", String)
 ], AnalyzeAllDto.prototype, "keyword", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], AnalyzeAllDto.prototype, "async", void 0);
 class GapAnalysisDto {
 }
 exports.GapAnalysisDto = GapAnalysisDto;
@@ -92,9 +105,20 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], GapAnalysisDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], GapAnalysisDto.prototype, "async", void 0);
 let CompetitorsController = class CompetitorsController {
-    constructor(competitors) {
+    constructor(competitors, tasks) {
         this.competitors = competitors;
+        this.tasks = tasks;
+    }
+    enqueue(taskType, dto, projectId) {
+        const { async: _asyncFlag, ...payload } = dto;
+        return this.tasks.enqueue({ task_type: taskType, payload, project_id: projectId });
     }
     list(projectId) {
         return this.competitors.list(projectId ? Number(projectId) : undefined);
@@ -106,12 +130,18 @@ let CompetitorsController = class CompetitorsController {
         return this.competitors.create(dto);
     }
     analyzeAll(dto) {
+        if (dto.async)
+            return this.enqueue('competitor_analyze_all', { ...dto }, dto.project_id);
         return this.competitors.analyzeAll(dto.project_id, dto.ids, dto.keyword);
     }
     gap(dto) {
+        if (dto.async)
+            return this.enqueue('competitor_gap', { ...dto }, dto.project_id);
         return this.competitors.gap(dto);
     }
     analyze(id, dto) {
+        if (dto.async)
+            return this.enqueue('competitor_analyze', { competitor_id: id, keyword: dto.keyword });
         return this.competitors.analyze(id, dto.keyword);
     }
     remove(id) {
@@ -171,6 +201,7 @@ __decorate([
 ], CompetitorsController.prototype, "remove", null);
 exports.CompetitorsController = CompetitorsController = __decorate([
     (0, common_1.Controller)('competitors'),
-    __metadata("design:paramtypes", [competitors_service_1.CompetitorsService])
+    __metadata("design:paramtypes", [competitors_service_1.CompetitorsService,
+        tasks_service_1.TasksService])
 ], CompetitorsController);
 //# sourceMappingURL=competitors.controller.js.map

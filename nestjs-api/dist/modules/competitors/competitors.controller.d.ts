@@ -1,3 +1,4 @@
+import { TasksService } from '../tasks/tasks.service';
 import { CompetitorsService } from './competitors.service';
 export declare class CreateCompetitorDto {
     url: string;
@@ -6,11 +7,13 @@ export declare class CreateCompetitorDto {
 }
 export declare class AnalyzeCompetitorDto {
     keyword?: string;
+    async?: boolean;
 }
 export declare class AnalyzeAllDto {
     project_id?: number;
     ids?: number[];
     keyword?: string;
+    async?: boolean;
 }
 export declare class GapAnalysisDto {
     url?: string;
@@ -18,10 +21,13 @@ export declare class GapAnalysisDto {
     keyword?: string;
     competitor_ids?: number[];
     project_id?: number;
+    async?: boolean;
 }
 export declare class CompetitorsController {
     private readonly competitors;
-    constructor(competitors: CompetitorsService);
+    private readonly tasks;
+    constructor(competitors: CompetitorsService, tasks: TasksService);
+    private enqueue;
     list(projectId?: string): Promise<{
         id: number;
         url: string;
@@ -96,6 +102,13 @@ export declare class CompetitorsController {
         createdAt: Date;
     }>;
     analyzeAll(dto: AnalyzeAllDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         total: number;
         succeeded: number;
         failed: number;
@@ -106,6 +119,13 @@ export declare class CompetitorsController {
         }[];
     }>;
     gap(dto: GapAnalysisDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         keyword: string | null;
         ownUrl: string | null;
@@ -128,6 +148,13 @@ export declare class CompetitorsController {
         modelError: string | null;
     }>;
     analyze(id: number, dto: AnalyzeCompetitorDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         id: number;
         url: string;

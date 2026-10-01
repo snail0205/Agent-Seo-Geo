@@ -1,5 +1,6 @@
 import type { Request } from 'express';
 import type { AuthUser } from '../auth/auth.service';
+import { TasksService } from '../tasks/tasks.service';
 import { ArticlesService } from './articles.service';
 type AuthedRequest = Request & {
     user?: AuthUser;
@@ -9,6 +10,9 @@ export declare class OutlineDto {
     intent?: string;
     project_id?: number;
     with_rag?: boolean;
+    async?: boolean;
+    persist?: boolean;
+    keyword_id?: number;
 }
 export declare class GenerateArticleDto {
     keyword: string;
@@ -21,6 +25,7 @@ export declare class GenerateArticleDto {
     keyword_id?: number;
     staged?: boolean;
     with_rag?: boolean;
+    async?: boolean;
 }
 export declare class RegenerateStageDto {
     keyword: string;
@@ -35,6 +40,7 @@ export declare class RegenerateStageDto {
     with_rag?: boolean;
     project_id?: number;
     article_id?: number;
+    async?: boolean;
 }
 export declare class CompareModelDto {
     provider: string;
@@ -50,6 +56,7 @@ export declare class CompareArticleDto {
     with_rag?: boolean;
     project_id?: number;
     models: CompareModelDto[];
+    async?: boolean;
 }
 export declare class PickArticleDto {
     keyword: string;
@@ -68,6 +75,7 @@ export declare class PickArticleDto {
         issues?: any[];
         suggestions?: string[];
     };
+    async?: boolean;
 }
 export declare class GeoEnhanceDto {
     html: string;
@@ -76,15 +84,18 @@ export declare class GeoEnhanceDto {
     provider?: string;
     model?: string;
     project_id?: number;
+    async?: boolean;
 }
 export declare class RagIndexDto {
     urls: string[];
     project_id?: number;
+    async?: boolean;
 }
 export declare class RagIndexTextDto {
     source_name: string;
     text: string;
     project_id?: number;
+    async?: boolean;
 }
 export declare class RagSourceDeleteDto {
     source_url: string;
@@ -101,6 +112,15 @@ export declare class UpdateArticleDto {
 export declare class ReviewActionDto {
     note?: string;
 }
+export declare class ArticleReviewDto {
+    action: 'approve' | 'reject' | 'rollback';
+    note?: string;
+}
+export declare class RegenerateOutlineDto {
+    intent?: string;
+    with_rag?: boolean;
+    async?: boolean;
+}
 export declare class AdjustConfidenceDto {
     confidence: number;
     note: string;
@@ -110,10 +130,19 @@ export declare class PublishDto {
 }
 export declare class ArticlesController {
     private readonly articles;
-    constructor(articles: ArticlesService);
+    private readonly tasks;
+    constructor(articles: ArticlesService, tasks: TasksService);
+    private enqueue;
     list(projectId?: string): Promise<import("../../entities").Article[]>;
     findOne(id: number): Promise<import("../../entities").Article>;
     outline(dto: OutlineDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         projectId: number;
         outline: import("./articles.service").OutlineDraft;
@@ -121,8 +150,17 @@ export declare class ArticlesController {
         model: any;
         provider: any;
         latencyMs: number;
+        articleId: number | null;
+        status: string | null;
     }>;
     create(dto: GenerateArticleDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         pendingReview: boolean;
         article: {
@@ -144,6 +182,13 @@ export declare class ArticlesController {
     }>;
     compare(dto: CompareArticleDto): Promise<{
         taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        taskId: number;
         projectId: number;
         results: {
             provider: string;
@@ -164,6 +209,13 @@ export declare class ArticlesController {
         bestIndex: number;
     }>;
     pick(dto: PickArticleDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         pendingReview: boolean;
         article: {
@@ -187,6 +239,13 @@ export declare class ArticlesController {
     }>;
     regenerateStage(dto: RegenerateStageDto): Promise<{
         taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        taskId: number;
         html: string;
         status: string;
         retries: number;
@@ -196,6 +255,13 @@ export declare class ArticlesController {
         latencyMs: number;
     }>;
     geoEnhance(dto: GeoEnhanceDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         html: string;
         changes: {
@@ -219,6 +285,13 @@ export declare class ArticlesController {
     }>;
     ragIndex(dto: RagIndexDto): Promise<{
         taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        taskId: number;
         projectId: number;
         urls: number;
         indexedUrls: number;
@@ -231,6 +304,13 @@ export declare class ArticlesController {
         provider: string | null;
     }>;
     ragIndexText(dto: RagIndexTextDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
         taskId: number;
         projectId: number;
         sourceName: string;
@@ -268,6 +348,23 @@ export declare class ArticlesController {
     submit(id: number): Promise<import("../../entities").Article>;
     approve(id: number, dto: ReviewActionDto): Promise<import("../../entities").Article>;
     reject(id: number, dto: ReviewActionDto): Promise<import("../../entities").Article>;
+    review(id: number, dto: ArticleReviewDto): Promise<import("../../entities").Article>;
+    rollback(id: number, dto: ReviewActionDto): Promise<import("../../entities").Article>;
+    regenerateOutline(id: number, dto: RegenerateOutlineDto): Promise<{
+        taskId: number;
+        taskType: string;
+        taskTypeLabel: string;
+        status: string;
+        queuePosition: number;
+        streamUrl: string;
+    }> | Promise<{
+        articleId: number;
+        taskId: number;
+        outline: import("./articles.service").OutlineDraft;
+        model: any;
+        provider: any;
+        ragChunks: number;
+    }>;
     adjustConfidence(id: number, dto: AdjustConfidenceDto, req: AuthedRequest): Promise<{
         articleId: number;
         confidence: number;

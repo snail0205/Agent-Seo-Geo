@@ -16,6 +16,7 @@ exports.AuditsController = exports.RewriteAuditDto = exports.RunAuditDto = void 
 const common_1 = require("@nestjs/common");
 const class_transformer_1 = require("class-transformer");
 const class_validator_1 = require("class-validator");
+const tasks_service_1 = require("../tasks/tasks.service");
 const audits_service_1 = require("./audits.service");
 class RunAuditDto {
 }
@@ -41,6 +42,12 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RunAuditDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RunAuditDto.prototype, "async", void 0);
 class RewriteAuditDto {
 }
 exports.RewriteAuditDto = RewriteAuditDto;
@@ -65,9 +72,20 @@ __decorate([
     (0, class_validator_1.IsInt)(),
     __metadata("design:type", Number)
 ], RewriteAuditDto.prototype, "project_id", void 0);
+__decorate([
+    (0, class_validator_1.IsOptional)(),
+    (0, class_transformer_1.Type)(() => Boolean),
+    (0, class_validator_1.IsBoolean)(),
+    __metadata("design:type", Boolean)
+], RewriteAuditDto.prototype, "async", void 0);
 let AuditsController = class AuditsController {
-    constructor(audits) {
+    constructor(audits, tasks) {
         this.audits = audits;
+        this.tasks = tasks;
+    }
+    enqueue(taskType, dto, projectId) {
+        const { async: _asyncFlag, ...payload } = dto;
+        return this.tasks.enqueue({ task_type: taskType, payload, project_id: projectId });
     }
     list(projectId) {
         return this.audits.list(projectId ? Number(projectId) : undefined);
@@ -79,9 +97,13 @@ let AuditsController = class AuditsController {
         return this.audits.findOne(id);
     }
     run(dto) {
+        if (dto.async)
+            return this.enqueue('page_audit', { ...dto }, dto.project_id);
         return this.audits.run(dto);
     }
     rewrite(dto) {
+        if (dto.async)
+            return this.enqueue('audit_rewrite', { ...dto }, dto.project_id);
         return this.audits.rewrite(dto);
     }
 };
@@ -123,6 +145,7 @@ __decorate([
 ], AuditsController.prototype, "rewrite", null);
 exports.AuditsController = AuditsController = __decorate([
     (0, common_1.Controller)('audits'),
-    __metadata("design:paramtypes", [audits_service_1.AuditsService])
+    __metadata("design:paramtypes", [audits_service_1.AuditsService,
+        tasks_service_1.TasksService])
 ], AuditsController);
 //# sourceMappingURL=audits.controller.js.map

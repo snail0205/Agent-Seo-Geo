@@ -10,7 +10,13 @@ import {
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
 import { Article, CmsPublishRecord, CmsSite } from '../../entities'
-import { decryptSecret, encryptSecret, secretStorageMode } from '../../common/secret-box'
+import {
+  decryptSecret,
+  encryptSecret,
+  secretKeyMissingHint,
+  secretKeySource,
+  secretStorageMode,
+} from '../../common/secret-box'
 import {
   AI_DISCLOSURE_LABELS,
   injectAiDisclosure,
@@ -48,9 +54,10 @@ export class CmsService implements OnModuleInit {
   onModuleInit(): void {
     if (secretStorageMode() === 'plaintext') {
       this.logger.warn(
-        '未配置 CMS_SECRET_KEY:CMS 站点凭证将以明文存储(带 plain: 前缀)。' +
-          '建议设置该环境变量以启用 AES-256-GCM 加密。',
+        `未配置 ${secretKeyMissingHint()}现有明文凭证仍可读取,但新的站点凭证/模型密钥将被拒绝保存。`,
       )
+    } else {
+      this.logger.log(`凭证加密已启用(密钥来自 ${secretKeySource()})`)
     }
   }
 

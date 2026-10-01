@@ -128,6 +128,8 @@ let TasksService = class TasksService {
         return task_progress_service_1.TERMINAL_STATUSES.includes(status);
     }
     toView(row) {
+        const articleId = Number(row.outputJson?.article_id);
+        const hasArticle = Number.isFinite(articleId) && articleId > 0;
         return {
             id: row.id,
             taskType: row.taskType,
@@ -149,6 +151,18 @@ let TasksService = class TasksService {
             updatedAt: row.updatedAt,
             startedAt: row.startedAt,
             finishedAt: row.finishedAt,
+            articleId: hasArticle ? articleId : null,
+            review: hasArticle && row.status === 'pending_review'
+                ? {
+                    articleId,
+                    endpoint: `/api/articles/${articleId}/review`,
+                    actions: [
+                        { action: 'approve', label: '通过', requiresNote: false },
+                        { action: 'rollback', label: '回退到大纲', requiresNote: false },
+                        { action: 'reject', label: '驳回', requiresNote: true },
+                    ],
+                }
+                : null,
         };
     }
 };

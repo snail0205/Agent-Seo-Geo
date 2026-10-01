@@ -1,6 +1,7 @@
 import logging
 import psycopg
 from psycopg_pool import ConnectionPool
+from . import secret_box
 from .config import settings
 from .errors import ApiError
 
@@ -59,11 +60,22 @@ def _require_pool() -> ConnectionPool:
 def _row_to_config(row) -> dict | None:
       if row is None:
           return None
+      # api_key 在库里是 AES-256-GCM 密文(由 NestJS 写入,见 secret_box.py):
+      # 这里解成明文交给 model_router。明文/plain: 前缀的老数据原样返回。
+      api_key = row[3]
+      if api_key:
+          try:
+              api_key = secret_box.decrypt_secret(api_key)
+          except Exception as e:
+              # 解不开就等于没有密钥:让调用方走"模型不可用"的正常分支,
+              # 把原因打进日志,而不是把密文当密钥发出去换来一个 401。
+              logger.error("模型配置的 api_key 解密失败: %s", e)
+              api_key = None
       return {
           "provider": row[0],
           "model_name": row[1],
           "base_url": row[2],
-          "api_key": row[3],
+          "api_key": api_key,
           "temperature": float(row[4]) if row[4] is not None else None,
           "max_tokens": int(row[5]) if row[5] is not None else None,
       }

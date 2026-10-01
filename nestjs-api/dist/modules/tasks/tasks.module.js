@@ -20,6 +20,7 @@ exports.TasksModule = TasksModule = __decorate([
         imports: [typeorm_1.TypeOrmModule.forFeature([entities_1.AiTask])],
         controllers: [tasks_controller_1.TasksController],
         providers: [tasks_service_1.TasksService],
+        exports: [tasks_service_1.TasksService],
     })
 ], TasksModule);
 //# sourceMappingURL=tasks.module.js.map

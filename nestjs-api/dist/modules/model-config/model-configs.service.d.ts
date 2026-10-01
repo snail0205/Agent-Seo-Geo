@@ -11,16 +11,32 @@ interface ModelConfigDto {
     is_default?: boolean;
     is_active?: boolean;
 }
+export interface ModelConfigView {
+    id: number;
+    provider: string;
+    modelName: string;
+    baseUrl: string | null;
+    capability: string;
+    temperature: number | null;
+    maxTokens: number | null;
+    isDefault: boolean;
+    isActive: boolean;
+    createdAt: Date | null;
+    apiKeySet: boolean;
+    apiKeyStorage: 'encrypted' | 'legacy-plaintext' | 'empty';
+}
 export declare class ModelConfigsService {
     private readonly configs;
     constructor(configs: Repository<ModelConfig>);
-    list(capability?: string): Promise<ModelConfig[]>;
-    create(dto: ModelConfigDto): Promise<ModelConfig>;
-    update(id: number, dto: Partial<ModelConfigDto>): Promise<ModelConfig>;
+    list(capability?: string): Promise<ModelConfigView[]>;
+    create(dto: ModelConfigDto): Promise<ModelConfigView>;
+    update(id: number, dto: Partial<ModelConfigDto>): Promise<ModelConfigView>;
     remove(id: number): Promise<{
         id: number;
         deleted: boolean;
     }>;
+    private encryptOrFail;
+    private toView;
     private clearDefaultExclusive;
 }
 export {};

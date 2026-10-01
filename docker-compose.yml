@@ -32,7 +32,8 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
-    # 说明：Redis 为 PRD 8 异步任务队列预留；队列尚未实现，暂未被业务服务消费。
+    # 说明:Redis 是异步任务队列的载体(PRD 4),由 nestjs-api 入队、worker 消费;
+    # 队列只承载待执行 id 与进度事件,任务账本在 Postgres 的 ai_tasks。
 
   ollama:
     image: ollama/ollama:latest
@@ -71,6 +72,12 @@ services:
       DATABASE_URL: postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@postgres:5432/${POSTGRES_DB:-seogeo}
       OLLAMA_BASE_URL: http://ollama:11434
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
+      # 凭据加密(PRD 11):NestJS 写入、FastAPI 读取,两侧必须拿到同一个密钥,
+      # 否则 ai-service 解不开外部 Provider 的 api_key。
+      # 这里刻意用 :- 而不是 :? —— compose 会插值整份文件,写 :? 会让
+      # `docker compose up -d searxng` 这类"只想起一个服务"的命令也直接报错。
+      # 真正的强制在代码里:未配置密钥时应用**拒绝以明文保存**凭证并给出 503 与告警。
+      SECRET_KEY: ${SECRET_KEY:-}
       DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-qwen3.5:0.8b}
       DEFAULT_EMBED_MODEL: ${DEFAULT_EMBED_MODEL:-nomic-embed-text}
       FALLBACK_LLM_PROVIDER: ${FALLBACK_LLM_PROVIDER:-openai}   # PRD 8.3 Ollama 不可用时兜底
@@ -92,6 +99,7 @@ services:
       REDIS_URL: redis://redis:6379
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
       DEV_AUTH_TOKEN: ${DEV_AUTH_TOKEN:-dev-frontend-token}
+      SECRET_KEY: ${SECRET_KEY:-}
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5200}   # 站内发布公开 URL 前缀
       PORT: 3000
     depends_on:
@@ -120,6 +128,8 @@ services:
       REDIS_URL: redis://redis:6379
       AI_SERVICE_URL: http://ai-service:8000
       INTERNAL_API_TOKEN: ${INTERNAL_API_TOKEN:-dev-internal-token}
+      # worker 复用同一套编排代码;凭证加密密钥同样要传(否则任何触发写入的路径会 fail-closed)
+      SECRET_KEY: ${SECRET_KEY:-}
       WORKER_ID: ${WORKER_ID:-worker-1}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-2}

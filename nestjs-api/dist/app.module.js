@@ -14,6 +14,7 @@ const typeorm_1 = require("@nestjs/typeorm");
 const path = require("path");
 const http_1 = require("./common/http");
 const queue_module_1 = require("./common/queue.module");
+const secret_hygiene_module_1 = require("./common/secret-hygiene.module");
 const auth_module_1 = require("./modules/auth/auth.module");
 const auth_guard_1 = require("./modules/auth/auth.guard");
 const project_scope_guard_1 = require("./modules/projects/project-scope.guard");
@@ -29,6 +30,7 @@ const citations_module_1 = require("./modules/citations/citations.module");
 const reports_module_1 = require("./modules/reports/reports.module");
 const competitors_module_1 = require("./modules/competitors/competitors.module");
 const serp_module_1 = require("./modules/serp/serp.module");
+const alerts_module_1 = require("./modules/alerts/alerts.module");
 let AppModule = class AppModule {
 };
 exports.AppModule = AppModule;
@@ -56,9 +58,11 @@ exports.AppModule = AppModule = __decorate([
             reports_module_1.ReportsModule,
             competitors_module_1.CompetitorsModule,
             serp_module_1.SerpModule,
+            alerts_module_1.AlertsModule,
             queue_module_1.QueueModule,
             auth_module_1.AuthModule,
             cms_module_1.CmsModule,
+            secret_hygiene_module_1.SecretHygieneModule,
         ],
         providers: [
             { provide: core_1.APP_GUARD, useClass: auth_guard_1.AuthGuard },
