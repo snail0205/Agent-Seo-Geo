@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useMemo, useState } from "react"
+import { Fragment, useEffect, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card"
@@ -479,9 +479,20 @@ function summaryOf(obj: Record<string, unknown> | null): string {
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [currentProjectId])
 
+    // 轮询必须走 ref 取「当前这一版」load。
+    // 直接 setInterval(load, 5000) 会把那一次渲染的 load 闭包固定下来,而它捕获的是
+    // 当时的 currentProjectId —— 用户在任务执行期间切换项目,轮询会一直带着**旧项目**
+    // 的 project_id 去查,并且每 5 秒把列表覆盖回旧项目的数据,看起来像"切了项目但没生效"。
+    // 依赖数组里加 load 又会因为 load 每次渲染都是新函数而无限重建定时器。
+    // 赋值放在 effect 里(而不是渲染期):渲染期写 ref 属于副作用,react-hooks/refs 会拦。
+    const loadRef = useRef(load)
+    useEffect(() => {
+      loadRef.current = load
+    })
+
     useEffect(() => {
       if (!hasBusy) return
-      const timer = setInterval(load, 5000)
+      const timer = setInterval(() => void loadRef.current(), 5000)
       return () => clearInterval(timer)
     }, [hasBusy])
 

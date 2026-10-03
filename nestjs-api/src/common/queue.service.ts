@@ -126,6 +126,9 @@ export class QueueService implements OnModuleDestroy {
     }
     // 租赁时间戳:进程崩溃后由 reclaimStale 按「DB 仍是 queued」安全回收
     await conn.zadd(LEASE_KEY, Date.now(), String(taskId))
+    // 顺带刷新心跳:长任务期间循环顶部的心跳会过期,而"worker 看起来已死"是
+    // 回收逻辑的判断依据之一。领取动作本身就是一次"我还活着"的证明。
+    await this.heartbeat(workerId)
     return taskId
   }
 
@@ -174,6 +177,15 @@ export class QueueService implements OnModuleDestroy {
    * 跨 worker 的僵尸任务回收:进程被杀后其 processing 列表无人认领。
    * 仅当 DB 中仍是 queued(从未真正开始)才重新入队 —— running 的任务可能是长耗时
    * 的本地模型推理,贸然重放会重复消耗算力,交给人工在任务中心判断。
+   *
+   * 并发安全:多个 worker 的 sweeper 每 60s 会同时扫描,可能同时选中同一个 stale id。
+   * 原先的写法是「lrem → lpush」,两步都不排他,交错执行(A.lrem 落空 → B.lrem 落空
+   * → A.lpush → B.lpush)会让 pending 里出现两份相同 id,两个 worker 各领一份,
+   * **同一任务被并发执行两次**(article_generate 会多插一篇文章行,rag_index 会重复写向量)。
+   *
+   * 现在用 ZREM 的返回值当原子互斥:ZREM 是原子的且返回实际删除数,只有第一个
+   * 摘掉租约的 sweeper 拿到 1,其余拿到 0 直接跳过。重新入队的两步也收进一次 MULTI,
+   * 避免 pending 在中间态短暂丢失该任务。
    */
   async reclaimStale(
     leaseMs: number,
@@ -182,21 +194,22 @@ export class QueueService implements OnModuleDestroy {
     const conn = this.client('cmd')
     const cutoff = Date.now() - leaseMs
     const stale = await conn.zrangebyscore(LEASE_KEY, '-inf', cutoff, 'LIMIT', 0, 50)
+    if (stale.length === 0) return []
+    // KEYS 是 O(N) 的阻塞命令:提到循环外扫一次,不要每个任务扫一遍
+    const processingLists = await conn.keys('seogeo:q:ai:processing:*')
     const reclaimed: number[] = []
     for (const raw of stale) {
       const taskId = Number(raw)
+      // 先抢租约:抢不到说明另一个 sweeper 正在处理它,直接跳过(不能先判 DB,
+      // 否则两个 sweeper 都会通过 isStillQueued 再各自入队一次)
+      const won = await conn.zrem(LEASE_KEY, raw)
+      if (won !== 1) continue
       if (!(await isStillQueued(taskId))) {
-        // 已经开始执行过:摘掉租赁标记,避免每轮重复检查
-        await conn.zrem(LEASE_KEY, raw)
+        // 已经开始执行过:租约已摘,避免每轮重复检查
         continue
       }
-      const processingLists = await conn.keys('seogeo:q:ai:processing:*')
-      await conn.multi()
-        .lrem(PENDING_KEY, 1, raw)
-        .zrem(LEASE_KEY, raw)
-        .exec()
       for (const list of processingLists) await conn.lrem(list, 1, raw)
-      await conn.lpush(PENDING_KEY, raw)
+      await conn.multi().lrem(PENDING_KEY, 1, raw).lpush(PENDING_KEY, raw).exec()
       reclaimed.push(taskId)
     }
     if (reclaimed.length) this.logger.warn(`回收僵尸任务: ${reclaimed.join(', ')}`)

@@ -2,6 +2,16 @@
 .env
 .env.*
 
+# 依赖与构建产物:这些能由 npm ci / npm run build 完整重建,入库只会让仓库膨胀
+# (此前 nestjs-api/node_modules 有 25903 个文件被跟踪,占全部 tracked 文件的 98%),
+# 而且依赖里被植入的代码会随 commit 进入历史,CI checkout 也更慢。
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+coverage/
+.eslintcache
+
 # Infra config & docs kept out of VCS
 # docker-compose.yml 已纳入版本管理:它定义了 worker 服务(PRD 12.1),
 # 不入库的话从仓库克隆出来根本起不了异步任务。凭据全部走环境变量,无硬编码密钥。

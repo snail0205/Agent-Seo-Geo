@@ -68,6 +68,17 @@ export class AuthService implements OnModuleInit {
         'AUTH_DEV_BYPASS=true:X-Dev-Token 可绕过登录(仅限开发期)。生产环境务必设为 false。',
       )
     }
+    // 会话 Cookie 会按 PUBLIC_BASE_URL 的协议决定是否带 Secure(见 auth.controller)。
+    // 生产环境却在 http 上跑是个典型配置事故 —— 要么 TLS 没接上,要么地址填错了,
+    // 启动时就说清楚,别让用户去猜"为什么登录成功又跳回登录页"。
+    const base = (process.env.PUBLIC_BASE_URL || '').trim()
+    if (process.env.NODE_ENV === 'production' && base.startsWith('http://')) {
+      this.logger.warn(
+        `PUBLIC_BASE_URL 是 http://(${base})且 NODE_ENV=production:会话 Cookie 不会带 Secure。` +
+          '生产环境请接入 TLS 并把 PUBLIC_BASE_URL 改成 https://;' +
+          '若 TLS 由外层代理终止,可显式设 COOKIE_SECURE=true。',
+      )
+    }
     // 首启引导:库里一个用户都没有时,用环境变量建管理员。没配就提示走 /auth/setup。
     const count = await this.users.count()
     if (count > 0) return

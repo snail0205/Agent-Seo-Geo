@@ -10,7 +10,9 @@
 路径取最长匹配,Allow 与 Disallow 等长时 Allow 胜。
 """
 
+import ipaddress
 import re
+import socket
 import threading
 import time
 from urllib.parse import urljoin, urlparse
@@ -66,6 +68,79 @@ def _robots_on_error() -> str:
 
 class CrawlDeniedError(Exception):
     """被站点规则(robots.txt)拒绝。调用方据此给出可读原因。"""
+
+
+class UnsafeUrlError(Exception):
+    """目标地址指向内网/本机(SSRF)或不是 http(s)。调用方据此给出可读原因。"""
+
+
+def _allow_private_hosts() -> bool:
+    """是否放开内网地址。
+
+    默认 **False(拒绝内网)**:/rag/index 收的是用户给的 URL,而运行时环境里
+    有 postgres:5432、ollama:11434、169.254.169.254(云元数据)这类只有内网才
+    到得了的目标,且它们通常没有 robots.txt —— 只靠 robots 放行等于把 SSRF 打通。
+
+    本地/CI 的合规校验**故意**用 127.0.0.1 上的 mock 站点(见
+    scripts/verify-crawl-policy.mjs 与 verify-queue-concurrency.mjs),
+    所以给一个显式开关而不是放宽默认值:需要时必须自己写
+    CRAWL_ALLOW_PRIVATE_HOSTS=true,生产不该出现这个变量。
+    """
+    return str(getattr(settings, "crawl_allow_private_hosts", False)).lower() in ("1", "true", "yes")
+
+
+def _is_blocked_ip(raw: str) -> bool:
+    try:
+        addr = ipaddress.ip_address(raw)
+    except ValueError:
+        return False
+    return (
+        addr.is_private
+        or addr.is_loopback
+        or addr.is_link_local
+        or addr.is_multicast
+        or addr.is_reserved
+        or addr.is_unspecified
+    )
+
+
+def assert_url_allowed(url: str) -> None:
+    """出站白名单:只允许 http(s),且解析后的**每一个**地址都不能是内网/本机。
+
+    为什么必须解析 DNS 而不是只看字面量:攻击者写 http://evil.tld/ 而把
+    evil.tld 解析到 127.0.0.1,只查字符串是查不出来的。域名可能对应多条 A/AAAA,
+    任意一条落在内网就拒绝(否则轮询到那条就绕过了)。
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        raise UnsafeUrlError(f"仅允许 http/https 地址:{url}")
+    host = parsed.hostname
+    if not host:
+        raise UnsafeUrlError(f"地址缺少主机名:{url}")
+
+    lowered = host.lower().rstrip(".")
+    if lowered in ("localhost",) or lowered.endswith((".localhost", ".local", ".internal")):
+        if not _allow_private_hosts():
+            raise UnsafeUrlError(f"拒绝访问本机/内网主机名:{host}")
+
+    # 字面量 IP:直接判定,无需解析
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    else:
+        if _is_blocked_ip(host) and not _allow_private_hosts():
+            raise UnsafeUrlError(f"拒绝访问内网/本机地址:{host}")
+        return
+
+    try:
+        infos = socket.getaddrinfo(host, parsed.port, proto=socket.IPPROTO_TCP)
+    except socket.gaierror as exc:
+        raise UnsafeUrlError(f"无法解析主机名 {host}:{exc}") from exc
+    for info in infos:
+        resolved = info[4][0]
+        if _is_blocked_ip(resolved) and not _allow_private_hosts():
+            raise UnsafeUrlError(f"{host} 解析到内网地址 {resolved},已拒绝")
 
 
 class _RobotsCache:
@@ -161,16 +236,35 @@ def _await_slot(url: str, crawl_delay: float | None) -> None:
         _last_request[origin] = time.monotonic()
 
 
-def get(url: str, *, timeout: float = 20.0) -> str:
-    """带合规检查的 GET:robots 校验 → 同源限速 → 带 UA 请求。被拒时抛 CrawlDeniedError。"""
-    allowed, reason, crawl_delay = check_allowed(url)
-    if not allowed:
-        raise CrawlDeniedError(reason)
-    _await_slot(url, crawl_delay)
-    with httpx.Client(timeout=timeout, headers={"User-Agent": user_agent()}, follow_redirects=True) as client:
-        resp = client.get(url)
+def get(url: str, *, timeout: float = 20.0, max_redirects: int = 5) -> str:
+    """带合规检查的 GET:地址白名单 → robots 校验 → 同源限速 → 带 UA 请求。
+
+    被站点规则拒绝抛 CrawlDeniedError,被地址白名单拒绝抛 UnsafeUrlError。
+
+    重定向**手动逐跳处理**:httpx 的 follow_redirects 会直接跳到最终地址,
+    等于给了一个「先给一个公网域名、再 302 到 169.254.169.254」的绕过口子。
+    每一跳都要重新过白名单(也要重新过 robots 与限速)。
+    """
+    current = url
+    for _ in range(max_redirects + 1):
+        assert_url_allowed(current)
+        allowed, reason, crawl_delay = check_allowed(current)
+        if not allowed:
+            raise CrawlDeniedError(reason)
+        _await_slot(current, crawl_delay)
+        with httpx.Client(
+            timeout=timeout, headers={"User-Agent": user_agent()}, follow_redirects=False
+        ) as client:
+            resp = client.get(current)
+        if resp.is_redirect:
+            location = resp.headers.get("location")
+            if not location:
+                raise CrawlDeniedError(f"重定向缺少 Location 头:{current}")
+            current = urljoin(current, location)
+            continue
         resp.raise_for_status()
         return resp.text
+    raise CrawlDeniedError(f"重定向次数超过 {max_redirects} 次,已放弃:{url}")
 
 
 def clear_cache() -> None:

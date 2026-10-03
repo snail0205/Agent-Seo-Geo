@@ -8,7 +8,8 @@
         "start:worker": "node dist/worker.js",
         "start:worker:dev": "nest start --watch --entryFile worker",
         "build": "nest build",
-        "typecheck": "tsc --noEmit"
+        "typecheck": "tsc --noEmit",
+        "test": "node --test"
     },
     "dependencies": {
         "@nestjs/common": "^11.0.0",

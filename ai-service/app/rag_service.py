@@ -30,6 +30,10 @@ def _fetch_text(url: str) -> str:
           html = crawl_policy.get(url, timeout=settings.llm_timeout_seconds)
       except crawl_policy.CrawlDeniedError as e:
           raise ApiError(f"抓取被站点规则拒绝: {url} ({e})", status_code=400, code="crawl_denied")
+      except crawl_policy.UnsafeUrlError as e:
+          # SSRF 防护:内网/本机目标与非法协议在这里被挡下。按 400 返回可读原因,
+          # 而不是让它冒泡成 500 —— 这是用户输入问题,不是服务故障。
+          raise ApiError(f"地址不被允许: {url} ({e})", status_code=400, code="unsafe_url")
       except httpx.HTTPError as e:
           raise ApiError(f"抓取失败: {url} ({e})", status_code=400, code="fetch_failed")
 

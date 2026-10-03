@@ -1,4 +1,5 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common'
+import { hostname } from 'os'
 import { QueueService } from '../common/queue.service'
 import { TaskProgressService } from '../common/task-progress.service'
 import { ArticlesService } from '../modules/articles/articles.service'
@@ -33,7 +34,19 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
 @Injectable()
 export class WorkerService implements OnModuleDestroy {
   private readonly logger = new Logger(WorkerService.name)
-  private readonly workerId = process.env.WORKER_ID || 'worker-1'
+  /**
+   * worker 实例标识。
+   *
+   * 默认取**容器主机名**而不是固定的 'worker-1':compose 里 `--scale worker=3` 时
+   * 三个副本共享同一份 .env,若都用 'worker-1',在途列表名 `processing:worker-1#1`
+   * 就会重合,而 recoverOrphans 是按前缀 glob 扫的 —— 任一副本启动都会 rpop 掉
+   * **其他健康副本正在跑**的任务,并因 DB 已是 running 而直接判失败,用户看到的是
+   * "重启导致中断",任务其实还在另一个副本里正常跑完。
+   * 容器主机名在副本间天然唯一,且 `docker restart` 会保留它,所以"同 ID 重启后回收
+   * 自己的在途任务"这个特性依然成立。显式传 WORKER_ID 时仍以它为准,便于演练脚本
+   * 固定名字(见 scripts/verify-queue-concurrency.mjs)。
+   */
+  private readonly workerId = process.env.WORKER_ID?.trim() || hostname()
   private readonly concurrency = Math.max(1, Number(process.env.WORKER_CONCURRENCY || 2))
   private readonly maxAttempts = Math.max(1, Number(process.env.WORKER_MAX_ATTEMPTS || 2))
   // 租赁超时:超过这个时间仍在 lease 集合里、且 DB 仍是 queued 的任务视为进程崩溃遗留
@@ -182,11 +195,19 @@ export class WorkerService implements OnModuleDestroy {
     for (let attempt = 1; attempt <= attempts; attempt++) {
       try {
         if (attempt > 1) this.logger.warn(`任务 ${taskId} 重试第 ${attempt} 次`)
-        await this.progress.begin(
+        const claimed = await this.progress.begin(
           taskId,
           attempt === 1 ? 'starting' : 'retry',
           attempt === 1 ? `worker ${slot} 开始执行` : `第 ${attempt} 次尝试(PRD 8.3 失败重试)`,
+          // 只有第一次尝试才是"领取":重试时状态已经是 running
+          { claim: attempt === 1 },
         )
+        if (!claimed) {
+          // 条件更新没生效 → 状态已经不是 queued,说明别的 worker 先领走了。
+          // 直接放弃,不能继续执行(会重复烧模型算力,且任务账本被写两遍)。
+          this.logger.warn(`任务 ${taskId} 已被其他 worker 领走,放弃本次执行(避免重复消费)`)
+          return
+        }
         await this.dispatch(row.taskType, taskId, payload)
         return
       } catch (e) {

@@ -77,26 +77,67 @@ export class TaskProgressService {
     )
   }
 
-  /** worker 领走任务:queued -> running */
-  async begin(taskId: number, stage: string, message?: string): Promise<void> {
+  /**
+   * worker 领走任务:queued -> running。
+   *
+   * `claim=true`(默认)时用**条件更新**做原子领取:UPDATE 带上 `status IN ('queued','pending')`,
+   * 只有真正把状态从 queued 改成 running 的那次调用拿到 affected=1。
+   * 之前的 `findOne` + 无条件 `update` 是检查-使用竞态:两个 worker 可能都读到 queued
+   * 然后都往下执行,同一任务被并发跑两次(worker.service 里 `row.status === 'running'`
+   * 的软判断也只能缩小窗口,不能消除)。
+   *
+   * 返回 false 表示没领到(别的 worker 已经领走),调用方必须放弃该任务。
+   *
+   * `claim=false` 用于**同一 worker 的重试**(attempt>1):那时状态已经是 running,
+   * 再要求 queued 会把 PRD 8.3 的失败重试全部拒绝掉。
+   */
+  async begin(
+    taskId: number,
+    stage: string,
+    message?: string,
+    options?: { claim?: boolean },
+  ): Promise<boolean> {
     const row = await this.tasks.findOne({ where: { id: taskId } })
     if (!row) throw new Error(`任务不存在: ${taskId}`)
-    await this.tasks.update(taskId, {
-      status: 'running',
-      stage,
-      progress: Math.max(row.progress ?? 0, 1),
-      attempts: (row.attempts ?? 0) + 1,
-      startedAt: row.startedAt ?? new Date(),
-      updatedAt: new Date(),
-      errorMessage: null,
-    })
-    await this.appendStage(taskId, stage, Math.max(row.progress ?? 0, 1))
+    const progress = Math.max(row.progress ?? 0, 1)
+
+    if (options?.claim === false) {
+      await this.tasks.update(taskId, {
+        status: 'running',
+        stage,
+        progress,
+        attempts: (row.attempts ?? 0) + 1,
+        startedAt: row.startedAt ?? new Date(),
+        updatedAt: new Date(),
+        errorMessage: null,
+      })
+    } else {
+      const res = await this.tasks
+        .createQueryBuilder()
+        .update(AiTask)
+        .set({
+          status: 'running',
+          stage,
+          progress,
+          attempts: (row.attempts ?? 0) + 1,
+          startedAt: row.startedAt ?? new Date(),
+          updatedAt: new Date(),
+          errorMessage: null,
+        })
+        .where('id = :id', { id: taskId })
+        .andWhere("status IN ('queued','pending')")
+        .execute()
+      if ((res.affected ?? 0) === 0) return false
+    }
+
+    await this.appendStage(taskId, stage, progress)
     await this.emit(taskId, {
       status: 'running',
       stage,
-      progress: Math.max(row.progress ?? 0, 1),
+      progress,
       message: message ?? '开始执行',
     })
+    return true
   }
 
   /** 阶段推进:写 stage/progress/时间线,并广播给订阅者 */

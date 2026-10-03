@@ -1,4 +1,5 @@
 import { BadGatewayException, Injectable, Logger } from '@nestjs/common'
+import { currentTraceId } from './http'
 
   interface AiResponse {
     status: 'success' | 'error'
@@ -167,6 +168,10 @@ import { BadGatewayException, Injectable, Logger } from '@nestjs/common'
             method,
             headers: {
               'X-Internal-Token': this.token,
+              // 透传当前请求的 trace_id:AI 服务会沿用它,这样一次用户操作在
+              // NestJS 日志、ai_tasks.trace_id 与 FastAPI 日志里是同一个 id。
+              // 没有请求上下文时(定时任务/启动期)不带头,由 AI 服务自己生成。
+              ...(currentTraceId() ? { 'X-Trace-Id': currentTraceId() as string } : {}),
               ...(method === 'POST' ? { 'Content-Type': 'application/json' } : {}),
             },
             ...(method === 'POST' ? { body: JSON.stringify(body) } : {}),

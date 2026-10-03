@@ -1,12 +1,26 @@
 name: CI
 
 # 这套流水线此前完全不存在:仓库里没有任何自动化检查,校验靠人肉敲命令。
-# 现在的分工是——
-#   static      : 类型检查 + 构建(不需要任何服务,最快,先给反馈)
+#
+# 分工(每个 job 都要回答"它到底守住了什么"):
+#   static      : 类型检查 + 构建 + 前端 lint + Node 单元测试。不需要任何服务,最快给反馈。
+#   python      : Python 语法检查 + 单元测试。此前 2991 行 Python 在 CI 里**完全没有**
+#                 被校验过(没有 setup-python、没有 ruff/compileall),等于 CI 的绿
+#                 对 AI 服务没有任何含义。
+#   docker      : compose 配置解析 + 三个镜像构建 + 两份 nginx 配置语法检查。
+#                 此前 Dockerfile / compose / nginx.conf 从未在 CI 里被构建或校验过,
+#                 COPY 路径写错、变量插值写错、nginx 少个分号,CI 全绿。
 #   integration : PG + Redis 起真实依赖,AI 服务用桩顶替(无 GPU / 无 Ollama),
-#                 跑三套端到端校验:内容可信度与合规标记 / 异步长任务 / 队列并发实测
-#   ui          : 在上面基础上再跑无头 Chrome 点击校验(依赖 runner 自带 Chrome)
-# 三者的入口都是 scripts/ci-local.mjs —— 本地 `node scripts/ci-local.mjs` 跑的是同一套,
+#                 跑端到端校验:内容可信度与合规标记 / 异步长任务 / 队列并发实测。
+#   crawl       : 抓取合规(PRD 11 唯一的合规证据)。刻意不用桩 AI 服务 ——
+#                 robots 策略、按源限速、UA 都是 ai-service 里的真代码;
+#                 嵌入模型用桩 Ollama 顶替(见 scripts/stub-ollama.mjs)。
+#   ui          : 在 integration 基础上跑无头 Chrome 点击校验(依赖 runner 自带 Chrome)。
+#   wordpress   : 真实 WordPress 联调(发布 → 回读)。
+#   nightly     : 定时跑"依赖外网/易抖动"的两项(真实 SERP、nginx 入口扩容),
+#                 不挂到 push/PR 上,避免把外网抖动变成"你的改动挂了"。
+#
+# 入口都是 scripts/ci-local.mjs —— 本地 `node scripts/ci-local.mjs` 跑的是同一套,
 # 避免出现"CI 里跑的和本地跑的不是一回事"。
 
 on:
@@ -14,9 +28,23 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  schedule:
+    # 每天 18:00 UTC(北京时间凌晨 2 点)跑一次定时校验
+    - cron: '0 18 * * *'
+
+# 最小权限:GITHUB_TOKEN 的默认权限取决于仓库设置,显式收紧到只读。
+permissions:
+  contents: read
+
+# 同一个 PR 连续 push 时取消上一轮:否则几次推送会并发跑完整流水线
+# (其中还有拉 WordPress 镜像的 job),白占 runner 也让日志更难读。
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   NODE_VERSION: '24'
+  PYTHON_VERSION: '3.11'
   # 桩服务用的内部令牌;真机由 .env 提供,CI 里显式给出
   INTERNAL_API_TOKEN: dev-internal-token
   # 凭据加密密钥(PRD 11):CI 用固定测试值,校验脚本会断言密钥确实以密文落库
@@ -32,8 +60,9 @@ env:
 
 jobs:
   static:
-    name: 类型检查与构建
+    name: 类型检查、构建、lint 与单元测试
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -55,13 +84,75 @@ jobs:
       - name: 后端构建
         working-directory: nestjs-api
         run: npm run build
+      # 单元测试跑在编译产物上(与线上执行的是同一份代码),所以放在 build 之后
+      - name: 后端单元测试(HTML 消毒 / 公开页安全头)
+        working-directory: nestjs-api
+        run: npm test
       - name: 前端类型检查与生产构建
         working-directory: frontend
         run: npm run build
+      # eslint 早就配好了 lint 脚本,但此前 CI 从不执行 —— 等于白配。
+      # 规则集已按实际取舍调整过(见 frontend/eslint.config.js 的说明),当前 0 error。
+      - name: 前端 lint
+        working-directory: frontend
+        run: npm run lint
+
+  python:
+    name: Python 语法检查与单元测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-service/requirements.txt
+      - name: 安装依赖
+        working-directory: ai-service
+        run: pip install -r requirements.txt
+      # 语法/缩进级别的错误在这里就会暴露,不必等到起服务
+      - name: 语法检查(compileall)
+        working-directory: ai-service
+        run: python -m compileall -q app tests
+      # 抓取出站白名单(SSRF)必须由单元测试守住:端到端校验全都跑在 127.0.0.1 上,
+      # 这条防线就算被关掉,那些校验也依然全绿。
+      - name: 单元测试(抓取策略 / SSRF 白名单 / 重定向逐跳校验)
+        working-directory: ai-service
+        run: python -m unittest discover -s tests -v
+
+  docker:
+    name: 镜像构建与配置语法
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # compose 会插值整份文件,变量写错(以及 YAML 锚点没定义)在这里就会报出来
+      - name: compose 配置解析
+        run: docker compose config --quiet
+      - name: 构建 ai-service 镜像
+        run: docker build -t seogeo-ai-service:ci ./ai-service
+      - name: 构建 nestjs-api 镜像
+        run: docker build -t seogeo-nestjs-api:ci ./nestjs-api
+      - name: 构建 frontend 镜像
+        run: docker build -t seogeo-frontend:ci ./frontend
+      # nginx -t 需要上游主机名可解析,否则会因为 "host not found in upstream" 失败 ——
+      # 那不是我们要查的语法问题,所以用 --add-host 指到本机。
+      - name: nginx 语法检查(frontend)
+        run: |
+          docker run --rm --add-host nestjs-api:127.0.0.1 \
+            -v "$PWD/frontend/nginx.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:alpine nginx -t
+      - name: nginx 语法检查(负载均衡入口)
+        run: |
+          docker run --rm --add-host host.docker.internal:127.0.0.1 \
+            -v "$PWD/infra/nginx/seogeo-lb.conf:/etc/nginx/conf.d/default.conf:ro" \
+            nginx:alpine nginx -t
 
   integration:
     name: 端到端校验(桩 AI 服务)
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     services:
       postgres:
         # 带 pgvector 的镜像:init.sql 会优先启用向量扩展
@@ -104,8 +195,8 @@ jobs:
         run: |
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
           psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
-      - name: 跑 CI 等价流水线(构建 + 三套端到端校验)
-        # 队列批次在 CI 里放小一点:100 个任务的实测由本地/发布前跑,CI 只保证不回归
+      - name: 跑 CI 等价流水线(构建 + 端到端校验)
+        # 队列批次在 CI 里放小一点:100 个任务的实测由定时任务/发布前跑,CI 只保证不回归
         run: node scripts/ci-local.mjs --batch=25
       - name: 失败时上传日志
         if: failure()
@@ -115,9 +206,88 @@ jobs:
           path: .tmp-ci-logs/
           if-no-files-found: ignore
 
+  crawl:
+    name: 抓取合规(真实 ai-service + 桩 Ollama)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    needs: [python]
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seogeo
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/seogeo
+      REDIS_URL: redis://localhost:6379
+      # 桩 Ollama:只提供确定性伪向量,让 RAG 入库这条链路能在无 GPU 的 runner 上跑通。
+      # robots / 限速 / UA 这些被校验的行为全部发生在真实 ai-service 里,不是桩的复刻。
+      OLLAMA_BASE_URL: http://127.0.0.1:11435
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: nestjs-api/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          cache: pip
+          cache-dependency-path: ai-service/requirements.txt
+      - name: 安装依赖
+        run: |
+          (cd nestjs-api && npm ci)
+          (cd ai-service && pip install -r requirements.txt)
+      - name: 构建后端(校验脚本直接跑 dist/main.js)
+        working-directory: nestjs-api
+        run: npm run build
+      - name: 初始化数据库
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
+      - name: 起桩 Ollama(确定性伪向量)
+        run: |
+          node scripts/stub-ollama.mjs > .tmp-stub-ollama.log 2>&1 &
+          for i in $(seq 1 30); do
+            curl -sf http://127.0.0.1:11435/healthz && break
+            sleep 1
+          done
+      # 校验脚本自己会拉起 mock 站点 + 真实 ai-service + BFF。
+      # 注意:脚本会显式给 ai-service 设 CRAWL_ALLOW_PRIVATE_HOSTS=true ——
+      # 它要抓的就是 127.0.0.1 上的 mock 站点。而"默认拒绝内网"这条防线
+      # 由 python job 里的单元测试守住(见 ai-service/tests/test_crawl_policy.py)。
+      - name: 抓取合规校验
+        run: node scripts/verify-crawl-policy.mjs
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: crawl-logs
+          path: |
+            .tmp-crawl-logs/
+            .tmp-stub-ollama.log
+          if-no-files-found: ignore
+
   ui:
     name: 浏览器点击校验
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: integration
     services:
       postgres:
@@ -175,6 +345,7 @@ jobs:
   wordpress:
     name: 真实 WordPress 联调
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     needs: integration
     env:
       # runner 上直连 Docker Hub,不需要国内镜像源(本地默认走镜像源是为了绕开守护进程的 DNS 问题)
@@ -233,4 +404,74 @@ jobs:
           path: |
             .tmp-ci-logs/
             .tmp-wp/
+          if-no-files-found: ignore
+
+  # ---------- 依赖外网/易抖动,只在定时与手动触发时跑 ----------
+  nightly:
+    name: 定时校验(nginx 入口扩容 / 真实 SERP)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: pgvector/pgvector:pg17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: seogeo
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+      redis:
+        image: redis:7
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+    env:
+      DATABASE_URL: postgresql://postgres:postgres@localhost:5432/seogeo
+      REDIS_URL: redis://localhost:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: |
+            nestjs-api/package-lock.json
+            frontend/package-lock.json
+      - name: 安装依赖
+        run: |
+          (cd nestjs-api && npm ci)
+          (cd frontend && npm ci)
+      - name: 初始化数据库
+        run: |
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
+          psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/seed-ci.sql
+      # nginx 入口扩容实测:拉两个 BFF + 一个 nginx 容器,验上游轮询 / 会话跨上游 /
+      # SSE 不被缓冲 / 上游故障转移。要 Docker(这里正好有),所以放定时任务。
+      - name: nginx 入口扩容实测
+        run: node scripts/ci-local.mjs --batch=10 --lb
+      # 真实 SERP 链路:SearXNG 起在 compose 里,出网抓真实搜索结果。
+      # 外网抖动会让它变红,所以不挂 push/PR —— 但必须定期跑,否则这条链路
+      # 只会在"某天用户说关键词没有 SERP 依据"时才被发现已经坏了。
+      - name: 起 SearXNG 并跑真实 SERP 校验
+        run: |
+          docker compose up -d searxng
+          for i in $(seq 1 30); do
+            curl -sf 'http://localhost:8888/search?q=ping&format=json' >/dev/null && break
+            sleep 2
+          done
+          node scripts/ci-local.mjs --batch=10 --serp
+      - name: 失败时上传日志
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-logs
+          path: .tmp-*/
           if-no-files-found: ignore

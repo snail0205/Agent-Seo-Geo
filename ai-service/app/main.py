@@ -1,4 +1,6 @@
+import hmac
 import logging
+import re
 import time
 import uuid
 from contextlib import asynccontextmanager
@@ -7,6 +9,7 @@ from fastapi import Depends, FastAPI, Header, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from . import audit_service, competitor_service, content_service, keyword_service, model_router, rag_service, serp_service
 from .config import settings
 from .db import close_pool, init_pool
@@ -159,7 +162,20 @@ def resp_error(request: Request, message: str, code: str = "api_error") -> dict:
   # ---------- 服务间鉴权 ----------
 
 def require_internal_token(x_internal_token: str = Header(default="")) -> None:
-      if settings.internal_api_token and x_internal_token != settings.internal_api_token:
+      expected = (settings.internal_api_token or "").strip()
+      if not expected:
+          # fail-closed:未配置令牌时**不能**跳过校验。此前写成
+          # `if settings.internal_api_token and ...`,只要环境变量是空串,
+          # 判断就整体短路 —— 20 个内部端点对任何能连到 8000 端口的人开放,
+          # 而 PRD 11 明确要求「内部接口需要服务级鉴权」。
+          # 与 secret-box.ts「缺密钥则拒绝写明文」同一种取舍:宁可不可用,不可不安全。
+          raise ApiError(
+              "服务未配置 INTERNAL_API_TOKEN,已拒绝该请求(请配置后重启 ai-service)",
+              status_code=503,
+              code="misconfigured",
+          )
+      # 恒定时间比较:普通 != 会因为提前返回而泄露前缀匹配长度
+      if not hmac.compare_digest(x_internal_token, expected):
           raise ApiError("未授权：X-Internal-Token 缺失或不匹配", status_code=401, code="unauthorized")
 
 
@@ -171,12 +187,27 @@ async def lifespan(_app: FastAPI):
       close_pool()
 
 
-app = FastAPI(title=settings.app_name, lifespan=lifespan)
+app = FastAPI(
+      title=settings.app_name,
+      lifespan=lifespan,
+      # 这是**内部服务**:/docs、/redoc、/openapi.json 会完整列出 20 个内部端点与
+      # 参数结构,对排查有帮助但没必要默认对外。默认关闭,本地要看再开。
+      docs_url="/docs" if settings.ai_docs_enabled else None,
+      redoc_url=None,
+      openapi_url="/openapi.json" if settings.ai_docs_enabled else None,
+)
 
 
 @app.middleware("http")
 async def trace_middleware(request: Request, call_next):
-      request.state.trace_id = uuid.uuid4().hex[:16]
+      # 沿用调用方(NestJS 网关)传来的 trace_id,才能把「网关 → AI 服务 → Ollama」
+      # 串成一条链路。此前无条件新建,于是同一个用户请求在两侧日志里是两个互不
+      # 相关的 id,ai_tasks.trace_id 也关联不上任何 FastAPI 日志(PRD 11/14)。
+      incoming = (request.headers.get("x-trace-id") or "").strip()
+      if incoming and re.fullmatch(r"[A-Za-z0-9_-]{8,64}", incoming):
+          request.state.trace_id = incoming
+      else:
+          request.state.trace_id = uuid.uuid4().hex[:16]
       request.state.start_ts = time.perf_counter()
       response = await call_next(request)
       response.headers["X-Trace-Id"] = request.state.trace_id
@@ -197,6 +228,22 @@ async def validation_error_handler(request: Request, exc: RequestValidationError
       loc = ".".join(str(x) for x in first.get("loc", []) if x not in ("body", "query", "path"))
       msg = f"参数校验失败: {loc} {first.get('msg', '')}".strip()
       return JSONResponse(status_code=422, content=resp_error(request, msg, "validation_error"))
+
+
+@app.exception_handler(StarletteHTTPException)
+async def http_exception_handler(request: Request, exc: StarletteHTTPException):
+      """404/405 等 Starlette 自己抛的异常也要套同一层信封。
+
+      否则它们会返回 {"detail": "Not Found"} —— 缺 status/trace_id/duration_ms/data/error。
+      NestJS 的 AiClientService 判定逻辑是「>=500 换实例,否则看 data.status === 'error'」,
+      一个 404 会落在两者之间:既不换实例、又取不到 data,表现为"成功但没数据",
+      比直接报错更难排查(PRD 10.2 要求所有接口返回统一字段)。
+      """
+      detail = exc.detail if isinstance(exc.detail, str) else "请求无法处理"
+      return JSONResponse(
+          status_code=exc.status_code,
+          content=resp_error(request, f"{exc.status_code} {detail}", "http_error"),
+      )
 
 
 @app.exception_handler(Exception)

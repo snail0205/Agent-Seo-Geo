@@ -134,6 +134,42 @@
       issueCount?: number
   }
 
+  /**
+   * worker 写进 ai_tasks.output_json 的**原始**结构。
+   *
+   * 刻意全部声明为 unknown 而不是 any:这些数据跨了进程边界(worker 落库 → 这里还原),
+   * 而且历史任务形状不同(老任务只有 seo_score/geo_score 汇总字段),所以每个字段
+   * 都必须当成"可能缺失、可能是任何类型"来收敛。用 any 会让下面所有的 Number()/String()
+   * 兜底看起来像多余的,一旦 worker 侧改了字段名,这里静默变成 undefined 而不报错。
+   */
+  interface RawTaskOutput {
+      html?: unknown
+      changes?: unknown
+      geo_before?: unknown
+      geo_after?: unknown
+      audit_before?: unknown
+      audit_after?: unknown
+      provider?: unknown
+      model?: unknown
+      latency_ms?: unknown
+      project_id?: unknown
+      best_index?: unknown
+      results?: unknown
+  }
+
+  /** output_json.results[] 里单个候选稿的原始形状 */
+  interface RawCompareCandidate {
+      provider?: unknown
+      model?: unknown
+      html?: unknown
+      latency_ms?: unknown
+      error?: unknown
+      seo?: { score?: unknown; geo?: unknown; checks?: unknown; issues?: unknown; suggestions?: unknown } | null
+      /** 老任务:汇总分数直接挂在候选上,没有嵌套的 seo 对象 */
+      seo_score?: unknown
+      geo_score?: unknown
+  }
+
   interface GeoEnhanceResult {
         taskId: number
         html: string
@@ -458,7 +494,7 @@
     async function applyAsyncResult(taskId: number, kind: AsyncKind) {
       try {
         const row = await api<TaskDetail>(`/api/tasks/${taskId}`)
-        const out = (row.outputJson ?? {}) as Record<string, any>
+        const out = (row.outputJson ?? {}) as RawTaskOutput
         if (row.taskType === "geo_enhance" || kind === "geo") {
           setGeoResult({
             taskId,
@@ -475,21 +511,23 @@
           return
         }
         if (row.taskType === "article_compare" || kind === "compare") {
-          const raw = Array.isArray(out.results) ? (out.results as any[]) : []
+          const raw = Array.isArray(out.results) ? (out.results as RawCompareCandidate[]) : []
           setPreviewIndex(null)
           setCompareResult({
             taskId,
             projectId: Number(out.project_id ?? 0),
             bestIndex: Number(out.best_index ?? -1),
             results: raw.map((r) => {
-              const seo = (r.seo ?? {}) as any
-              const geo = (seo.geo ?? {}) as any
+              const seo = r.seo ?? {}
+              const geo = (seo.geo ?? {}) as { score?: unknown; checks?: unknown }
               return {
                 provider: String(r.provider ?? ""),
                 model: String(r.model ?? ""),
                 html: String(r.html ?? ""),
                 latencyMs: Number(r.latency_ms ?? 0),
-                error: r.error ?? undefined,
+                // worker 侧失败时 error 是字符串;非字符串(老数据/异常形状)统一转成字符串,
+                // 而不是原样透传给 UI(那里按 string 渲染)
+                error: r.error == null ? undefined : typeof r.error === "string" ? r.error : String(r.error),
                 // 老任务的 output_json 只有汇总字段(seo_score/geo_score),一并兼容
                 seo: {
                   score: Number(seo.score ?? r.seo_score ?? 0),

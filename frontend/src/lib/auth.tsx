@@ -1,5 +1,5 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from "react"
-import { api, ApiError } from "@/lib/api"
+import { api, ApiError, setUnauthorizedHandler } from "@/lib/api"
 
 export interface AuthUser {
   id: number
@@ -20,6 +20,9 @@ interface AuthState {
   /** users 表为空:需要走首次初始化 */
   setupRequired: boolean
   loading: boolean
+  /** 会话在页面使用过程中过期(被服务端吊销或超时),登录页据此给出明确提示 */
+  sessionExpired: boolean
+  dismissSessionExpired: () => void
   login: (email: string, password: string) => Promise<void>
   setup: (email: string, password: string, displayName?: string) => Promise<void>
   logout: () => Promise<void>
@@ -34,6 +37,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [bypassAvailable, setBypassAvailable] = useState(false)
   const [setupRequired, setSetupRequired] = useState(false)
   const [loading, setLoading] = useState(true)
+  const [sessionExpired, setSessionExpired] = useState(false)
 
   const refresh = useCallback(async () => {
     setSetupRequired(true) // 先假定未初始化,拿到状态后再纠正
@@ -66,6 +70,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     void refresh()
   }, [refresh])
 
+  /**
+   * 注册全局 401 处理(见 lib/api.ts)。
+   *
+   * 任意业务接口返回 401 就说明会话已经被服务端判定失效(过期或被吊销),
+   * 此时清掉本地会话态 → AppShell 会立刻渲染登录页,并给出「会话已过期」的提示。
+   * 这比原先"每个页面各自把错误文案塞进错误条、人还停在原页面"要有用得多。
+   */
+  useEffect(() => {
+    setUnauthorizedHandler(() => {
+      setUser(null)
+      setAuthenticated(false)
+      setDevBypass(false)
+      setSessionExpired(true)
+    })
+    return () => setUnauthorizedHandler(null)
+  }, [])
+
+  const dismissSessionExpired = useCallback(() => setSessionExpired(false), [])
+
   const login = useCallback(async (email: string, password: string) => {
     const data = await api<{ user: AuthUser }>("/api/auth/login", {
       method: "POST",
@@ -75,6 +98,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthenticated(true)
     setDevBypass(false) // 真登录一定不是绕过会话
     setSetupRequired(false)
+    setSessionExpired(false)
   }, [])
 
   const setup = useCallback(async (email: string, password: string, displayName?: string) => {
@@ -86,6 +110,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setAuthenticated(true)
     setDevBypass(false)
     setSetupRequired(false)
+    setSessionExpired(false)
   }, [])
 
   const logout = useCallback(async () => {
@@ -95,6 +120,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(null)
       setAuthenticated(false)
       setDevBypass(false)
+      // 主动登出不是"过期",不要给用户看过期提示
+      setSessionExpired(false)
     }
   }, [])
 
@@ -106,11 +133,25 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       bypassAvailable,
       setupRequired,
       loading,
+      sessionExpired,
+      dismissSessionExpired,
       login,
       setup,
       logout,
     }),
-    [user, authenticated, devBypass, bypassAvailable, setupRequired, loading, login, setup, logout],
+    [
+      user,
+      authenticated,
+      devBypass,
+      bypassAvailable,
+      setupRequired,
+      loading,
+      sessionExpired,
+      dismissSessionExpired,
+      login,
+      setup,
+      logout,
+    ],
   )
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>

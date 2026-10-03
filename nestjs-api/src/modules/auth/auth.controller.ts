@@ -171,11 +171,34 @@ export class AuthController {
     return this.auth.updateUser(id, dto, req.user as AuthUser)
   }
 
+  /**
+   * 是否给会话 Cookie 加 Secure。
+   *
+   * 原先写死 `NODE_ENV === 'production'`,而这个镜像的 runtime 阶段设了
+   * `ENV NODE_ENV=production`(Dockerfile),compose 里前端只发布 http 的 80 端口 ——
+   * 于是按仓库默认方式部署时,浏览器会**丢弃** Secure Cookie,表现为
+   * 「登录接口返回 200,但立刻又退回登录页」。
+   *
+   * 判定顺序:
+   * 1. COOKIE_SECURE 显式覆盖(部署在 TLS 终止代理后面、或本地纯 http 调试时用);
+   * 2. PUBLIC_BASE_URL 的协议 —— 这比 NODE_ENV 更贴近事实,因为它就是用户实际访问的地址;
+   * 3. 都没有时退回 NODE_ENV。
+   */
+  private cookieSecure(): boolean {
+    const override = (process.env.COOKIE_SECURE || '').trim().toLowerCase()
+    if (override === 'true' || override === '1') return true
+    if (override === 'false' || override === '0') return false
+    const base = (process.env.PUBLIC_BASE_URL || '').trim().toLowerCase()
+    if (base.startsWith('https://')) return true
+    if (base.startsWith('http://')) return false
+    return process.env.NODE_ENV === 'production'
+  }
+
   private setCookie(res: Response, token: string, expires: Date): void {
     res.cookie(sessionCookieName(), token, {
       httpOnly: true, // JS 读不到:降低 XSS 直接偷登录态的风险
       sameSite: 'lax', // 阻断跨站 POST 携带,又保留顶层导航
-      secure: process.env.NODE_ENV === 'production', // 生产(HTTPS)必须为 true
+      secure: this.cookieSecure(),
       path: '/',
       expires,
     })

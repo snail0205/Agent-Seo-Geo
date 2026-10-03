@@ -5,13 +5,27 @@
   "scripts": {
     "ci": "node scripts/ci-local.mjs",
     "ci:ui": "node scripts/ci-local.mjs --ui",
+    "ci:full": "node scripts/ci-local.mjs --batch=10 --crawl --serp --lb",
+
+    "test:unit": "npm --prefix nestjs-api test",
+    "test:py": "cd ai-service && python -m unittest discover -s tests -v",
+    "test": "npm run test:unit && npm run test:py",
+
     "verify:ai-marking": "node scripts/verify-ai-marking.mjs",
     "verify:async-longtasks": "node scripts/verify-async-longtasks.mjs",
     "verify:async-coverage": "node scripts/verify-async-coverage.mjs",
     "verify:review-gate": "node scripts/verify-review-gate.mjs",
     "verify:secrets": "node scripts/verify-secrets.mjs",
+    "verify:crawl": "node scripts/verify-crawl-policy.mjs",
+    "verify:multi-instance": "node scripts/verify-multi-instance.mjs",
+    "verify:serp": "node scripts/verify-serp-live.mjs",
+    "verify:lb": "node scripts/verify-nginx-lb.mjs",
+    "verify:wordpress": "node scripts/verify-wordpress-live.mjs",
     "verify:nav": "node scripts/ui-check-nav.mjs",
     "verify:queue": "node scripts/verify-queue-concurrency.mjs",
-    "stub:ai": "node scripts/stub-ai-service.mjs"
+    "kpi": "node scripts/kpi-check.mjs",
+    "bench:expand": "node scripts/bench-expand.mjs",
+    "stub:ai": "node scripts/stub-ai-service.mjs",
+    "stub:ollama": "node scripts/stub-ollama.mjs"
   }
 }

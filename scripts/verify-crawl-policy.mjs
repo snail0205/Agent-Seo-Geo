@@ -22,6 +22,7 @@ import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { mkdirSync, openSync, closeSync, readFileSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
+import { resolvePython } from './lib/python.mjs'
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url))
 const LOG_DIR = fileURLToPath(new URL('../.tmp-crawl-logs/', import.meta.url))
@@ -177,13 +178,21 @@ async function main() {
     info(`mock 站点:有规则 ${siteDeny.base} · 无 robots ${siteNone.base} · robots 500 ${siteError.base}`)
 
     // ---------- 起真实 ai-service(Python 侧策略)与 BFF(NestJS 侧策略) ----------
-    const py = `${ROOT}ai-service/.venv/Scripts/python.exe`
+    // 解释器探测走跨平台模块:此前写死 Windows 的 venv 路径,Ubuntu runner 上
+    // 根本不存在,整个校验在 CI 里无从执行(见 scripts/lib/python.mjs 的说明)。
+    const py = resolvePython()
+    if (!py) throw new Error('找不到可用的 Python 解释器:请准备 ai-service/.venv,或设置 PYTHON 环境变量')
     startProcess('ai-service', py, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(AI_PORT)], {
       cwd: `${ROOT}ai-service`,
       env: {
         CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
         CRAWL_ROBOTS_TTL_MS: '3600000',
         CRAWL_ROBOTS_ON_ERROR: 'allow',
+        // 本脚本的 mock 站点就跑在 127.0.0.1 上,而抓取出站白名单默认拒绝内网
+        // (SSRF 防护)。这里显式放开,其他用例(mock 端口、mock 500)才走得通。
+        // 「默认确实会拒绝内网」由 ai-service/tests/test_crawl_policy.py 覆盖 ——
+        // 那道防线不能因为本地要跑 mock 就被放宽。
+        CRAWL_ALLOW_PRIVATE_HOSTS: 'true',
         INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
         DATABASE_URL: process.env.DATABASE_URL,
         OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',

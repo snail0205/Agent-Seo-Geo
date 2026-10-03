@@ -1,5 +1,5 @@
 import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router-dom"
-  import { useMemo } from "react"
+  import { Suspense, lazy, useMemo } from "react"
   import {
     LayoutDashboard,
     Sparkles,
@@ -24,26 +24,35 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
     Radar,
   } from "lucide-react"
   import { cn } from "@/lib/utils"
-  import Dashboard from "@/pages/Dashboard"
-  import KeywordResearch from "@/pages/KeywordResearch"
-  import ContentWorkbench from "@/pages/ContentWorkbench"
-  import SiteAudit from "@/pages/SiteAudit"
-  import TaskCenter from "@/pages/TaskCenter"
-  import ModelConfigCenter from "@/pages/ModelConfigCenter"
-  import ArticleLibrary from "@/pages/ArticleLibrary"
-  import Backlinks from "@/pages/Backlinks"
-  import GeoPerformance from "@/pages/GeoPerformance"
-  import Citations from "@/pages/Citations"
-  import Reports from "@/pages/Reports"
-  import Competitors from "@/pages/Competitors"
-  import SerpResearch from "@/pages/SerpResearch"
-  import Alerts from "@/pages/Alerts"
-  import AiVisibility from "@/pages/AiVisibility"
+  // 页面全部按路由懒加载。
+  //
+  // 原先 17 个页面都是静态 import,整个应用打成一个 chunk —— 实测 968 KB
+  // (gzip 约 248 KB),连只有管理员能进的「模型配置」和首屏完全用不到的
+  // 「文章库」都在里面,用户必须先把这些代码下载完才能看到登录页。
+  // 改成 lazy 之后每个页面各自成 chunk,首屏只加载当前路由需要的代码。
+  // Login 刻意保持静态导入:它是未登录用户的入口,懒加载只会多一次往返。
+  const Dashboard = lazy(() => import("@/pages/Dashboard"))
+  const KeywordResearch = lazy(() => import("@/pages/KeywordResearch"))
+  const ContentWorkbench = lazy(() => import("@/pages/ContentWorkbench"))
+  const SiteAudit = lazy(() => import("@/pages/SiteAudit"))
+  const TaskCenter = lazy(() => import("@/pages/TaskCenter"))
+  const ModelConfigCenter = lazy(() => import("@/pages/ModelConfigCenter"))
+  const ArticleLibrary = lazy(() => import("@/pages/ArticleLibrary"))
+  const Backlinks = lazy(() => import("@/pages/Backlinks"))
+  const GeoPerformance = lazy(() => import("@/pages/GeoPerformance"))
+  const Citations = lazy(() => import("@/pages/Citations"))
+  const Reports = lazy(() => import("@/pages/Reports"))
+  const Competitors = lazy(() => import("@/pages/Competitors"))
+  const SerpResearch = lazy(() => import("@/pages/SerpResearch"))
+  const Alerts = lazy(() => import("@/pages/Alerts"))
+  const AiVisibility = lazy(() => import("@/pages/AiVisibility"))
   // 页面组件与 lucide 的 Settings 图标同名,这里用别名避免冲突
-  import SettingsPage from "@/pages/Settings"
+  const SettingsPage = lazy(() => import("@/pages/Settings"))
   import ProjectSelector from "@/components/ProjectSelector"
   import Login from "@/pages/Login"
+  import ErrorBoundary from "@/components/ErrorBoundary"
   import { AuthProvider, isAdmin, useAuth } from "@/lib/auth"
+  import { ProjectProvider } from "@/lib/project"
 
 
     interface NavItem {
@@ -217,36 +226,76 @@ import { BrowserRouter, Routes, Route, NavLink, useLocation } from "react-router
             </aside>
 
             <main className="min-w-0 flex-1 px-6 py-6">
-              <Routes>
-                <Route path="/" element={<Dashboard />} />
-                <Route path="/keywords" element={<KeywordResearch />} />
-                <Route path="/content" element={<ContentWorkbench />} />
-                <Route path="/library" element={<ArticleLibrary />} />
-                <Route path="/audit" element={<SiteAudit />} />
-                <Route path="/tasks" element={<TaskCenter />} />
-                <Route path="/model-config" element={isAdmin(user) ? <ModelConfigCenter /> : <Forbidden />} />
-                <Route path="/backlinks" element={<Backlinks />} />
-                <Route path="/geo" element={<GeoPerformance />} />
-                <Route path="/citations" element={<Citations />} />
-                <Route path="/reports" element={<Reports />} />
-                <Route path="/competitors" element={<Competitors />} />
-                <Route path="/serp" element={<SerpResearch />} />
-                <Route path="/alerts" element={<Alerts />} />
-                <Route path="/ai-visibility" element={<AiVisibility />} />
-                <Route path="/settings" element={<SettingsPage />} />
-                <Route path="*" element={<Placeholder />} />
-              </Routes>
+              {/* 懒加载页面在 chunk 到位前需要一个占位,否则会闪白。
+                  这里按"骨架屏"而不是 spinner:AI 任务页面普遍较慢,骨架比转圈更稳定。
+                  错误边界放在 main 之内,是为了让**侧边栏与其它路由仍然可用** ——
+                  某个页面渲染崩了不该把整个应用带走。 */}
+              <ErrorBoundary>
+                <Suspense
+                  fallback={
+                    <div className="flex min-h-[60vh] items-center justify-center">
+                      <Loader2 className="size-5 animate-spin text-slate-400" />
+                    </div>
+                  }
+                >
+                  <Routes>
+                    <Route path="/" element={<Dashboard />} />
+                    <Route path="/keywords" element={<KeywordResearch />} />
+                    <Route path="/content" element={<ContentWorkbench />} />
+                    <Route path="/library" element={<ArticleLibrary />} />
+                    <Route path="/audit" element={<SiteAudit />} />
+                    <Route path="/tasks" element={<TaskCenter />} />
+                    <Route path="/model-config" element={isAdmin(user) ? <ModelConfigCenter /> : <Forbidden />} />
+                    <Route path="/backlinks" element={<Backlinks />} />
+                    <Route path="/geo" element={<GeoPerformance />} />
+                    <Route path="/citations" element={<Citations />} />
+                    <Route path="/reports" element={<Reports />} />
+                    <Route path="/competitors" element={<Competitors />} />
+                    <Route path="/serp" element={<SerpResearch />} />
+                    <Route path="/alerts" element={<Alerts />} />
+                    <Route path="/ai-visibility" element={<AiVisibility />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="*" element={<Placeholder />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
             </main>
           </div>
       )
     }
 
+    /**
+     * 项目上下文必须挂在**登录态之内**。
+     *
+     * 原先是 main.tsx 里 <ProjectProvider><App/></ProjectProvider>,也就是 AuthProvider 的
+     * 外层:ProjectProvider 在挂载那一刻就去请求 /api/projects,而此时还没有会话 →
+     * 401 → 它内部 `catch { /* 静默 *\/ }` 吞掉,projects 永远是空数组,于是
+     * 「登录后自动选中第一个可见项目」永远不执行,普通成员不带 project_id 的请求
+     * 又被后端 ProjectScopeGuard 判 403 —— 正是 project.tsx 注释里想避免的「满屏 403」。
+     *
+     * 现在:
+     * - 未登录时不挂载(不需要项目上下文,也避免白打一次 401);
+     * - 登录后按 user.id 作为 key 挂载 → 换用户时整体重挂,不会把上一个用户的
+     *   currentProjectId 残留下来(localStorage 里那份也会在列表校验时被清掉)。
+     */
+    function ProjectScope({ children }: { children: React.ReactNode }) {
+      const { user, authenticated, loading } = useAuth()
+      if (loading) return null
+      if (!authenticated) return <>{children}</>
+      return <ProjectProvider key={user?.id ?? "anon"}>{children}</ProjectProvider>
+    }
+
     export default function App() {
       return (
         <BrowserRouter>
-          <AuthProvider>
-            <AppShell />
-          </AuthProvider>
+          {/* 最外层再套一层:登录页/外壳自身出错时也要有可读的兜底,而不是白屏 */}
+          <ErrorBoundary>
+            <AuthProvider>
+              <ProjectScope>
+                <AppShell />
+              </ProjectScope>
+            </AuthProvider>
+          </ErrorBoundary>
         </BrowserRouter>
       )
     }

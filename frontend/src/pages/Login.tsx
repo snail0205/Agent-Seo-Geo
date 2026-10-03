@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react"
-import { Loader2, Lock, Sparkles } from "lucide-react"
+import { Clock3, Loader2, Lock, Sparkles } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useAuth } from "@/lib/auth"
@@ -11,7 +11,7 @@ import { useAuth } from "@/lib/auth"
  * 根据 /api/auth/status 切换表单,而不需要在前端维护"是否已初始化"的状态。
  */
 export default function Login() {
-  const { login, setup, setupRequired } = useAuth()
+  const { login, setup, setupRequired, sessionExpired, dismissSessionExpired } = useAuth()
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
   const [displayName, setDisplayName] = useState("")
@@ -53,6 +53,23 @@ export default function Login() {
         </div>
 
         <form onSubmit={submit} className="space-y-3">
+          {/* 会话在使用过程中过期时,这里说明原因 —— 否则用户只会觉得"莫名其妙被踢出来了" */}
+          {sessionExpired && (
+            <div className="flex items-start gap-2 rounded-lg bg-amber-50 px-3 py-2 ring-1 ring-amber-200/70">
+              <Clock3 className="mt-0.5 size-3.5 shrink-0 text-amber-600" />
+              <p className="text-[12px] leading-relaxed text-amber-800">
+                会话已过期或被吊销,请重新登录。
+                <button
+                  type="button"
+                  onClick={dismissSessionExpired}
+                  className="ml-1 underline underline-offset-2 hover:text-amber-900"
+                >
+                  知道了
+                </button>
+              </p>
+            </div>
+          )}
+
           {firstRun && (
             <label className="block">
               <span className="mb-1 block text-[12px] font-medium text-slate-600">显示名称(可选)</span>

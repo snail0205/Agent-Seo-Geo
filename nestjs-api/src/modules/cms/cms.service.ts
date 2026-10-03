@@ -121,6 +121,7 @@ export class CmsService implements OnModuleInit {
 
   async updateSite(
     id: number,
+    projectId: number,
     dto: {
       name?: string
       base_url?: string
@@ -131,7 +132,9 @@ export class CmsService implements OnModuleInit {
       is_active?: boolean
     },
   ): Promise<SiteView> {
-    const site = await this.sites.findOne({ where: { id } })
+    // 按 (id, projectId) 一起查:站点凭证是按项目隔离的资产,跨项目请求必须表现为
+    // 「站点不存在」。只按 id 查再补一句 if 很容易在后续新增分支时漏掉,直接收进 where。
+    const site = await this.sites.findOne({ where: { id, projectId } })
     if (!site) throw new NotFoundException('站点不存在')
     if (dto.name !== undefined) site.name = dto.name.trim()
     if (dto.base_url !== undefined) site.baseUrl = dto.base_url.trim() || null
@@ -144,23 +147,23 @@ export class CmsService implements OnModuleInit {
     return this.toView(await this.sites.save(site))
   }
 
-  async removeSite(id: number): Promise<{ id: number }> {
-    const site = await this.sites.findOne({ where: { id } })
+  async removeSite(id: number, projectId: number): Promise<{ id: number }> {
+    const site = await this.sites.findOne({ where: { id, projectId } })
     if (!site) throw new NotFoundException('站点不存在')
     await this.sites.remove(site)
     return { id }
   }
 
-  async testSite(id: number) {
-    const site = await this.loadConfig(id)
+  async testSite(id: number, projectId: number) {
+    const site = await this.loadConfig(id, projectId)
     const outcome = await publisherFor(site.kind).test(site)
     this.logger.log(`站点连接测试 #${id}(${site.kind}):${outcome.ok ? '通过' : '失败'} - ${outcome.message}`)
     return { siteId: id, kind: site.kind, ...outcome }
   }
 
   /** 站点当前的 AI 披露策略(供前端在选择发布目标时回显默认值) */
-  async siteDisclosure(id: number): Promise<{ siteId: number; aiDisclosure: string; label: string }> {
-    const site = await this.loadConfig(id)
+  async siteDisclosure(id: number, projectId: number): Promise<{ siteId: number; aiDisclosure: string; label: string }> {
+    const site = await this.loadConfig(id, projectId)
     const mode = normalizeAiDisclosure(site.aiDisclosure)
     return { siteId: id, aiDisclosure: mode, label: AI_DISCLOSURE_LABELS[mode] }
   }
@@ -168,6 +171,8 @@ export class CmsService implements OnModuleInit {
   // ---------- 发布 ----------
 
   async publishArticle(input: {
+    /** 调用方(控制器)鉴权用的项目:文章与站点都必须属于它 */
+    projectId: number
     articleId: number
     siteId: number
     status?: 'draft' | 'publish'
@@ -186,9 +191,13 @@ export class CmsService implements OnModuleInit {
       throw new BadRequestException(`当前状态「${article.status}」不允许发布(需先审核通过)`)
     }
 
-    const site = await this.loadConfig(input.siteId)
+    // 文章自己的归属必须与调用方声明/鉴权用的项目一致;否则 A 项目的成员可以用
+    // 自己项目的 project_id 通过守卫,却指名发布 B 项目的文章
     const projectId = article.project?.id ?? null
     if (projectId == null) throw new BadRequestException('文章缺少项目归属,无法发布')
+    if (projectId !== input.projectId) throw new NotFoundException(`文章 #${article.id} 不存在`)
+
+    const site = await this.loadConfig(input.siteId, input.projectId)
 
     // AI 披露(PRD 11 合规)。两条硬规则:
     // 1) 只对「模型参与过生成」的文章标注 —— 给人工写的文章贴 AI 标签是另一种失真;
@@ -311,7 +320,10 @@ export class CmsService implements OnModuleInit {
     }
   }
 
-  async articleRecords(articleId: number) {
+  /** 某篇文章的发布留痕。必须先确认文章归属:否则带上自己的 project_id 就能读别人文章的发布历史。 */
+  async articleRecords(articleId: number, projectId: number) {
+    const article = await this.articles.findOne({ where: { id: articleId }, relations: { project: true } })
+    if (!article || article.project?.id !== projectId) throw new NotFoundException(`文章 #${articleId} 不存在`)
     return this.records.find({ where: { articleId }, order: { id: 'DESC' }, take: 50 })
   }
 
@@ -327,9 +339,9 @@ export class CmsService implements OnModuleInit {
     }
   }
 
-  /** 取站点并把密钥解密成运行时配置(仅服务端内部使用) */
-  private async loadConfig(id: number): Promise<CmsSiteConfig & { name: string }> {
-    const site = await this.sites.findOne({ where: { id } })
+  /** 取站点并把密钥解密成运行时配置(仅服务端内部使用)。传 projectId 时按项目隔离。 */
+  private async loadConfig(id: number, projectId?: number): Promise<CmsSiteConfig & { name: string }> {
+    const site = await this.sites.findOne({ where: projectId == null ? { id } : { id, projectId } })
     if (!site) throw new NotFoundException('站点不存在')
     if (!site.isActive) throw new BadRequestException(`站点「${site.name}」已停用`)
     let secret: string | null = null

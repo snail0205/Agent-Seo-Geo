@@ -15,8 +15,10 @@
  *   4) 迁移层:库里既有的明文行,在应用启动时被就地加密(幂等,可重复启动)。
  *
  * 跨语言:FastAPI 侧要读同一列来调外部 Provider,所以 Node 加密 / Python 解密
- * 必须闭环。没有 venv 时这一步标记为跳过(不让本地环境差异把 CI 弄红),
- * 但密文格式的形状断言始终会跑。
+ * 必须闭环。解释器探测走 scripts/lib/python.mjs(跨平台)。
+ * **在 CI 里找不到 Python 会算失败而不是跳过**:此前它是 `info('跳过…') + return`,
+ * 不产生 check、不影响退出码 —— CI 显示全绿,而这条跨语言契约一次都没验过。
+ * 本地没装 venv 时仍然只是提示,不干扰开发。
  *
  * 用法:
  *   node scripts/verify-secrets.mjs
@@ -26,6 +28,7 @@ import { createRequire } from 'node:module'
 import { spawnSync } from 'node:child_process'
 import { existsSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
+import { isCI, resolvePython } from './lib/python.mjs'
 
 const require = createRequire(import.meta.url)
 const { Client } = require('../nestjs-api/node_modules/pg')
@@ -36,7 +39,7 @@ const email = process.env.SEOGEO_EMAIL || 'admin@user.com'
 const password = process.env.SEOGEO_PASSWORD || '12345678'
 const databaseUrl = process.env.DATABASE_URL || 'postgresql://postgres:postgres@localhost:5432/seogeo'
 const secretKey = process.env.SECRET_KEY || process.env.CMS_SECRET_KEY || ''
-const PY = `${ROOT}ai-service/.venv/Scripts/python.exe`
+const PY = resolvePython()
 
 let cookie = ''
 let db = null
@@ -187,8 +190,12 @@ function crossLanguage() {
     check('跨语言解密(Node 加密 → Python 解密)', false, '未配置 SECRET_KEY,无法验证')
     return
   }
-  if (!existsSync(PY)) {
-    info(`跳过跨语言解密校验:找不到 venv(${PY});CI 用桩顶替 ai-service,不需要它`)
+  if (!PY) {
+    // 关键:这里绝不能"打印一句跳过就 return" —— 那会让 CI 在完全没验证跨语言契约的
+    // 情况下显示全绿(此前的行为)。CI 里找不到解释器 = 流水线配置错了,必须红。
+    const reason = '找不到可用的 Python 解释器(试过 PYTHON / ai-service/.venv / python3 / python)'
+    if (isCI()) check('跨语言解密(Node 加密 → Python 解密)', false, reason)
+    else info(`跳过跨语言解密校验:${reason};本地装好 ai-service/.venv 后即可验证`)
     return
   }
   const payload = `sk-cross-${Date.now()}`

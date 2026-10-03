@@ -16,6 +16,8 @@ class Settings(BaseSettings):
 
     app_name: str = "seogeo-ai-service"
     log_level: str = "INFO"
+    # 内部服务默认不暴露 /docs 与 /openapi.json（会列出全部内部端点结构）
+    ai_docs_enabled: bool = False
 
     # 数据库(model_configs 模型配置中心)
     database_url: str = "postgresql://postgres:postgres@localhost:5433/seogeo"
@@ -64,6 +66,10 @@ class Settings(BaseSettings):
     # robots.txt 取不到（5xx/网络异常）时：allow（默认，避免对方临时故障挡住正常抓取）或 deny
     crawl_robots_on_error: str = "allow"
     crawl_user_agent: str = ""
+    # 出站地址白名单：默认拒绝内网/本机目标（SSRF 防护）。
+    # 本地与 CI 的抓取合规校验故意用 127.0.0.1 上的 mock 站点，那些流程需要显式
+    # 设 CRAWL_ALLOW_PRIVATE_HOSTS=true；生产环境不应出现这个变量。
+    crawl_allow_private_hosts: bool = False
 
 @lru_cache
 def get_settings() -> Settings:

@@ -1,3 +1,12 @@
+# 日志轮转:compose 默认的 json-file 驱动没有任何上限,容器长期运行会把宿主磁盘
+# 写满(ollama 与 worker 的日志尤其容易涨)。用 YAML 锚点统一注入,避免每个服务
+# 重复三行配置。
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
 services:
   postgres:
     image: pgvector/pgvector:pg17
@@ -17,6 +26,7 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
 
   redis:
     image: redis:7-alpine
@@ -32,8 +42,12 @@ services:
       interval: 5s
       timeout: 3s
       retries: 10
+    logging: *default-logging
     # 说明:Redis 是异步任务队列的载体(PRD 4),由 nestjs-api 入队、worker 消费;
     # 队列只承载待执行 id 与进度事件,任务账本在 Postgres 的 ai_tasks。
+    # 注意:这里没有配置 requirepass,且 6380 发布到了宿主 —— 生产部署请改为
+    # 不发布端口(仅容器网络内可达)或启用 ACL/密码,否则任何能连宿主的进程
+    # 都能读写任务队列。
 
   ollama:
     image: ollama/ollama:latest
@@ -43,6 +57,14 @@ services:
       - "11434:11434"
     volumes:
       - ollamadata:/root/.ollama
+    healthcheck:
+      # 镜像里自带 ollama CLI,但**没有** curl/wget,因此用 CLI 探活
+      test: ["CMD-SHELL", "ollama list >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+    logging: *default-logging
 
   searxng:
     image: searxng/searxng:latest
@@ -61,6 +83,7 @@ services:
       timeout: 5s
       retries: 6
       start_period: 20s
+    logging: *default-logging
 
   ai-service:
     build: ./ai-service
@@ -85,11 +108,21 @@ services:
       DEFAULT_CHAT_MODEL: ${DEFAULT_CHAT_MODEL:-qwen3.5:0.8b}
       DEFAULT_EMBED_MODEL: ${DEFAULT_EMBED_MODEL:-nomic-embed-text}
       FALLBACK_LLM_PROVIDER: ${FALLBACK_LLM_PROVIDER:-openai}   # PRD 8.3 Ollama 不可用时兜底
+      # 内部服务默认不暴露 /docs 与 /openapi.json;本地要看时设成 true
+      AI_DOCS_ENABLED: ${AI_DOCS_ENABLED:-false}
+    healthcheck:
+      # slim 镜像没有 curl,用 python 自带 urllib 探 /healthz
+      test: ["CMD-SHELL", "python -c \"import urllib.request as u,sys; sys.exit(0 if u.urlopen('http://127.0.0.1:8000/healthz',timeout=3).status==200 else 1)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       ollama:
-        condition: service_started
+        condition: service_healthy
+    logging: *default-logging
 
   nestjs-api:
     build: ./nestjs-api
@@ -106,12 +139,22 @@ services:
       SECRET_KEY: ${SECRET_KEY:-}
       CMS_SECRET_KEY: ${CMS_SECRET_KEY:-}                          # 历史别名,见 ai-service 处的说明
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-http://localhost:5200}   # 站内发布公开 URL 前缀
+      # 会话 Cookie 是否带 Secure:留空则由 PUBLIC_BASE_URL 的协议推断(见 auth.controller)。
+      # 默认部署是 http,所以这里不要写死 true,否则浏览器会丢弃 Cookie、登录后立刻退回登录页。
+      COOKIE_SECURE: ${COOKIE_SECURE:-}
       PORT: 3000
+    healthcheck:
+      test: ["CMD-SHELL", "node -e \"fetch('http://127.0.0.1:3000/healthz').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))\""]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       ai-service:
-        condition: service_started
+        condition: service_healthy
+    logging: *default-logging
 
   frontend:
     build: ./frontend
@@ -119,8 +162,16 @@ services:
     restart: unless-stopped
     ports:
       - "5200:80"              # nginx 静态托管 + /api、/blog 反代 NestJS
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost/ >/dev/null 2>&1 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+      start_period: 10s
     depends_on:
-      - nestjs-api
+      nestjs-api:
+        condition: service_healthy
+    logging: *default-logging
 
   # 异步任务 worker(PRD 4/11):与 API 同镜像,但只跑 worker 进程、不监听端口,
   # 因此长耗时生成不会占用 API 的请求线程;可用 --scale worker=3 独立扩容。
@@ -136,16 +187,28 @@ services:
       # worker 复用同一套编排代码;凭证加密密钥同样要传(否则任何触发写入的路径会 fail-closed)
       SECRET_KEY: ${SECRET_KEY:-}
       CMS_SECRET_KEY: ${CMS_SECRET_KEY:-}                          # 历史别名,见 ai-service 处的说明
-      WORKER_ID: ${WORKER_ID:-worker-1}
+      # 刻意留空:代码会退回容器主机名,而主机名在 --scale 的副本之间唯一。
+      # 写死 worker-1 会让多个副本共用同一前缀,recoverOrphans 的前缀扫描会互相
+      # 抢走对方在途的任务并误判失败(详见 worker.service.ts 的 workerId 注释)。
+      # 单副本调试时想固定名字再显式传 WORKER_ID。
+      WORKER_ID: ${WORKER_ID:-}
       WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-2}
       WORKER_MAX_ATTEMPTS: ${WORKER_MAX_ATTEMPTS:-2}
+    healthcheck:
+      # worker 不监听端口,只能查进程存活(busybox 自带 pgrep)
+      test: ["CMD-SHELL", "pgrep -f 'dist/worker.js' >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 6
+      start_period: 30s
     depends_on:
       postgres:
         condition: service_healthy
       redis:
         condition: service_healthy
       ai-service:
-        condition: service_started
+        condition: service_healthy
+    logging: *default-logging
 
 volumes:
   pgdata:

@@ -115,7 +115,9 @@ export class CmsController {
     @Req() req: AuthedRequest,
   ) {
     if (req.user) await this.access.assertManage(req.user, dto.project_id)
-    return this.cms.updateSite(id, dto)
+    // project_id 必须一并传给 service 做归属过滤:cms 不在 ResourceScopeService 的反查
+    // 名单里,守卫无法从 /api/cms/sites/:id 判断真实归属,只能靠这里按项目隔离
+    return this.cms.updateSite(id, dto.project_id, dto)
   }
 
   @Delete('sites/:id')
@@ -126,7 +128,7 @@ export class CmsController {
   ) {
     const pid = this.requireProjectId(projectId)
     if (req.user) await this.access.assertManage(req.user, pid)
-    return this.cms.removeSite(id)
+    return this.cms.removeSite(id, pid)
   }
 
   /** 连接测试:发布前先验证凭证,避免"以为发出去了" */
@@ -137,7 +139,7 @@ export class CmsController {
     @Req() req: AuthedRequest,
   ) {
     if (req.user) await this.access.assertManage(req.user, dto.project_id)
-    return this.cms.testSite(id)
+    return this.cms.testSite(id, dto.project_id)
   }
 
   /** 站点当前的 AI 披露策略:前端选发布目标时回显默认值 */
@@ -149,13 +151,14 @@ export class CmsController {
   ) {
     const pid = this.requireProjectId(projectId)
     if (req.user) await this.access.assertRead(req.user, pid)
-    return this.cms.siteDisclosure(id)
+    return this.cms.siteDisclosure(id, pid)
   }
 
   @Post('publish')
   async publish(@Body() dto: PublishArticleDto, @Req() req: AuthedRequest) {
     if (req.user) await this.access.assertWrite(req.user, dto.project_id)
     return this.cms.publishArticle({
+      projectId: dto.project_id,
       articleId: dto.article_id,
       siteId: dto.site_id,
       status: dto.status,
@@ -179,7 +182,7 @@ export class CmsController {
   ) {
     const pid = this.requireProjectId(projectId)
     if (req.user) await this.access.assertRead(req.user, pid)
-    return this.cms.articleRecords(articleId)
+    return this.cms.articleRecords(articleId, pid)
   }
 
   private requireProjectId(raw: string | undefined): number {
