@@ -15,6 +15,7 @@
  * 两边(站内/竞品在 NestJS,RAG 入库在 Python),规则漂移就等于没规则。
  */
 import { Logger } from '@nestjs/common'
+import { Redis } from 'ioredis'
 
 const logger = new Logger('CrawlPolicy')
 
@@ -162,19 +163,39 @@ export function parseRobots(text: string, userAgent: string): { allow: string[];
   return { allow, disallow, crawlDelayMs }
 }
 
+/**
+ * robots 路径模式匹配(RFC 9309)。
+ *
+ * 之前只做前缀匹配,于是 `Disallow: /*.pdf$` 这类规则会被当成字面量前缀 ——
+ * 结果是**偏宽松**(该禁的没禁)。这里补两条语义:
+ * - `*` 匹配任意字符序列;
+ * - 结尾的 `$` 锚定到路径末尾(中间的 `$` 仍是字面量);
+ * 没有 `$` 时按前缀匹配。
+ */
+export function ruleMatchesPath(path: string, rule: string): boolean {
+  if (!rule) return false
+  const anchored = rule.endsWith('$')
+  const pattern = anchored ? rule.slice(0, -1) : rule
+  const escaped = pattern.replace(/[.+?^${}()|[\]\\]/g, '\\$&').replace(/\*/g, '.*')
+  const regex = new RegExp(`^${escaped}${anchored ? '$' : ''}`)
+  return regex.test(path)
+}
+
+/** 规则"具体度":模式越长越具体(通配符按字面长度计,与主流实现一致) */
+function patternLength(rule: string): number {
+  return rule.replace(/\$$/, '').length
+}
+
 /** 路径是否允许:最长匹配优先,Allow 与 Disallow 等长时 Allow 胜(常见实现约定) */
 export function robotsAllowsPath(pathWithQuery: string, rules: { allow: string[]; disallow: string[] }): boolean {
   const path = pathWithQuery || '/'
-  const len = (rule: string) => (rule === '' ? 0 : rule.length)
   let bestDisallow = -1
   let bestAllow = -1
   for (const rule of rules.disallow) {
-    if (rule === '') continue
-    if (path.startsWith(rule)) bestDisallow = Math.max(bestDisallow, len(rule))
+    if (ruleMatchesPath(path, rule)) bestDisallow = Math.max(bestDisallow, patternLength(rule))
   }
   for (const rule of rules.allow) {
-    if (rule === '') continue
-    if (path.startsWith(rule)) bestAllow = Math.max(bestAllow, len(rule))
+    if (ruleMatchesPath(path, rule)) bestAllow = Math.max(bestAllow, patternLength(rule))
   }
   if (bestDisallow < 0) return true
   return bestAllow >= bestDisallow
@@ -240,9 +261,8 @@ export async function checkCrawlAllowed(url: string): Promise<CrawlDecision> {
   }
 }
 
-/** 同源串行 + 最小间隔,避免并发打爆对方站点 */
-async function awaitCrawlSlot(origin: string, crawlDelayMs: number | null): Promise<void> {
-  const interval = Math.max(minIntervalMs(), crawlDelayMs ?? 0)
+/** 同源串行 + 最小间隔(进程内),避免并发打爆对方站点 */
+async function awaitLocalSlot(origin: string, intervalMs: number): Promise<void> {
   const state = hostState.get(origin) ?? { lastAt: 0, chain: Promise.resolve() }
   const previous = state.chain
   let release: () => void = () => {}
@@ -251,10 +271,90 @@ async function awaitCrawlSlot(origin: string, crawlDelayMs: number | null): Prom
   })
   hostState.set(origin, state)
   await previous
-  const wait = state.lastAt === 0 ? 0 : Math.max(0, interval - (Date.now() - state.lastAt))
+  const wait = state.lastAt === 0 ? 0 : Math.max(0, intervalMs - (Date.now() - state.lastAt))
   if (wait > 0) await sleep(wait)
   state.lastAt = Date.now()
   release()
+}
+
+// ---------- 跨进程限速(Redis) ----------
+
+let rateRedis: Redis | null = null
+let rateRedisTried = false
+let rateRedisWarned = false
+
+/**
+ * 跨进程限速用的 Redis 连接。
+ *
+ * 为什么需要:进程内限速只能管住自己。多 worker / 多 API 实例同时抓同一个站点时,
+ * 每个进程都以为自己"间隔够了",合起来照样能把对方打疼(外链批量检查尤其明显)。
+ *
+ * 用 SET NX PX 抢一个按 origin 命名的槽位:抢到就立刻走,抢不到就等它的 TTL 过期。
+ * 这不是队列而是限流器 —— 争用时会有等待,但**绝不会超过设定的速率**。
+ * Redis 不可用时安静退化为进程内限速(抓取本身不能被可观测性组件拖垮)。
+ */
+function rateLimitRedis(): Redis | null {
+  if (process.env.CRAWL_DISTRIBUTED_LIMIT === 'false') return null
+  if (rateRedisTried) return rateRedis
+  rateRedisTried = true
+  try {
+    const client = new Redis(process.env.REDIS_URL || 'redis://localhost:6379', {
+      maxRetriesPerRequest: 2,
+      // 必须开着离线队列:抓取往往发生在进程刚起来的头几个请求里,此时连接可能还没 ready,
+      // 关掉队列会让第一条命令直接抛错 → 静默退化成进程内限速(实测就是这样,
+      // 两个实例的抓取间隔只有 48ms,等于跨进程限速根本没生效)。
+      enableOfflineQueue: true,
+      lazyConnect: false,
+      retryStrategy: (times) => Math.min(times * 500, 5000),
+    })
+    client.on('error', (e) => {
+      if (!rateRedisWarned) {
+        rateRedisWarned = true
+        logger.warn(`跨进程限速用 Redis 不可用,退化为进程内限速:${e.message}`)
+      }
+    })
+    rateRedis = client
+  } catch (e) {
+    rateRedis = null
+    logger.warn(`跨进程限速初始化失败,退化为进程内限速:${e instanceof Error ? e.message : String(e)}`)
+  }
+  return rateRedis
+}
+
+/** 抢跨进程槽位;返回 false 表示拿不到 Redis(调用方按进程内限速处理) */
+async function awaitDistributedSlot(origin: string, intervalMs: number): Promise<boolean> {
+  const client = rateLimitRedis()
+  if (!client) return false
+  const key = `seogeo:crawl:slot:${origin}`
+  // 上限:最多等两个间隔,避免 Redis 抖动时把请求永久挂住
+  const deadline = Date.now() + Math.max(intervalMs * 2, 5000)
+  for (;;) {
+    try {
+      const ok = await client.set(key, '1', 'PX', Math.max(1, intervalMs), 'NX')
+      if (ok === 'OK') return true
+      const ttl = await client.pttl(key)
+      // 分片睡眠:一次睡满 TTL 会在槽位提前释放时白等
+      const wait = ttl > 0 ? Math.min(ttl, 200) : 50
+      if (Date.now() + wait > deadline) {
+        logger.warn(`跨进程限速等待超时(${origin}),本次直接放行以免卡住抓取`)
+        return true
+      }
+      await sleep(wait)
+    } catch (e) {
+      if (!rateRedisWarned) {
+        rateRedisWarned = true
+        logger.warn(`跨进程限速命令失败,退化为进程内限速:${e instanceof Error ? e.message : String(e)}`)
+      }
+      return false
+    }
+  }
+}
+
+/** 同源串行 + 最小间隔:先过进程内,再过跨进程(Redis 可用时) */
+async function awaitCrawlSlot(origin: string, crawlDelayMs: number | null): Promise<void> {
+  const interval = Math.max(minIntervalMs(), crawlDelayMs ?? 0)
+  await awaitLocalSlot(origin, interval)
+  await awaitDistributedSlot(origin, interval)
 }
 
 /**

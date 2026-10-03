@@ -367,6 +367,71 @@ async function main() {
       siteDeny.hits.filter((h) => h.path.startsWith('/private/')).length === 0,
       `/private/ 累计请求数=0`,
     )
+
+    // ---------- 8. 跨进程限速:两个 BFF 实例抓同一站点也不能超速 ----------
+    // 进程内限速只能管住自己:两个实例各发一个请求时,没有共享令牌就会几乎同时到达。
+    startProcess('api-b', process.execPath, ['dist/main.js'], {
+      cwd: `${ROOT}nestjs-api`,
+      env: {
+        PORT: String(API_PORT + 1),
+        AI_SERVICE_URL: `http://127.0.0.1:${AI_PORT}`,
+        CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
+        CRAWL_ROBOTS_ON_ERROR: 'allow',
+        AUTH_DEV_BYPASS: 'false',
+        INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
+        DATABASE_URL: process.env.DATABASE_URL,
+        REDIS_URL: process.env.REDIS_URL,
+      },
+    })
+    const apiBOk = await waitFor(`http://127.0.0.1:${API_PORT + 1}/api/auth/status`)
+    check('第二个 BFF 实例就绪(跨进程限速验证前置)', apiBOk, `http://127.0.0.1:${API_PORT + 1}`)
+
+    // 两条外链指向同一个"没有 robots"的 mock 站点:此时的间隔上限就是 CRAWL_MIN_INTERVAL_MS
+    const raceLinks = []
+    for (const path of ['/race-1.html', '/race-2.html']) {
+      const row = unwrap(
+        (
+          await call('/api/backlinks', {
+            method: 'POST',
+            body: JSON.stringify({
+              project_id: PROJECT_ID,
+              source_url: `${siteNone.base}${path}`,
+              target_url: 'https://example.com/landing',
+              anchor_text: '锚文本',
+            }),
+          })
+        ).json,
+      )
+      if (row?.id) {
+        raceLinks.push(row.id)
+        createdBacklinks.push(row.id)
+      }
+    }
+    check('准备好两条同源外链(用于并发抓取)', raceLinks.length === 2, `ids=${raceLinks.join(',')}`)
+
+    const raceBefore = siteNone.hits.length
+    const loginB = await fetch(`http://127.0.0.1:${API_PORT + 1}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ email, password }),
+    })
+    const cookieB = (loginB.headers.getSetCookie?.() ?? []).map((c) => c.split(';')[0]).join('; ')
+    const checkOn = (port, cookieValue, id) =>
+      fetch(`http://127.0.0.1:${port}/api/backlinks/check`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', cookie: cookieValue },
+        body: JSON.stringify({ ids: [id], project_id: PROJECT_ID }),
+      })
+    // 两个进程同时发起,各自抓自己那条外链(同一 origin)
+    await Promise.all([checkOn(API_PORT, cookie, raceLinks[0]), checkOn(API_PORT + 1, cookieB, raceLinks[1])])
+    const raceHits = siteNone.hits.filter((h) => h.path.startsWith('/race-')).sort((a, b) => a.at - b.at)
+    const raceGap = raceHits.length >= 2 ? raceHits[1].at - raceHits[0].at : null
+    check(
+      '跨进程限速:两个 BFF 实例抓同一站点时同样遵守最小间隔(共享 Redis 令牌)',
+      raceHits.length === 2 && raceGap != null && raceGap >= MIN_INTERVAL_MS - 100,
+      `两次抓取间隔 ${raceGap}ms(配置最小间隔 ${MIN_INTERVAL_MS}ms,进程内限速管不到对方)`,
+    )
+    info(`并发场景共抓取 ${siteNone.hits.length - raceBefore} 次`)
   } finally {
     if (!KEEP) {
       for (const id of createdBacklinks) await call(`/api/backlinks/${id}`, { method: 'DELETE' })

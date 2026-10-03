@@ -1,0 +1,129 @@
+{
+  "_comment": [
+    "robots.txt 判定规则的共享测试向量(两边同一份,防规则漂移)。",
+    "NestJS 侧:nestjs-api/test/robots-parsing.test.mjs   Python 侧:ai-service/tests/test_robots_parsing.py",
+    "userAgent 用于选中匹配的 User-agent 组,与代码里的默认 UA 前缀保持一致即可。"
+  ],
+  "userAgent": "SeoGeo-Agent/1.0 (+https://github.com/snail0205/Agent-Seo-Geo; content research and site audit)",
+  "cases": [
+    {
+      "name": "空规则:全部允许",
+      "robots": "",
+      "path": "/anything",
+      "allowed": true
+    },
+    {
+      "name": "Disallow: / 全站禁止",
+      "robots": "User-agent: *\nDisallow: /\n",
+      "path": "/page",
+      "allowed": false
+    },
+    {
+      "name": "前缀匹配:/private/ 只禁该目录",
+      "robots": "User-agent: *\nDisallow: /private/\n",
+      "path": "/private/secret.html",
+      "allowed": false
+    },
+    {
+      "name": "前缀匹配:同前缀但不同目录仍允许",
+      "robots": "User-agent: *\nDisallow: /private/\n",
+      "path": "/public/private.html",
+      "allowed": true
+    },
+    {
+      "name": "通配符 *:/*.pdf$ 禁所有 PDF(旧实现会当成字面量前缀 → 偏宽松)",
+      "robots": "User-agent: *\nDisallow: /*.pdf$\n",
+      "path": "/docs/report.pdf",
+      "allowed": false
+    },
+    {
+      "name": "通配符 *:$ 锚点只匹配结尾,不以 .pdf 结尾的路径仍允许",
+      "robots": "User-agent: *\nDisallow: /*.pdf$\n",
+      "path": "/docs/report.pdf.html",
+      "allowed": true
+    },
+    {
+      "name": "通配符 *:中间位置匹配任意序列",
+      "robots": "User-agent: *\nDisallow: /*/admin/\n",
+      "path": "/zh/admin/users",
+      "allowed": false
+    },
+    {
+      "name": "通配符 *:中间通配不匹配缺少斜杠的形状",
+      "robots": "User-agent: *\nDisallow: /*/admin/\n",
+      "path": "/admin/users",
+      "allowed": true
+    },
+    {
+      "name": "Allow 覆盖更长的 Disallow 前缀",
+      "robots": "User-agent: *\nDisallow: /private/\nAllow: /private/public/\n",
+      "path": "/private/public/note.html",
+      "allowed": true
+    },
+    {
+      "name": "Allow 与 Disallow 等长时 Allow 胜",
+      "robots": "User-agent: *\nAllow: /exact\nDisallow: /exact\n",
+      "path": "/exact",
+      "allowed": true
+    },
+    {
+      "name": "更短的 Allow 不能覆盖更长的 Disallow",
+      "robots": "User-agent: *\nDisallow: /a/b/\nAllow: /a/\n",
+      "path": "/a/b/c",
+      "allowed": false
+    },
+    {
+      "name": "指定 UA 组优先于 * 组",
+      "robots": "User-agent: *\nDisallow: /\n\nUser-agent: SeoGeo-Agent\nDisallow: /nope/\n",
+      "path": "/page",
+      "allowed": true
+    },
+    {
+      "name": "指定 UA 组的 Disallow 生效",
+      "robots": "User-agent: *\nDisallow: /\n\nUser-agent: SeoGeo-Agent\nDisallow: /nope/\n",
+      "path": "/nope/x",
+      "allowed": false
+    },
+    {
+      "name": "空的 Disallow 值 = 全部允许",
+      "robots": "User-agent: *\nDisallow:\n",
+      "path": "/page",
+      "allowed": true
+    },
+    {
+      "name": "注释与空行不影响解析",
+      "robots": "# 注释\n\nUser-agent: *   # 行内注释\nDisallow: /secret   # 另一条注释\n",
+      "path": "/secret/x",
+      "allowed": false
+    },
+    {
+      "name": "未匹配的 UA 组不生效",
+      "robots": "User-agent: OtherBot\nDisallow: /\n",
+      "path": "/page",
+      "allowed": true
+    },
+    {
+      "name": "查询串参与匹配(Disallow 带查询)",
+      "robots": "User-agent: *\nDisallow: /search?\n",
+      "path": "/search?q=x",
+      "allowed": false
+    }
+  ],
+  "crawlDelayCases": [
+    {
+      "name": "Crawl-delay 取自匹配的组",
+      "robots": "User-agent: *\nCrawl-delay: 2\nDisallow: /x\n",
+      "seconds": 2
+    },
+    {
+      "name": "多个匹配组取最大值",
+      "robots": "User-agent: *\nCrawl-delay: 1\n\nUser-agent: SeoGeo-Agent\nCrawl-delay: 3\n",
+      "seconds": 3
+    },
+    {
+      "name": "未声明 Crawl-delay 时为 null",
+      "robots": "User-agent: *\nDisallow: /x\n",
+      "seconds": null
+    }
+  ]
+}

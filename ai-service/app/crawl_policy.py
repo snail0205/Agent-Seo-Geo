@@ -16,7 +16,6 @@ import socket
 import threading
 import time
 from urllib.parse import urljoin, urlparse
-from urllib.robotparser import RobotFileParser
 
 import httpx
 
@@ -143,43 +142,128 @@ def assert_url_allowed(url: str) -> None:
             raise UnsafeUrlError(f"{host} 解析到内网地址 {resolved},已拒绝")
 
 
+class RobotsRules:
+    """按我们的 UA 解析后的 robots.txt 规则集合。"""
+
+    __slots__ = ("allow", "disallow", "crawl_delay")
+
+    def __init__(self, allow: list[str], disallow: list[str], crawl_delay: float | None) -> None:
+        self.allow = allow
+        self.disallow = disallow
+        self.crawl_delay = crawl_delay
+
+
+def rule_matches_path(path: str, rule: str) -> bool:
+    """规则匹配(RFC 9309):`*` 匹配任意字符序列,结尾 `$` 锚定路径末尾,否则前缀匹配。
+
+    之前只做前缀匹配,于是 `Disallow: /*.pdf$` 这类规则被当成字面量前缀 ——
+    **偏宽松**(该禁的没禁)。标准库 urllib.robotparser 同样不支持通配,所以这里
+    自己实现,并与 NestJS 侧(nestjs-api/src/common/crawl-policy.ts)保持同一套语义。
+    """
+    if not rule:
+        return False
+    anchored = rule.endswith("$")
+    pattern = rule[:-1] if anchored else rule
+    regex = "^" + re.escape(pattern).replace(r"\*", ".*") + ("$" if anchored else "")
+    return re.match(regex, path) is not None
+
+
+def _pattern_length(rule: str) -> int:
+    return len(rule[:-1] if rule.endswith("$") else rule)
+
+
+def robots_allows_path(path: str, rules: RobotsRules) -> bool:
+    """路径是否允许:最长匹配优先,Allow 与 Disallow 等长时 Allow 胜。"""
+    target = path or "/"
+    disallow_hits = [_pattern_length(r) for r in rules.disallow if rule_matches_path(target, r)]
+    allow_hits = [_pattern_length(r) for r in rules.allow if rule_matches_path(target, r)]
+    best_disallow = max(disallow_hits, default=-1)
+    best_allow = max(allow_hits, default=-1)
+    if best_disallow < 0:
+        return True
+    return best_allow >= best_disallow
+
+
+def parse_robots(text: str, ua: str) -> RobotsRules:
+    """取匹配我们 UA 的组(非 `*` 优先),合并其 Allow/Disallow/Crawl-delay。"""
+    ua_lower = ua.lower()
+    groups: list[dict] = []
+    current: dict | None = None
+
+    for raw_line in text.splitlines():
+        line = raw_line.split("#")[0].strip()
+        if not line or ":" not in line:
+            continue
+        field, _, value = line.partition(":")
+        field = field.strip().lower()
+        value = value.strip()
+
+        if field == "user-agent":
+            # 连续多个 User-agent 属同一组;当前组已有规则则另起一组
+            if current is not None and (current["allow"] or current["disallow"] or current["delay"] is not None):
+                current = None
+            if current is None:
+                current = {"agents": [], "allow": [], "disallow": [], "delay": None}
+                groups.append(current)
+            current["agents"].append(value.lower())
+            continue
+        if current is None:
+            continue
+        if field == "allow":
+            current["allow"].append(value)
+        elif field == "disallow":
+            current["disallow"].append(value)
+        elif field == "crawl-delay":
+            try:
+                seconds = float(value)
+            except ValueError:
+                continue
+            if seconds >= 0:
+                current["delay"] = seconds
+
+    def matches(agents: list[str]) -> bool:
+        return any(a == "*" or (a and a in ua_lower) for a in agents)
+
+    specific = [g for g in groups if matches(g["agents"]) and all(a != "*" for a in g["agents"])]
+    wildcard = [g for g in groups if matches(g["agents"]) and any(a == "*" for a in g["agents"])]
+    chosen = specific or wildcard
+
+    allow = [r for g in chosen for r in g["allow"]]
+    disallow = [r for g in chosen for r in g["disallow"]]
+    delays = [g["delay"] for g in chosen if g["delay"] is not None]
+    return RobotsRules(allow, disallow, max(delays) if delays else None)
+
+
 class _RobotsCache:
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._entries: dict[str, tuple[RobotFileParser | None, float, float | None]] = {}
+        self._entries: dict[str, tuple[RobotsRules | None, float]] = {}
 
-    def get(self, origin: str) -> tuple[RobotFileParser | None, float | None]:
+    def get(self, origin: str) -> RobotsRules | None:
         with self._lock:
             entry = self._entries.get(origin)
             if entry and entry[1] > time.monotonic():
-                return entry[0], entry[2]
+                return entry[0]
         return self._load(origin)
 
-    def _load(self, origin: str) -> tuple[RobotFileParser | None, float | None]:
+    def _load(self, origin: str) -> RobotsRules | None:
         url = urljoin(origin, "/robots.txt")
-        parser: RobotFileParser | None = None
-        crawl_delay: float | None = None
+        rules: RobotsRules | None = None
         try:
             with httpx.Client(timeout=10.0, headers={"User-Agent": user_agent()}, follow_redirects=True) as client:
                 resp = client.get(url)
             if 200 <= resp.status_code < 300:
-                parser = RobotFileParser()
-                parser.parse(resp.text.splitlines())
-                delay = parser.crawl_delay(user_agent()) or parser.crawl_delay("*")
-                if delay:
-                    crawl_delay = float(delay)
+                rules = parse_robots(resp.text, user_agent())
             elif resp.status_code >= 500 and _robots_on_error() == "deny":
-                parser = RobotFileParser()
-                parser.parse(["User-agent: *", "Disallow: /"])
+                rules = RobotsRules([], ["/"], None)
         except Exception:  # noqa: BLE001 —— robots 取不到不能把整个抓取流程炸掉
             if _robots_on_error() == "deny":
-                parser = RobotFileParser()
-                parser.parse(["User-agent: *", "Disallow: /"])
+                rules = RobotsRules([], ["/"], None)
 
-        ttl = _robots_ttl_seconds() if parser is not None else min(_robots_ttl_seconds(), 60.0)
+        ttl = _robots_ttl_seconds() if rules is not None else min(_robots_ttl_seconds(), 60.0)
         with self._lock:
-            self._entries[origin] = (parser, time.monotonic() + ttl, crawl_delay)
-        return parser, crawl_delay
+            self._entries[origin] = (rules, time.monotonic() + ttl)
+        return rules
 
     def clear(self) -> None:
         with self._lock:
@@ -209,16 +293,19 @@ def check_allowed(url: str) -> tuple[bool, str, float | None]:
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return True, "非 http(s) 地址,跳过 robots 校验", None
     origin = f"{parsed.scheme}://{parsed.netloc}"
-    parser, crawl_delay = _robots.get(origin)
-    if parser is None:
+    rules = _robots.get(origin)
+    if rules is None:
         return True, f"未取到 {origin}/robots.txt(视作无规则)", None
-    if parser.can_fetch(user_agent(), url):
-        return True, f"robots.txt 允许({origin})", crawl_delay
+    target = parsed.path or "/"
+    if parsed.query:
+        target = f"{target}?{parsed.query}"
+    if robots_allows_path(target, rules):
+        return True, f"robots.txt 允许({origin})", rules.crawl_delay
     return (
         False,
-        f"robots.txt 不允许抓取该路径({origin}{parsed.path});"
+        f"robots.txt 不允许抓取该路径({origin}{target});"
         "如有需要请改用其它途径或明确授权的接口获取内容",
-        crawl_delay,
+        rules.crawl_delay,
     )
 
 
