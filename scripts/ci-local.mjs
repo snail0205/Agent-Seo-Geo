@@ -259,6 +259,13 @@ async function main() {
     AI_SERVICE_URL: `http://127.0.0.1:${STUB_PORT}`,
     AUTH_DEV_BYPASS: 'false',
     PUBLIC_BASE_URL: `http://localhost:${API_PORT}`,
+    // 媒体导入校验的图片来源在本机(校验脚本自己起的图片服务器),所以只放开
+    // 127.0.0.1 —— 别写 true:那会把整条 SSRF 防线关掉,169.254.169.254 之类
+    // 的负例就没法在端到端里验了(verify-wordpress-live 第 9 节就验这个)。
+    CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1',
+    // 把单图上限压到 256KB,校验脚本才能用一张几百 KB 的图验证"超限被拒"
+    // (默认 8MB,为跑一条用例传 8MB 太浪费)
+    CMS_MEDIA_MAX_BYTES: '262144',
   }
   startProcess('api', process.execPath, ['dist/main.js'], { cwd: `${ROOT}nestjs-api`, env: apiEnv })
   const apiOk = await waitForHttp(`http://127.0.0.1:${API_PORT}/api/auth/status`)

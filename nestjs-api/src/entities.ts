@@ -696,6 +696,70 @@
       @Column({ name: 'duration_ms', type: 'int', nullable: true })
       durationMs: number | null
 
+      /** 本次发布带出去的分类/标签(term 名与远端 id):事后要能核对"到底挂了什么" */
+      @Column({ name: 'terms_json', type: 'jsonb', nullable: true })
+      termsJson: Record<string, unknown> | null
+
+      /** 本次发布设置的特色图在远端媒体库里的 id */
+      @Column({ name: 'featured_media_id', type: 'varchar', length: 128, nullable: true })
+      featuredMediaId: string | null
+
+      @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
+      createdAt: Date
+    }
+
+    /**
+     * 已导入远端媒体库的图片(CMS 媒体上传)。
+     *
+     * 为什么要落库去重:文章的封面图是同一个 URL,而"发布"这个动作会被重复执行
+     * (重发草稿、改完再发、多语言站点各发一次)。没有这张表,每发一次就往对方
+     * 媒体库里塞一张一模一样的图 —— 对方管理员那边看到的是几十张重复图片。
+     * (site_id, source_url) 唯一:同一站点同一个来源只上传一次,之后复用 remote_id。
+     */
+    @Entity('cms_media')
+    export class CmsMedia {
+      @PrimaryGeneratedColumn()
+      id: number
+
+      @Column({
+        name: 'project_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      projectId: number
+
+      @Column({
+        name: 'site_id',
+        type: 'bigint',
+        transformer: { to: (v: number) => v, from: (v: string | number) => Number(v) },
+      })
+      siteId: number
+
+      /** 图片来源地址(我们这边抓取并上传的那一个) */
+      @Column({ name: 'source_url', type: 'varchar', length: 2048 })
+      sourceUrl: string
+
+      /** 远端媒体库里的 id 与地址(wordpress: /wp/v2/media/<id>) */
+      @Column({ name: 'remote_id', type: 'varchar', length: 128, nullable: true })
+      remoteId: string | null
+
+      @Column({ name: 'remote_url', type: 'varchar', length: 2048, nullable: true })
+      remoteUrl: string | null
+
+      @Column({ name: 'filename', type: 'varchar', length: 255, nullable: true })
+      filename: string | null
+
+      @Column({ name: 'content_type', type: 'varchar', length: 128, nullable: true })
+      contentType: string | null
+
+      /** 实际写入的字节数(用于核对"传上去的和抓下来的是不是同一张") */
+      @Column({ name: 'bytes', type: 'int', nullable: true })
+      bytes: number | null
+
+      /** 远端 alt 文本(PRD 站内审计里"图片 Alt 检测"对应的是同一个质量点) */
+      @Column({ name: 'alt_text', type: 'varchar', length: 512, nullable: true })
+      altText: string | null
+
       @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
       createdAt: Date
     }

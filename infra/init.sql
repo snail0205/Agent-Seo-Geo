@@ -347,6 +347,35 @@ ALTER TABLE cms_sites ADD COLUMN IF NOT EXISTS ai_disclosure VARCHAR(16) NOT NUL
 -- 发布审计:记录本次实际注入的披露方式,便于事后核对"发出去的到底是什么"
 ALTER TABLE cms_publish_records ADD COLUMN IF NOT EXISTS disclosure VARCHAR(16);
 
+-- ============================================================
+-- CMS 分类/标签与媒体上传
+-- ============================================================
+-- 本次发布带出去的分类/标签(term 名 + 远端 id)与特色图 id:
+-- 用户核对的是"对方站点上到底挂了什么",所以按远端回执留痕,而不是记我们的请求参数。
+ALTER TABLE cms_publish_records ADD COLUMN IF NOT EXISTS terms_json JSONB;
+ALTER TABLE cms_publish_records ADD COLUMN IF NOT EXISTS featured_media_id VARCHAR(128);
+
+-- 已导入远端媒体库的图片。
+-- 为什么要落库去重:封面图是同一个 URL,而"发布"会被重复执行(重发草稿、改完再发、
+-- 多站点各发一次)。没有这张表,每发一次就往对方媒体库里塞一张同样的图 ——
+-- 对方管理员看到的是几十张重复图片。
+CREATE TABLE IF NOT EXISTS cms_media (
+    id            BIGSERIAL PRIMARY KEY,
+    project_id    BIGINT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    site_id       BIGINT NOT NULL REFERENCES cms_sites(id) ON DELETE CASCADE,
+    source_url    VARCHAR(2048) NOT NULL,      -- 我们抓取并上传的那张图的来源
+    remote_id     VARCHAR(128),                -- wordpress: /wp/v2/media/<id>
+    remote_url    VARCHAR(2048),
+    filename      VARCHAR(255),
+    content_type  VARCHAR(128),                -- 按 magic bytes 判定后的真实类型
+    bytes         INT,
+    alt_text      VARCHAR(512),                -- 图片 alt 缺失是站内审计的扣分项,导入时补
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    UNIQUE (site_id, source_url)
+);
+CREATE INDEX IF NOT EXISTS idx_cms_media_site ON cms_media(site_id);
+CREATE INDEX IF NOT EXISTS idx_cms_media_project ON cms_media(project_id);
+
 -- 回填:站内公开页(/blog/:id)现在会在渲染时按 ai_generated 注入 meta 披露标记,
 -- 所以「此前已发布的 AI 文章」其对外页面当场就带上了标记 —— 把这些文章补记为
 -- 已披露(meta),否则报表的披露覆盖率会把它们误判成"从未带披露发布"。

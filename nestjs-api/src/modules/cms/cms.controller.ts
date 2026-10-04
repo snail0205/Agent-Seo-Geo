@@ -12,7 +12,17 @@ import {
   Req,
 } from '@nestjs/common'
 import { Type } from 'class-transformer'
-import { IsBoolean, IsIn, IsInt, IsNotEmpty, IsOptional, IsString, MaxLength } from 'class-validator'
+import {
+  ArrayMaxSize,
+  IsArray,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsNotEmpty,
+  IsOptional,
+  IsString,
+  MaxLength,
+} from 'class-validator'
 import type { Request } from 'express'
 import type { AuthUser } from '../auth/auth.service'
 import { ProjectAccessService } from '../projects/project-access.service'
@@ -80,6 +90,31 @@ export class PublishArticleDto {
 
   /** 覆盖站点默认披露方式(仅本次发布生效);非 AI 生成的文章不会因此被标注 */
   @IsOptional() @IsIn(DISCLOSURE_VALUES) ai_disclosure?: string
+
+  /** 分类名(远端没有会自动创建);WordPress 单个对象最多挂 100 个 term,这里同样限制 */
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) @MaxLength(200, { each: true }) categories?: string[]
+
+  /** 标签名(同上) */
+  @IsOptional() @IsArray() @ArrayMaxSize(100) @IsString({ each: true }) @MaxLength(200, { each: true }) tags?: string[]
+
+  /** 特色图来源地址:先导入远端媒体库,再设为特色图 */
+  @IsOptional() @IsString() @MaxLength(2048) featured_image_url?: string
+
+  /** 特色图 alt 文本(图片缺 alt 是站内审计里的扣分项,手动导入时顺手补上) */
+  @IsOptional() @IsString() @MaxLength(512) featured_image_alt?: string
+}
+
+export class ImportMediaDto {
+  @Type(() => Number) @IsInt() project_id: number
+
+  /** 图片来源地址(必须能被公开访问;内网/本机地址会被出站白名单拒绝) */
+  @IsString() @IsNotEmpty() @MaxLength(2048) source_url: string
+
+  @IsOptional() @IsString() @MaxLength(255) filename?: string
+
+  @IsOptional() @IsString() @MaxLength(512) alt_text?: string
+
+  @IsOptional() @IsString() @MaxLength(255) title?: string
 }
 
 /**
@@ -154,6 +189,42 @@ export class CmsController {
     return this.cms.siteDisclosure(id, pid)
   }
 
+  /**
+   * 导入图片到远端媒体库(WordPress 的「媒体」)。
+   *
+   * 与发布同级权限(assertManage):这个动作会往对方站点的媒体库里**写文件**,
+   * 而且会由我们发起一次对外请求(用户可控 URL → 必须过 SSRF 白名单),
+   * 不是只读操作。
+   */
+  @Post('sites/:id/media')
+  async importMedia(
+    @Param('id', ParseIntPipe) id: number,
+    @Body() dto: ImportMediaDto,
+    @Req() req: AuthedRequest,
+  ) {
+    if (req.user) await this.access.assertManage(req.user, dto.project_id)
+    return this.cms.importMedia({
+      projectId: dto.project_id,
+      siteId: id,
+      sourceUrl: dto.source_url,
+      filename: dto.filename,
+      altText: dto.alt_text,
+      title: dto.title,
+    })
+  }
+
+  /** 已导入的媒体清单:用于核对"到底往对方媒体库传了什么" */
+  @Get('sites/:id/media')
+  async listMedia(
+    @Param('id', ParseIntPipe) id: number,
+    @Query('project_id') projectId: string,
+    @Req() req: AuthedRequest,
+  ) {
+    const pid = this.requireProjectId(projectId)
+    if (req.user) await this.access.assertRead(req.user, pid)
+    return this.cms.listMedia(id, pid)
+  }
+
   @Post('publish')
   async publish(@Body() dto: PublishArticleDto, @Req() req: AuthedRequest) {
     if (req.user) await this.access.assertWrite(req.user, dto.project_id)
@@ -164,6 +235,10 @@ export class CmsController {
       status: dto.status,
       slug: dto.slug,
       ai_disclosure: dto.ai_disclosure,
+      categories: dto.categories,
+      tags: dto.tags,
+      featured_image_url: dto.featured_image_url,
+      featured_image_alt: dto.featured_image_alt,
     })
   }
 

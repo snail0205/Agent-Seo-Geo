@@ -59,6 +59,23 @@ const CMS_KIND_LABEL: Record<string, string> = {
   webhook: "Webhook",
 }
 
+/** 已导入远端媒体库的图片(后端 CmsMedia 的视图对象) */
+interface CmsMediaRow {
+  id: number
+  siteId: number
+  projectId: number
+  sourceUrl: string
+  remoteId: string | null
+  remoteUrl: string | null
+  filename: string
+  contentType: string
+  bytes: number
+  altText: string | null
+  createdAt: string
+  /** 同一来源地址之前已经传过,本次直接复用(清单接口不置位,只有导入响应会带 true) */
+  reused: boolean
+}
+
 const ROLE_LABEL: Record<string, string> = { admin: "管理员", member: "成员" }
 
 function fmtTime(iso: string | null): string {
@@ -66,6 +83,14 @@ function fmtTime(iso: string | null): string {
   const d = new Date(iso)
   const pad = (n: number) => String(n).padStart(2, "0")
   return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** 图片字节数转可读大小:媒体清单里几万字节的数字肉眼没法比大小 */
+function humanBytes(bytes: number | null | undefined): string {
+  if (bytes == null || !Number.isFinite(bytes) || bytes < 0) return "—"
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
 /**
@@ -154,6 +179,18 @@ export default function Settings() {
   const [newSiteDisclosure, setNewSiteDisclosure] = useState<string>(DEFAULT_AI_DISCLOSURE)
   const [cmsBusy, setCmsBusy] = useState(false)
 
+  // 媒体库:导入图片 / 查看已导入。一次只开一个站点的面板,免得两处输入串味
+  const [mediaFormSiteId, setMediaFormSiteId] = useState<number | null>(null)
+  const [mediaListSiteId, setMediaListSiteId] = useState<number | null>(null)
+  const [mediaRows, setMediaRows] = useState<CmsMediaRow[]>([])
+  const [mediaSourceUrl, setMediaSourceUrl] = useState("")
+  const [mediaAlt, setMediaAlt] = useState("")
+  const [mediaBusy, setMediaBusy] = useState(false)
+  // 媒体相关报错就地显示:后端会给出中文原因(类型不在白名单 / 超大小上限 /
+  // 内网地址被拒 / 站点类型没有媒体库),摆在这一行旁边才看得出是哪一步失败了
+  const [mediaError, setMediaError] = useState<string | null>(null)
+  const [mediaNotice, setMediaNotice] = useState<string | null>(null)
+
   const loadCmsSites = useCallback(async () => {
     if (!currentProjectId) {
       setCmsSites([])
@@ -169,6 +206,85 @@ export default function Settings() {
   useEffect(() => {
     void loadCmsSites()
   }, [loadCmsSites])
+
+  // 换项目后站点整体换了一批,残留的媒体面板会指向另一个项目的站点,一律收起
+  useEffect(() => {
+    setMediaFormSiteId(null)
+    setMediaListSiteId(null)
+    setMediaRows([])
+    setMediaSourceUrl("")
+    setMediaAlt("")
+    setMediaError(null)
+    setMediaNotice(null)
+  }, [currentProjectId])
+
+  /** 展开/收起某个站点的图片导入表单 */
+  function toggleMediaForm(site: CmsSiteRow) {
+    setMediaListSiteId(null)
+    setMediaRows([])
+    setMediaError(null)
+    setMediaNotice(null)
+    setMediaFormSiteId((cur) => (cur === site.id ? null : site.id))
+  }
+
+  /** 展开/收起已导入清单:收起时顺手清掉内容,下次展开重新拉 */
+  async function toggleMediaList(site: CmsSiteRow) {
+    if (!currentProjectId) return
+    setMediaError(null)
+    setMediaNotice(null)
+    if (mediaListSiteId === site.id) {
+      setMediaListSiteId(null)
+      setMediaRows([])
+      return
+    }
+    setMediaBusy(true)
+    try {
+      setMediaRows(await api<CmsMediaRow[]>(`/api/cms/sites/${site.id}/media?project_id=${currentProjectId}`))
+      setMediaListSiteId(site.id)
+    } catch (e) {
+      setMediaError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMediaBusy(false)
+    }
+  }
+
+  /** 把一张图从 URL 导入对方媒体库(会往对方站点写文件,所以与发布同级权限) */
+  async function importMedia(site: CmsSiteRow) {
+    if (!currentProjectId || mediaBusy) return
+    const sourceUrl = mediaSourceUrl.trim()
+    if (!sourceUrl) {
+      setMediaError("请填写图片来源地址")
+      return
+    }
+    setMediaBusy(true)
+    setMediaError(null)
+    setMediaNotice(null)
+    try {
+      const row = await api<CmsMediaRow>(`/api/cms/sites/${site.id}/media`, {
+        method: "POST",
+        body: JSON.stringify({
+          project_id: currentProjectId,
+          source_url: sourceUrl,
+          alt_text: mediaAlt.trim() || undefined,
+        }),
+      })
+      setMediaSourceUrl("")
+      setMediaAlt("")
+      setMediaNotice(`已导入 ${row.filename}(${humanBytes(row.bytes)})${row.reused ? ",复用已有图片" : ""}`)
+      // 清单正开着就顺手刷新;刷不动不影响导入结果本身,所以这里吞掉错误
+      if (mediaListSiteId === site.id) {
+        try {
+          setMediaRows(await api<CmsMediaRow[]>(`/api/cms/sites/${site.id}/media?project_id=${currentProjectId}`))
+        } catch {
+          setMediaListSiteId(null)
+        }
+      }
+    } catch (e) {
+      setMediaError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setMediaBusy(false)
+    }
+  }
 
   async function addCmsSite() {
     if (!currentProjectId || cmsBusy) return
@@ -594,6 +710,109 @@ export default function Settings() {
                     </span>
                   </div>
                   {cmsTest[s.id] && <p className="mt-1 text-[11px] text-slate-600">{cmsTest[s.id]}</p>}
+
+                  {/* 媒体库只有 WordPress 有(webhook / 站内发布没有远端媒体库可写) */}
+                  {s.kind === "wordpress" && (
+                    <div className="mt-1.5 space-y-1.5 border-t border-slate-100 pt-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        <span className="text-slate-500">媒体库</span>
+                        <Button variant="outline" size="sm" disabled={mediaBusy} onClick={() => toggleMediaForm(s)}>
+                          {mediaFormSiteId === s.id ? "收起导入" : "图片导入"}
+                        </Button>
+                        <Button variant="outline" size="sm" disabled={mediaBusy} onClick={() => void toggleMediaList(s)}>
+                          {mediaListSiteId === s.id ? "收起清单" : "查看已导入"}
+                        </Button>
+                        {mediaBusy && <Loader2 className="size-3.5 animate-spin text-slate-400" />}
+                        {/* 提示只挂在正开着的那个面板上,免得它的文字看着像属于另一个站点 */}
+                        {mediaNotice && (mediaFormSiteId === s.id || mediaListSiteId === s.id) && (
+                          <span className="text-emerald-600">{mediaNotice}</span>
+                        )}
+                      </div>
+
+                      {mediaFormSiteId === s.id && (
+                        <div className="space-y-1.5 rounded-lg border border-slate-100 bg-slate-50/60 p-2">
+                          <p className="text-[11px] text-slate-500">
+                            从公开可访问的图片地址导入到该站点的媒体库；仅支持 PNG/JPEG/GIF/WebP，内网或本机地址会被拒绝。
+                          </p>
+                          <div className="grid gap-2 sm:grid-cols-2">
+                            <Input
+                              placeholder="图片来源 URL https://…/cover.png"
+                              value={mediaSourceUrl}
+                              onChange={(e) => setMediaSourceUrl(e.target.value)}
+                              disabled={mediaBusy}
+                            />
+                            <Input
+                              placeholder="alt 文本（可选，建议填写）"
+                              value={mediaAlt}
+                              onChange={(e) => setMediaAlt(e.target.value)}
+                              disabled={mediaBusy}
+                            />
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <Button size="sm" disabled={mediaBusy || !mediaSourceUrl.trim()} onClick={() => void importMedia(s)}>
+                              {mediaBusy ? <Loader2 className="mr-1 size-3.5 animate-spin" /> : null}
+                              导入到媒体库
+                            </Button>
+                            <Button size="sm" variant="outline" disabled={mediaBusy} onClick={() => setMediaFormSiteId(null)}>
+                              取消
+                            </Button>
+                          </div>
+                          {mediaError && (
+                            <p className="rounded-md bg-red-50 px-2 py-1 text-[11px] text-red-600 ring-1 ring-red-100">
+                              {mediaError}
+                            </p>
+                          )}
+                        </div>
+                      )}
+
+                      {mediaListSiteId === s.id && (
+                        <div className="space-y-1 rounded-lg border border-slate-100 bg-slate-50/60 p-2">
+                          {mediaError && (
+                            <p className="rounded-md bg-red-50 px-2 py-1 text-[11px] text-red-600 ring-1 ring-red-100">
+                              {mediaError}
+                            </p>
+                          )}
+                          {mediaRows.length === 0 ? (
+                            <p className="text-[11px] text-slate-400">这个站点还没有导入过图片。</p>
+                          ) : (
+                            mediaRows.map((m) => (
+                              <div key={m.id} className="flex flex-wrap items-center gap-2 text-[11px]">
+                                {m.remoteUrl ? (
+                                  <img
+                                    src={m.remoteUrl}
+                                    alt={m.altText || m.filename}
+                                    className="size-9 shrink-0 rounded object-cover ring-1 ring-slate-200"
+                                  />
+                                ) : (
+                                  <span className="flex size-9 shrink-0 items-center justify-center rounded bg-slate-100 text-[10px] text-slate-400">
+                                    无图
+                                  </span>
+                                )}
+                                <span className="max-w-[200px] truncate text-slate-700" title={m.filename}>
+                                  {m.filename}
+                                </span>
+                                <span className="text-slate-400">{humanBytes(m.bytes)}</span>
+                                <span className="text-slate-400">{fmtTime(m.createdAt)}</span>
+                                {m.reused && (
+                                  <span className="rounded bg-slate-100 px-1.5 py-0.5 text-slate-500">复用已有</span>
+                                )}
+                                {m.remoteUrl && (
+                                  <a
+                                    href={m.remoteUrl}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="text-[#7E67F6] hover:underline"
+                                  >
+                                    远端打开
+                                  </a>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

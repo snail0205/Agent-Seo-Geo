@@ -10,7 +10,7 @@ import {
 } from '@nestjs/common'
 import { InjectRepository } from '@nestjs/typeorm'
 import { Repository } from 'typeorm'
-import { Article, CmsPublishRecord, CmsSite } from '../../entities'
+import { Article, CmsMedia, CmsPublishRecord, CmsSite } from '../../entities'
 import {
   decryptSecret,
   encryptSecret,
@@ -25,7 +25,74 @@ import {
   LOW_CONFIDENCE_THRESHOLD,
   normalizeAiDisclosure,
 } from '../../common/ai-disclosure'
-import { publisherFor, PUBLISHER_KINDS, type CmsSiteConfig, type PublishInput } from './cms-publishers'
+import { crawlFetch } from '../../common/crawl-policy'
+import { publisherFor, PUBLISHER_KINDS, type CmsSiteConfig, type MediaUploadInput, type PublishInput } from './cms-publishers'
+
+/** 单张图片的大小上限。8MB 够放一张相机原图,同时挡住"拿我们当图片代理/下载器"的用法 */
+const MAX_MEDIA_BYTES = Number(process.env.CMS_MEDIA_MAX_BYTES || 8 * 1024 * 1024)
+
+/**
+ * 允许导入的图片类型(按**magic bytes** 判定,不信 Content-Type)。
+ *
+ * 为什么必须白名单而不是黑名单:上传到 WordPress 媒体库的文件会以站点自己的
+ * 域名对外提供,而且管理员在后台就能预览 —— SVG 里能塞脚本(存储型 XSS),
+ * HTML/JS 更不用说。WordPress 自身默认禁止 SVG 也是同一个理由。
+ */
+const MEDIA_TYPES: Array<{ mime: string; ext: string; match: (b: Uint8Array) => boolean }> = [
+  { mime: 'image/png', ext: 'png', match: (b) => b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47 },
+  { mime: 'image/jpeg', ext: 'jpg', match: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  {
+    mime: 'image/gif',
+    ext: 'gif',
+    match: (b) => b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x38,
+  },
+  {
+    mime: 'image/webp',
+    ext: 'webp',
+    // RIFF....WEBP
+    match: (b) =>
+      b[0] === 0x52 && b[1] === 0x49 && b[2] === 0x46 && b[3] === 0x46 && b[8] === 0x57 && b[9] === 0x45 && b[10] === 0x42 && b[11] === 0x50,
+  },
+]
+
+/** 人类可读的字节数(上限写 0.25MB 这种反而看不懂,所以按量级选单位) */
+function humanBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)}MB`
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)}KB`
+  return `${bytes}B`
+}
+
+function detectMediaType(bytes: Uint8Array): { mime: string; ext: string } | null {
+  const hit = MEDIA_TYPES.find((t) => bytes.length >= 12 && t.match(bytes))
+  return hit ? { mime: hit.mime, ext: hit.ext } : null
+}
+
+/** 从 URL / Content-Disposition 里取一个安全的文件名(去掉路径、控制字符,限制长度) */
+function safeFilename(candidate: string | null, fallbackExt: string): string {
+  const raw = (candidate ?? '').split(/[\\/]/).pop() ?? ''
+  const cleaned = raw
+    .replace(/[^\w.\-\u4e00-\u9fa5]+/g, '-')
+    .replace(/^[.\-]+/, '')
+    .slice(0, 120)
+  if (!cleaned) return `image-${Date.now()}.${fallbackExt}`
+  return cleaned.includes('.') ? cleaned : `${cleaned}.${fallbackExt}`
+}
+
+export interface MediaView {
+  id: number
+  siteId: number
+  projectId: number
+  sourceUrl: string
+  remoteId: string | null
+  remoteUrl: string | null
+  filename: string | null
+  contentType: string | null
+  bytes: number | null
+  altText: string | null
+  createdAt: Date
+  /** 是否复用了此前上传的结果(同站点同来源只上传一次) */
+  reused: boolean
+}
 
 export interface SiteView {
   id: number
@@ -50,6 +117,7 @@ export class CmsService implements OnModuleInit {
   constructor(
     @InjectRepository(CmsSite) private readonly sites: Repository<CmsSite>,
     @InjectRepository(CmsPublishRecord) private readonly records: Repository<CmsPublishRecord>,
+    @InjectRepository(CmsMedia) private readonly media: Repository<CmsMedia>,
     @InjectRepository(Article) private readonly articles: Repository<Article>,
   ) {}
 
@@ -168,6 +236,150 @@ export class CmsService implements OnModuleInit {
     return { siteId: id, aiDisclosure: mode, label: AI_DISCLOSURE_LABELS[mode] }
   }
 
+  // ---------- 媒体(图片导入远端媒体库) ----------
+
+  async listMedia(siteId: number, projectId: number, limit = 50): Promise<MediaView[]> {
+    // 站点归属必须先确认:否则带上自己的 project_id 就能读别项目站点的媒体清单
+    await this.loadConfig(siteId, projectId)
+    const rows = await this.media.find({ where: { siteId, projectId }, order: { id: 'DESC' }, take: Math.min(limit, 200) })
+    return rows.map((r) => this.toMediaView(r, false))
+  }
+
+  /**
+   * 把一张图片从 URL 导入远端媒体库。
+   *
+   * 这条链路是**用户可控 URL + 出站请求 + 往对方站点写文件**,三道闸门缺一不可:
+   * 1) 抓取合规:crawlFetch(出站白名单 SSRF → robots → 按源限速 → 明确 UA);
+   * 2) 类型与大小:声明类型不可信,按 magic bytes 判,超限直接拒;
+   * 3) 去重:(site_id, source_url) 唯一 —— 重复发布会把对方媒体库塞满重复图片。
+   */
+  async importMedia(input: {
+    projectId: number
+    siteId: number
+    sourceUrl: string
+    filename?: string
+    altText?: string
+    title?: string
+  }): Promise<MediaView> {
+    const site = await this.loadConfig(input.siteId, input.projectId)
+    const publisher = publisherFor(site.kind)
+    if (typeof publisher.uploadMedia !== 'function') {
+      throw new BadRequestException(`站点类型「${site.kind}」没有媒体库,无法导入图片(仅 wordpress 支持)`)
+    }
+    const sourceUrl = input.sourceUrl.trim()
+    if (!sourceUrl) throw new BadRequestException('缺少图片来源地址')
+
+    // 去重:同站点同来源已经上传过就直接复用,不再打对方站点
+    const existing = await this.media.findOne({ where: { siteId: site.id, sourceUrl } })
+    if (existing?.remoteId) {
+      this.logger.log(`媒体已存在,复用:站点 #${site.id} ${sourceUrl} → ${existing.remoteUrl}`)
+      return this.toMediaView(existing, true)
+    }
+
+    const fetched = await this.fetchImageBytes(sourceUrl)
+    const detected = detectMediaType(fetched.bytes)
+    if (!detected) {
+      throw new BadRequestException(
+        `图片类型不在白名单内(仅支持 PNG/JPEG/GIF/WebP):${sourceUrl}。` +
+          'SVG 与其它类型会被远端站点当作静态资源对外提供,存在存储型 XSS 风险,因此拒绝导入。',
+      )
+    }
+    const filename = safeFilename(input.filename ?? fetched.filenameFromUrl, detected.ext)
+    const altText = input.altText?.trim() || null
+
+    const upload: MediaUploadInput = {
+      filename,
+      contentType: detected.mime,
+      bytes: fetched.bytes,
+      title: input.title?.trim() || null,
+      altText,
+    }
+    const outcome = await publisher.uploadMedia(site, upload)
+    if (!outcome.remoteId) throw new BadGatewayException('远端媒体库没有返回附件 id')
+
+    const saved = await this.media.save(
+      this.media.create({
+        projectId: input.projectId,
+        siteId: site.id,
+        sourceUrl,
+        remoteId: outcome.remoteId,
+        remoteUrl: outcome.remoteUrl,
+        filename,
+        contentType: detected.mime,
+        bytes: fetched.bytes.byteLength,
+        altText,
+      }),
+    )
+    this.logger.log(
+      `媒体导入成功:站点 #${site.id}(${site.kind}) ${filename} ${fetched.bytes.byteLength}B → ${outcome.remoteUrl}`,
+    )
+    return this.toMediaView(saved, false)
+  }
+
+  /**
+   * 抓图片字节。
+   *
+   * 走 crawlFetch 而不是裸 fetch:这里的 URL 完全由用户给出,而运行时环境里有
+   * postgres/redis/ollama 与云元数据地址 —— 不做出站白名单就是现成的 SSRF。
+   * 顺带也遵守了 robots 与按源限速(与"抓页面"同一套规矩,不给自己开小灶)。
+   */
+  private async fetchImageBytes(url: string): Promise<{ bytes: Uint8Array<ArrayBuffer>; filenameFromUrl: string | null }> {
+    let res: Response
+    try {
+      res = await crawlFetch(url, { headers: { Accept: 'image/*,*/*' } }, 20000)
+    } catch (e) {
+      if (e instanceof Error && (e.name === 'UnsafeUrlError' || e.name === 'CrawlDeniedError')) {
+        throw new BadRequestException(`图片来源地址不被允许:${e.message}`)
+      }
+      throw new BadGatewayException(`图片下载失败:${e instanceof Error ? e.message : String(e)}`)
+    }
+    if (!res.ok) throw new BadGatewayException(`图片下载失败:HTTP ${res.status}`)
+
+    const declared = res.headers.get('content-length')
+    if (declared && Number(declared) > MAX_MEDIA_BYTES) {
+      throw new BadRequestException(
+        `图片超过大小上限 ${humanBytes(MAX_MEDIA_BYTES)}(对方声明 ${humanBytes(Number(declared))})`,
+      )
+    }
+
+    const buffer = new Uint8Array(await res.arrayBuffer())
+    if (buffer.byteLength === 0) throw new BadGatewayException('图片内容为空')
+    if (buffer.byteLength > MAX_MEDIA_BYTES) {
+      // content-length 可能缺失或撒谎,读完必须再核一次
+      throw new BadRequestException(
+        `图片超过大小上限 ${humanBytes(MAX_MEDIA_BYTES)}(实际 ${humanBytes(buffer.byteLength)})`,
+      )
+    }
+
+    // 文件名优先取 Content-Disposition,否则退回 URL 的最后一段
+    const disposition = res.headers.get('content-disposition') ?? ''
+    const fromHeader = /filename\*?=(?:UTF-8'')?"?([^\";]+)"?/i.exec(disposition)?.[1] ?? null
+    let fromUrl: string | null = null
+    try {
+      fromUrl = decodeURIComponent(new URL(url).pathname.split('/').filter(Boolean).pop() ?? '')
+    } catch {
+      fromUrl = null
+    }
+    return { bytes: buffer, filenameFromUrl: fromHeader ?? fromUrl }
+  }
+
+  private toMediaView(row: CmsMedia, reused: boolean): MediaView {
+    return {
+      id: row.id,
+      siteId: row.siteId,
+      projectId: row.projectId,
+      sourceUrl: row.sourceUrl,
+      remoteId: row.remoteId,
+      remoteUrl: row.remoteUrl,
+      filename: row.filename,
+      contentType: row.contentType,
+      bytes: row.bytes,
+      altText: row.altText,
+      createdAt: row.createdAt,
+      reused,
+    }
+  }
+
   // ---------- 发布 ----------
 
   async publishArticle(input: {
@@ -179,6 +391,14 @@ export class CmsService implements OnModuleInit {
     slug?: string
     /** 单次发布的披露方式覆盖(不传则用站点策略);只在文章确实是 AI 生成时生效 */
     ai_disclosure?: string
+    /** 分类名(也接受数字 id 字符串):远端不存在时会自动创建 */
+    categories?: string[]
+    /** 标签名(同上) */
+    tags?: string[]
+    /** 特色图来源地址:先导入远端媒体库,再设为特色图 */
+    featured_image_url?: string
+    /** 特色图 alt 文本(同时用于图片的可访问性与 SEO 质量项) */
+    featured_image_alt?: string
   }) {
     const article = await this.articles.findOne({
       where: { id: input.articleId },
@@ -214,6 +434,21 @@ export class CmsService implements OnModuleInit {
     })
 
     const outline = (article.outlineJson ?? {}) as Record<string, unknown>
+
+    // 特色图:先把图片导入远端媒体库,拿到媒体 id 再随文章一起发。
+    // 放在发文之前是有意的 —— 图片传不上去就整篇不发,免得留下"发出去了但没封面"
+    // 的文章(那种状态最难发现,也最难补)。
+    let featuredMedia: MediaView | null = null
+    if (input.featured_image_url?.trim()) {
+      featuredMedia = await this.importMedia({
+        projectId: input.projectId,
+        siteId: site.id,
+        sourceUrl: input.featured_image_url.trim(),
+        altText: input.featured_image_alt ?? article.title ?? undefined,
+        title: article.title ?? undefined,
+      })
+    }
+
     const payload: PublishInput = {
       articleId: article.id,
       title: article.title?.trim() || (article.keyword?.keyword ?? `Article ${article.id}`),
@@ -221,6 +456,8 @@ export class CmsService implements OnModuleInit {
       slug: input.slug?.trim() || this.slugify(article.title, article.keyword?.keyword, article.id),
       status: input.status ?? (site.defaultStatus === 'publish' ? 'publish' : 'draft'),
       excerpt: (outline.meta_description as string) ?? null,
+      terms: { categories: input.categories ?? [], tags: input.tags ?? [] },
+      featuredMediaId: featuredMedia?.remoteId != null ? Number(featuredMedia.remoteId) : null,
       ai: generated
         ? {
             generated: true,
@@ -235,6 +472,8 @@ export class CmsService implements OnModuleInit {
     try {
       const outcome = await publisherFor(site.kind).publish(site, payload)
       const durationMs = Date.now() - started
+      const detail = (outcome.detail ?? {}) as Record<string, unknown>
+      const termItems = (detail.termItems as Array<{ input: string; id: number; name: string; created: boolean }> | undefined) ?? []
 
       // 只有真正发布(publish)才改文章状态;推草稿到外部 CMS 时保持本站状态不变
       if (payload.status === 'publish') {
@@ -266,11 +505,15 @@ export class CmsService implements OnModuleInit {
           status: 'success',
           disclosure: generated ? disclosure.applied : null,
           durationMs,
+          termsJson: termItems.length > 0 ? { items: termItems } : null,
+          featuredMediaId: featuredMedia?.remoteId ?? null,
         }),
       )
       this.logger.log(
         `发布成功:文章 #${article.id} → ${site.kind}#${site.id}(${payload.status})` +
-          (generated ? `,AI 披露=${disclosure.applied}${disclosure.markers.length ? ` [${disclosure.markers.join(',')}]` : ''}` : ',非 AI 生成,不标注'),
+          (generated ? `,AI 披露=${disclosure.applied}${disclosure.markers.length ? ` [${disclosure.markers.join(',')}]` : ''}` : ',非 AI 生成,不标注') +
+          (termItems.length > 0 ? `,分类/标签=${termItems.length} 个` : '') +
+          (featuredMedia ? `,特色图=${featuredMedia.remoteUrl ?? featuredMedia.remoteId}` : ''),
       )
       return {
         recordId: record.id,
@@ -280,6 +523,23 @@ export class CmsService implements OnModuleInit {
         remoteUrl: outcome.remoteUrl,
         articleStatus: payload.status === 'publish' ? 'published' : article.status,
         durationMs,
+        // 分类/标签与特色图都回传"远端实际挂上了什么",而不是"我们请求挂什么":
+        // 用户要核对的是对方站点上的结果
+        terms: {
+          categories: (detail.categories as number[] | undefined) ?? [],
+          tags: (detail.tags as number[] | undefined) ?? [],
+          items: termItems,
+          created: termItems.filter((t) => t.created).map((t) => t.name),
+        },
+        featuredMedia: featuredMedia
+          ? {
+              // 字段名与 /media 接口的 MediaView 保持一致(remoteId),免得前端两处对不上
+              remoteId: featuredMedia.remoteId,
+              url: featuredMedia.remoteUrl,
+              sourceUrl: featuredMedia.sourceUrl,
+              reused: featuredMedia.reused,
+            }
+          : null,
         ai: {
           generated,
           disclosure: generated ? disclosure.applied : 'none',

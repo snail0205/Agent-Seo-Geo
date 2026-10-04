@@ -178,10 +178,66 @@ import { useCallback, useEffect, useState } from "react"
     createdAt: string
   }
 
+  /** /api/cms/publish 回执里的分类/标签结果(名称 → 远端词条 id,created=本次在远端新建的) */
+  interface PublishTermsResult {
+    categories: number[]
+    tags: number[]
+    items: Array<{ input: string; id: number; name: string; created: boolean }>
+    created: string[]
+  }
+
+  /** /api/cms/publish 回执里的特色图结果(reused=这张图之前就传过,本次没重复上传) */
+  interface PublishFeaturedMediaResult {
+    remoteId: string
+    url: string | null
+    sourceUrl: string
+    reused: boolean
+  }
+
+  interface PublishResult {
+    terms?: PublishTermsResult | null
+    featuredMedia?: PublishFeaturedMediaResult | null
+  }
+
   /** 低可信度原因拼成 tooltip 文案 */
   function trustReasonText(reasons: TrustReason[] | null): string {
     if (!reasons || reasons.length === 0) return "无扣分原因"
     return reasons.map((r) => `· ${r.detail}(-${r.penalty})`).join("\n")
+  }
+
+  /**
+   * 分类/标签是一行"人写的逗号串",中文输入法下打出来的多半是全角逗号,
+   * 所以两种都得认。后端按名称匹配、远端缺失即新建,顺手去重能少建几个重复词条。
+   */
+  function parseTerms(raw: string): string[] {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const part of raw.split(/[,，]/)) {
+      const name = part.trim()
+      if (!name || seen.has(name)) continue
+      seen.add(name)
+      out.push(name)
+    }
+    return out
+  }
+
+  /**
+   * 发布回执压成一行字。说的是「远端实际挂上了什么」而不是「我们请求挂什么」——
+   * 用户要核对的是对方站点上的结果,所以新建了几个词也一并说清楚。
+   */
+  function publishResultText(res: PublishResult): string {
+    const attached = (res.terms?.categories.length ?? 0) + (res.terms?.tags.length ?? 0)
+    const created = res.terms?.created ?? []
+    // 新建名单最多列前 5 个:一次贴几十个新分类时,整行会被名字撑爆
+    const createdText =
+      created.length > 0
+        ? `(新建 ${created.length}:${created.slice(0, 5).join("、")}${created.length > 5 ? " 等" : ""})`
+        : ""
+    const parts = [attached > 0 ? `已挂分类/标签 ${attached} 个${createdText}` : "未附带分类/标签"]
+    if (res.featuredMedia) {
+      parts.push(res.featuredMedia.reused ? "特色图已上传(复用已有)" : "特色图已上传")
+    }
+    return parts.join(",")
   }
 
   export default function ArticleLibrary() {
@@ -208,6 +264,12 @@ import { useCallback, useEffect, useState } from "react"
     const [cmsStatus, setCmsStatus] = useState<"draft" | "publish">("publish")
     // AI 披露方式:默认跟随所选站点的策略,发布前可单次覆盖
     const [publishDisclosure, setPublishDisclosure] = useState<string>(DEFAULT_AI_DISCLOSURE)
+    // 外部 CMS 发布时可选的归类与封面:分类/标签填名称(远端没有的会被后端自动新建)
+    const [publishCategories, setPublishCategories] = useState("")
+    const [publishTags, setPublishTags] = useState("")
+    const [publishFeaturedImage, setPublishFeaturedImage] = useState("")
+    // 发布成功后的远端回执(挂了几个词、远端新建了什么、特色图是否复用);失败仍走 actionError
+    const [publishResult, setPublishResult] = useState<string | null>(null)
     const [publishRecords, setPublishRecords] = useState<PublishRecordRow[]>([])
     // 合规复查用:只看低可信度的文章
     const [lowOnly, setLowOnly] = useState(false)
@@ -278,6 +340,10 @@ import { useCallback, useEffect, useState } from "react"
       // 已发布过的文章沿用上次的披露方式,否则回落到全局默认
       setPublishDisclosure(a.aiDisclosure ?? DEFAULT_AI_DISCLOSURE)
       setCmsSiteId("")
+      setPublishCategories("")
+      setPublishTags("")
+      setPublishFeaturedImage("")
+      setPublishResult(null)
       setAdjusting(false)
       setAdjustNote("")
       setAdjustScore(a.confidence != null ? String(Number(a.confidence)) : "")
@@ -426,10 +492,24 @@ import { useCallback, useEffect, useState } from "react"
     const doPublish = async () => {
       if (!selected || !currentProjectId) return
       setActionError(null)
+      setPublishResult(null)
       try {
         if (cmsSiteId) {
           // 发布到外部 CMS:状态由站点默认值/用户选择决定,草稿不会改本站状态
-          await api("/api/cms/publish", {
+          const categories = parseTerms(publishCategories)
+          const tags = parseTerms(publishTags)
+          const featuredImageUrl = publishFeaturedImage.trim()
+          // 后端的两个硬限制(每边最多 100 项、每项最长 200 字)先在本地拦一道:
+          // 否则要等特色图传完对方站点才被拒,白传一个文件
+          if (categories.length > 100 || tags.length > 100) {
+            setActionError("分类与标签各最多 100 个,请拆开分次发布")
+            return
+          }
+          if ([...categories, ...tags].some((t) => t.length > 200)) {
+            setActionError("单个分类/标签名称最长 200 字,请检查输入")
+            return
+          }
+          const res = await api<PublishResult>("/api/cms/publish", {
             method: "POST",
             body: JSON.stringify({
               project_id: currentProjectId,
@@ -438,9 +518,17 @@ import { useCallback, useEffect, useState } from "react"
               status: cmsStatus,
               // 站点策略是默认值,这里允许本次发布覆盖(后端会回报实际注入的标记)
               ai_disclosure: publishDisclosure,
+              // 分类/标签传的是名称,远端站点上没有的会被后端自动新建
+              categories: categories.length > 0 ? categories : undefined,
+              tags: tags.length > 0 ? tags : undefined,
+              featured_image_url: featuredImageUrl || undefined,
+              // 特色图 alt 是图片可访问性与 SEO 质量项,没有更好的来源时用文章标题兜底
+              featured_image_alt: featuredImageUrl ? (selected.title ?? undefined) : undefined,
             }),
           })
+          setPublishResult(publishResultText(res))
         } else {
+          // 站内发布不吃分类/标签与特色图,这三项只在选了外部站点时才发
           await api(`/api/articles/${selected.id}/publish`, {
             method: "POST",
             body: JSON.stringify({ url: publishUrl.trim() || undefined }),
@@ -698,6 +786,12 @@ import { useCallback, useEffect, useState } from "react"
 
               <div className="space-y-4 px-5 py-4">
                 {actionError && <p className="text-red-600 text-sm">{actionError}</p>}
+                {/* 发布回执放在面板外:发布成功后面板就收起来了,放里面等于看不见 */}
+                {publishResult && (
+                  <p className="rounded-lg bg-emerald-50 px-3 py-2 text-xs text-emerald-700 ring-1 ring-emerald-100">
+                    {publishResult}
+                  </p>
+                )}
 
                 {/* 元信息 */}
                 <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-lg bg-muted/30 p-3 text-sm md:grid-cols-3">
@@ -1161,6 +1255,37 @@ import { useCallback, useEffect, useState } from "react"
                           placeholder="https://example.com/blog/my-post"
                         />
                       </label>
+                    )}
+
+                    {cmsSiteId && (
+                      <div className="space-y-2 rounded-lg border border-blue-100 bg-white/70 p-2">
+                        <p className="text-[11px] text-slate-500">
+                          分类 / 标签填名称，英文逗号或中文逗号分隔；远端站点上没有的会自动新建。留空则不带，文章按远端默认归类。
+                        </p>
+                        <div className="grid gap-2 sm:grid-cols-2">
+                          <Input
+                            className="bg-white"
+                            value={publishCategories}
+                            onChange={(e) => setPublishCategories(e.target.value)}
+                            placeholder="分类(逗号分隔,如 行业观察,技术)"
+                          />
+                          <Input
+                            className="bg-white"
+                            value={publishTags}
+                            onChange={(e) => setPublishTags(e.target.value)}
+                            placeholder="标签(逗号分隔,如 SEO,AI 搜索)"
+                          />
+                        </div>
+                        <Input
+                          className="bg-white"
+                          value={publishFeaturedImage}
+                          onChange={(e) => setPublishFeaturedImage(e.target.value)}
+                          placeholder="特色图 URL（可选，仅 PNG/JPEG/GIF/WebP）"
+                        />
+                        <p className="text-[11px] text-slate-400">
+                          特色图会先导入对方媒体库再设为封面；alt 文本默认取文章标题。
+                        </p>
+                      </div>
                     )}
 
                     {cmsSites.length === 0 && (

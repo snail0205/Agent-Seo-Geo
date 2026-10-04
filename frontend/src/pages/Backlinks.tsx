@@ -51,6 +51,13 @@ import { useEffect, useState } from "react"
     found: { label: "存活", badge: "bg-green-50 text-green-600" },
     not_found: { label: "丢失", badge: "bg-red-50 text-red-600" },
     fetch_failed: { label: "抓取失败", badge: "bg-amber-50 text-amber-600" },
+    // crawl_denied = 对方站点的 robots.txt 不允许抓这个路径(抓取合规)。
+    // 这条也不是"抓不到":地址本身没问题,是站点规则不让抓,所以要能一眼分辨。
+    crawl_denied: { label: "站点规则拒绝", badge: "bg-orange-50 text-orange-600" },
+    // unsafe_url = 来源地址指向内网/本机,被出站地址白名单拒了(SSRF 防护)。
+    // 它和「抓取失败」不是一回事:不是抓不到,而是这条地址本身不该被访问 ——
+    // 标红而不是标黄,免得用户当成网络抖动去反复重试。
+    unsafe_url: { label: "地址不安全", badge: "bg-red-100 text-red-700" },
   }
 
   function extractDomain(url: string): string {
@@ -254,7 +261,13 @@ import { useEffect, useState } from "react"
         const found = res.filter((r) => r.checkResult === "found").length
         const notFound = res.filter((r) => r.checkResult === "not_found").length
         const failed = res.filter((r) => r.checkResult === "fetch_failed").length
-        setCheckMsg(`检测完成: 存活 ${found} / 丢失 ${notFound} / 抓取失败 ${failed}`)
+        // unsafe_url 单独计数:混在「抓取失败」里就分不清"网络不通"和"这条地址不该被访问"
+        const unsafe = res.filter((r) => r.checkResult === "unsafe_url").length
+        const denied = res.filter((r) => r.checkResult === "crawl_denied").length
+        setCheckMsg(
+          `检测完成: 存活 ${found} / 丢失 ${notFound} / 抓取失败 ${failed}` +
+            ` / 地址不安全 ${unsafe} / 站点规则拒绝 ${denied}`,
+        )
         await load()
       } catch (e) {
         setCheckMsg("检测失败: " + (e instanceof Error ? e.message : String(e)))
