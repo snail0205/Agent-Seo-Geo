@@ -6,6 +6,9 @@ pydantic>=2.7
 pydantic-settings>=2.4
 psycopg[binary]>=3.1
 psycopg-pool>=3.2
+# 跨进程抓取限速:与 NestJS 侧共用 seogeo:crawl:slot:<origin> 槽位,
+# 让"按 origin 最小间隔"在多实例扩容后依然成立(见 app/crawl_policy.py)
+redis>=5.0
 numpy>=1.26
 # 解密 model_configs.api_key(AES-256-GCM,与 NestJS 侧 secret-box.ts 对称)
 cryptography>=42

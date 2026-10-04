@@ -20,7 +20,7 @@
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
-import { mkdirSync, openSync, closeSync, readFileSync } from 'node:fs'
+import { mkdirSync, openSync, closeSync, readFileSync, existsSync } from 'node:fs'
 import { setTimeout as delay } from 'node:timers/promises'
 import { resolvePython } from './lib/python.mjs'
 
@@ -62,6 +62,65 @@ function loadDotEnv() {
   return loaded
 }
 
+/**
+ * 取一个可用的嵌入模型地址:优先真 Ollama,探不到就起确定性伪向量桩。
+ *
+ * 为什么必须自动兜底:RAG 入库的几条断言(页面被抓取并入库 / 无 robots 照常抓取 /
+ * robots 500 放行)是"内容确实被处理过"的反证材料,而它们要真嵌入模型。若要求
+ * 本机必须装 Ollama 或开着 Docker,这条 PRD 11 的核心证据在 CI 上就永远不执行 ——
+ * 桩只替换向量本身,robots 判定、限速、UA、出站白名单全部还是真代码在跑。
+ */
+async function ensureOllama() {
+  const configured = (process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434').replace(/\/+$/, '')
+  let stage = '探活真实 Ollama'
+  try {
+    let probeError = ''
+    try {
+      const res = await fetch(`${configured}/api/tags`, { signal: AbortSignal.timeout(2500) })
+      if (res.ok) return { url: configured, stubbed: false }
+      probeError = `HTTP ${res.status}`
+    } catch (e) {
+      probeError = e instanceof Error ? e.message : String(e)
+    }
+    info(`探活 ${configured}/api/tags 失败(${probeError}),改用嵌入桩`)
+
+    // 端口交给系统分配(STUB_OLLAMA_PORT=0),再从桩自己的启动日志里读实际地址。
+    // 为什么不写死端口:Windows 会保留成段的端口(实测本机 11407–11506 整段被占,
+    // 默认的 11435 正在其中),写死就变成 EACCES 起不来 —— 而桩的用途恰恰是
+    // "没有 Ollama 时顶上",起不来等于几条断言永远跑不到。
+    stage = '启动嵌入桩'
+    const handle = startProcess('stub-ollama', process.execPath, ['scripts/stub-ollama.mjs'], {
+      env: { STUB_OLLAMA_PORT: '0' },
+    })
+    stage = '等待嵌入桩就绪'
+    const stubUrl = await waitForLogUrl(handle)
+    if (!stubUrl) throw new Error('嵌桩启动日志里没有出现监听地址(端口可能被占用或被系统保留)')
+    const ok = await waitFor(`${stubUrl}/healthz`)
+    if (!ok) throw new Error(`嵌入桩起来了但探活失败:${stubUrl}/healthz`)
+    return { url: stubUrl, stubbed: true }
+  } catch (e) {
+    // 阶段信息必须带上:fetch 的 TypeError 只有一句 "fetch failed",
+    // 不标注阶段的话根本看不出是"探活"还是"起桩"挂了(排障时踩过)
+    const cause = e instanceof Error && e.cause ? ` / cause=${String(e.cause)}` : ''
+    throw new Error(`嵌入模型准备失败(阶段:${stage}):${e instanceof Error ? e.message : String(e)}${cause}`)
+  }
+}
+
+/** 从子进程日志里等一个 http://127.0.0.1:<port> 地址(桩启动后会打印) */
+async function waitForLogUrl(handle, timeoutMs = 20000) {
+  const deadline = Date.now() + timeoutMs
+  while (Date.now() < deadline) {
+    try {
+      const text = existsSync(handle.logPath) ? readFileSync(handle.logPath, 'utf8') : ''
+      const match = /http:\/\/127\.0\.0\.1:(\d+)/.exec(text)
+      if (match) return `http://127.0.0.1:${match[1]}`
+    } catch {
+      /* 日志还没落盘 */
+    }
+    await delay(300)
+  }
+  return null
+}
 /** 一个带计数的 mock 站点:记录每次请求的路径/时间/UA */
 function startOrigin(kind) {
   const hits = []
@@ -189,6 +248,11 @@ async function main() {
     // 根本不存在,整个校验在 CI 里无从执行(见 scripts/lib/python.mjs 的说明)。
     const py = resolvePython()
     if (!py) throw new Error('找不到可用的 Python 解释器:请准备 ai-service/.venv,或设置 PYTHON 环境变量')
+    // RAG 入库那几条断言要真嵌入模型,而它们恰恰是"内容根本没被抓过"的反证材料。
+    // 探不到 Ollama 就自己起嵌入桩(scripts/stub-ollama.mjs):否则本机没装 Ollama
+    // 或 Docker 没开时,这道 PRD 11 唯一的合规证据就只能手工跑 —— CI 上等于不存在。
+    const ollama = await ensureOllama()
+    info(`嵌入模型:${ollama.url}${ollama.stubbed ? '(本机 Ollama 探不到,已用确定性伪向量桩)' : '(真实 Ollama)'}`)
     startProcess('ai-service', py, ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(AI_PORT)], {
       cwd: `${ROOT}ai-service`,
       env: {
@@ -203,7 +267,9 @@ async function main() {
         CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1',
         INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
         DATABASE_URL: process.env.DATABASE_URL,
-        OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
+        // 跨进程限速要连 Redis(第 10 节验的是"Node 与 Python 共用同一批槽位")
+        REDIS_URL: process.env.REDIS_URL,
+        OLLAMA_BASE_URL: ollama.url,
       },
     })
     const aiOk = await waitFor(`http://127.0.0.1:${AI_PORT}/healthz`)
@@ -508,6 +574,46 @@ async function main() {
       `mock 上 /redirect-to-metadata 收到 ${redirectHits} 次请求`,
     )
     info(`第 9 节共新增 ${siteNone.hits.length - before9} 次 mock 请求(应只有重定向的第一跳)`)
+
+    // ---------- 10. 跨语言共享令牌槽 ----------
+    // 第 8 节证的是"两个 NestJS 进程"守同一间隔;这里证的是 **Node 与 Python 共享
+    // 同一批槽位键**:一条走 NestJS(外链检查),一条走 ai-service(RAG 入库抓取),
+    // 同时打同一个 origin。Python 侧此前只有进程内限速,两边各算各的 —— 这节就是
+    // 那个缺口的回归测试。
+    const xlangBefore = siteNone.hits.length
+    const xlangLink = unwrap(
+      (
+        await call('/api/backlinks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: PROJECT_ID,
+            source_url: `${siteNone.base}/xlang-node.html`,
+            target_url: 'https://example.com/landing',
+            anchor_text: '锚文本',
+          }),
+        })
+      ).json,
+    )
+    if (xlangLink?.id) createdBacklinks.push(xlangLink.id)
+    await Promise.all([
+      call('/api/backlinks/check', { method: 'POST', body: JSON.stringify({ ids: [xlangLink?.id], project_id: PROJECT_ID }) }),
+      call('/api/articles/rag/index', {
+        method: 'POST',
+        body: JSON.stringify({ urls: [`${siteNone.base}/xlang-python.html`], project_id: PROJECT_ID }),
+      }),
+    ])
+    const xlangHits = siteNone.hits.filter((h) => h.path.startsWith('/xlang-')).sort((a, b) => a.at - b.at)
+    const xlangGap = xlangHits.length >= 2 ? xlangHits[1].at - xlangHits[0].at : null
+    check(
+      '跨语言共享令牌槽:NestJS 与 Python 同时抓同一站点时守同一条最小间隔',
+      xlangHits.length === 2 && xlangGap != null && xlangGap >= MIN_INTERVAL_MS - 100,
+      `两次抓取间隔 ${xlangGap}ms(配置 ${MIN_INTERVAL_MS}ms;分别是 NestJS 与 ai-service 抓的,共用 seogeo:crawl:slot:<origin>)`,
+    )
+    check(
+      '两次抓取确实各来自一侧(NestJS 的外链检查 + ai-service 的 RAG 入库)',
+      xlangHits.length === 2,
+      `xlang 路径共 ${xlangHits.map((h) => h.path).join(' ')} · 本节新增 ${siteNone.hits.length - xlangBefore} 次请求`,
+    )
   } finally {
     if (!KEEP) {
       for (const id of createdBacklinks) await call(`/api/backlinks/${id}`, { method: 'DELETE' })
@@ -529,7 +635,10 @@ async function main() {
 }
 
 main().catch(async (e) => {
-  console.error(`抓取合规实测异常:${e.message}`)
+  // 带上"已经跑完几项":光是 "fetch failed" 看不出是哪一段挂的(探活?起服务?登录?)
+  console.error(`抓取合规实测异常:${e.message}(已完成的检查项:${results.length};最后一项:${results[results.length - 1]?.name ?? '无'})`)
+  // 只打一句 message 时,"fetch failed" 这种没有任何信息量的错误会让人无从下手
+  if (process.env.SEOGEO_DEBUG_STACK === '1') console.error(e.stack)
   if (!KEEP) {
     await stopAll()
     for (const o of origins) o.server.close()

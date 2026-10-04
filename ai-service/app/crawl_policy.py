@@ -357,6 +357,95 @@ def check_allowed(url: str) -> tuple[bool, str, float | None]:
     )
 
 
+# ---------- 跨进程限速(Redis 令牌槽) ----------
+#
+# 进程内限速只能管住自己:多实例/多 worker 同时抓同一站点时,每个进程都以为
+# "间隔够了",合起来照样能把对方打疼。这里用与 NestJS 侧**完全相同**的键与语义
+# 抢一个按 origin 命名的槽位(`SET seogeo:crawl:slot:<origin> 1 NX PX <interval>`),
+# 于是 Python(RAG 入库抓取)与 NestJS(外链/审计/媒体导入)共享同一条节奏 ——
+# 这正是"两侧规则必须一致"里最后一块没打通的地方。
+#
+# Redis 不可用时安静降级为进程内限速:抓取本身不能被可观测性组件拖垮。
+_redis_client = None
+_redis_tried = False
+_redis_warned = False
+_redis_lock = threading.Lock()
+
+
+def _rate_redis():
+    """跨进程限速用的 Redis 连接;不可用返回 None(调用方按进程内限速处理)。"""
+    global _redis_client, _redis_tried, _redis_warned
+    if not getattr(settings, "crawl_distributed_limit", True):
+        return None
+    # 双检锁:两个线程同时首次抓取时只建一条连接
+    with _redis_lock:
+        if _redis_tried:
+            return _redis_client
+        _redis_tried = True
+        try:
+            import redis  # 延迟导入:没装 redis 包也不该让整个抓取流程起不来
+
+            _redis_client = redis.Redis.from_url(
+                getattr(settings, "redis_url", "redis://localhost:6379"),
+                # 强制 RESP2:**这行是踩出来的**。redis-py 5+ 默认先用 RESP3 的
+                # HELLO 握手,而本机与不少存量环境跑的是老版本 Redis(实测本机是
+                # Redis 3.0.504 —— 微软那个 Windows 移植版),它会回
+                # `unknown command 'HELLO'`,于是连接当场被判为不可用、静默降级成
+                # 进程内限速(日志里只有一句 warning,功能看起来"装了但没用")。
+                # 我们只用 SET NX PX 与 PTTL 两条命令,RESP2 完全够;Node 侧 ioredis
+                # 默认也是 RESP2,两侧因此对得上。
+                protocol=2,
+                socket_timeout=2.0,
+                socket_connect_timeout=2.0,
+            )
+            _redis_client.ping()
+        except Exception as exc:  # noqa: BLE001 —— 降级,不阻断抓取
+            _redis_client = None
+            if not _redis_warned:
+                _redis_warned = True
+                import logging
+
+                logging.getLogger(__name__).warning(
+                    "跨进程限速用 Redis 不可用,退化为进程内限速:%s", exc
+                )
+        return _redis_client
+
+
+def _await_distributed_slot(origin: str, interval_seconds: float) -> None:
+    global _redis_warned
+    client = _rate_redis()
+    if client is None:
+        return
+    interval_ms = max(1, int(interval_seconds * 1000))
+    key = f"seogeo:crawl:slot:{origin}"
+    # 上限:最多等两个间隔,避免 Redis 抖动时把抓取永久挂住
+    deadline = time.monotonic() + max(interval_seconds * 2, 5.0)
+    while True:
+        try:
+            if client.set(key, "1", px=interval_ms, nx=True):
+                return
+            ttl = client.pttl(key)
+            # 分片睡眠:一次睡满 TTL 会在槽位提前释放时白等
+            wait_ms = min(ttl, 200) if isinstance(ttl, int) and ttl > 0 else 50
+            if time.monotonic() + wait_ms / 1000.0 > deadline:
+                if not _redis_warned:
+                    _redis_warned = True
+                    import logging
+
+                    logging.getLogger(__name__).warning(
+                        "跨进程限速等待超时(%s),本次直接放行以免卡住抓取", origin
+                    )
+                return
+            time.sleep(wait_ms / 1000.0)
+        except Exception as exc:  # noqa: BLE001
+            if not _redis_warned:
+                _redis_warned = True
+                import logging
+
+                logging.getLogger(__name__).warning("跨进程限速命令失败,退化为进程内限速:%s", exc)
+            return
+
+
 def _await_slot(url: str, crawl_delay: float | None) -> None:
     parsed = urlparse(url)
     origin = f"{parsed.scheme}://{parsed.netloc}"
@@ -369,6 +458,8 @@ def _await_slot(url: str, crawl_delay: float | None) -> None:
             if wait > 0:
                 time.sleep(wait)
         _last_request[origin] = time.monotonic()
+    # 先过进程内、再过跨进程:与 NestJS 侧同序(先本地排队,再去抢共享槽位)
+    _await_distributed_slot(origin, interval)
 
 
 def get(url: str, *, timeout: float = 20.0, max_redirects: int = 5) -> str:

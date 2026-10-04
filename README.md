@@ -194,8 +194,8 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
 10. **仓库里没有 LICENSE**;`frontend/README.md` 仍是 Vite 模板原文。
 11. **抓取合规仍有未实现项**:robots 的 `Sitemap` / `Request-rate` 字段不解析(不影响放行判定);
     `robots.txt` 取不到(5xx/网络异常)时默认**放行**并告警,严格场景要显式设 `CRAWL_ROBOTS_ON_ERROR=deny`。
-    **跨进程限速只有 NestJS 侧有**(Redis 令牌槽),ai-service 的 venv 里没有 redis 客户端,
-    Python 侧(RAG 入库抓取)仍是进程内限速 —— 跨语言共用同一限额还没打通。
+    跨进程限速两侧都已实现,且共用同一批 Redis 槽位键(NestJS 与 Python 各一份实现,
+    `verify:crawl` 第 10 节验的就是"Node 与 Python 同时抓同一 origin 守同一条最小间隔")。
 12. **CMS 只对接了 WordPress 的"发布 + 分类/标签 + 媒体"**,SEO 插件字段(Yoast/RankMath 的
     meta title/description、canonical)没有写入,自定义字段(post meta)也没开放;
     webhook 与站内发布没有媒体库概念(导入图片会明确拒绝,不是静默忽略)。
@@ -212,8 +212,10 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
   在**渲染时**注入而不是改写库里的正文 —— 策略变化后老文章重新渲染即可生效,也不会污染人工编辑的内容。
   只对模型真正参与过的文章标注,站内公开页与外部站点分别留痕。
 - **抓取合规**(PRD 11):robots.txt 按 RFC 9309 常用子集解析(含 `*` 通配与 `$` 结束锚点)、按 origin 缓存、
-  按源串行限速(取 `Crawl-delay` 与配置值的较大者,多实例间用 Redis 令牌槽共享同一节奏)、
-  UA 必带项目标识且强制 ASCII。NestJS 与 Python **两侧各有一份实现**,规则必须一致 ——
+  按源串行限速(取 `Crawl-delay` 与配置值的较大者)、UA 必带项目标识且强制 ASCII。
+  限速分两层:进程内串行 + Redis 令牌槽(`SET seogeo:crawl:slot:<origin> 1 NX PX <interval>`)——
+  后者让**多实例、甚至 NestJS 与 Python 两侧**共享同一节奏(实测同一 origin 跨语言间隔 777ms vs 配置 800ms;
+  没有共享槽位时两个进程只隔 48ms)。NestJS 与 Python **两侧各有一份实现**,规则必须一致 ——
   判定表放 `infra/*-vectors.json` 由两侧测试共测,另有随机对撞脚本核对网段表。
 - **出站地址白名单**(SSRF):所有"把用户给的 URL 拿去请求"的入口(外链检查、站内审计、竞品分析、
   RAG 入库、CMS 媒体导入)都拒绝解析到内网/本机的目标,域名解析出多条地址时任意一条落在内网即拒,

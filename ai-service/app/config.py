@@ -22,6 +22,12 @@ class Settings(BaseSettings):
     # 数据库(model_configs 模型配置中心)
     database_url: str = "postgresql://postgres:postgres@localhost:5433/seogeo"
 
+    # 跨进程抓取限速用的 Redis(与 NestJS 侧共用同一批槽位键 seogeo:crawl:slot:<origin>,
+    # 所以两侧的抓取节奏是同一份 —— 多实例扩容后仍守同一条最小间隔)。
+    redis_url: str = "redis://localhost:6379"
+    # 显式设为 false 才关闭;Redis 不可用时自动降级为进程内限速(抓取不能被可观测性组件拖垮)
+    crawl_distributed_limit: bool = True
+
     # Ollama 默认配置（model_configs 无记录或数据库不可用时兜底）
     ollama_base_url: str = "http://localhost:11434"
     default_chat_model: str = "qwen2.5:3b"
