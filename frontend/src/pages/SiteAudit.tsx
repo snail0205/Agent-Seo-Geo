@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { Bar, BarChart, Cell, PolarAngleAxis, PolarGrid, PolarRadiusAxis, Radar, RadarChart, ResponsiveContainer, Tooltip, XAxis, YAxis,} from "recharts"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Loader2, Wand2 } from "lucide-react"
+import { ChevronDown, ChevronUp, Loader2, Wand2 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
 import { isTerminalStatus, useTaskStream } from "@/lib/task-stream"
@@ -37,6 +37,25 @@ interface AuditEnqueueResult {
     status: string
     queuePosition: number
     streamUrl: string
+}
+
+/** POST /api/audits/sitemap 里每个 sitemap 文件的读取结果(读失败也带回来,不静默丢) */
+interface SitemapFetchedFile {
+    url: string
+    urls: number
+    kind: "urlset" | "index" | "unknown"
+    error?: string
+}
+
+/** POST /api/audits/sitemap 的返回:站点声明的 sitemap 与去重后的页面 URL */
+interface SitemapDiscovery {
+    origin: string
+    declared: string[]
+    fetched: SitemapFetchedFile[]
+    urls: string[]
+    truncated: boolean
+    /** false = robots.txt 没声明,后端退回 /sitemap.xml 取到的 */
+    fromRobots: boolean
 }
 
 /** GET /api/tasks/:id 里本次用到的字段 */
@@ -115,6 +134,31 @@ function scoreColor(score: number) {
     return "text-red-600"
 }
 
+/** 一次要多少个 URL:200 是个"翻得完"的量,够不够由后端的 truncated 明说,不在这里猜 */
+const SITEMAP_URL_LIMIT = 200
+
+/** 批量入队一次最多几条:串行 await,条数太大等于把用户按在这一页干等 */
+const SITEMAP_BATCH_MAX = 20
+
+/**
+ * 只留站点根,path/query/hash 一律丢掉 —— 这个接口要的是"站点",不是某一页。
+ * 用户手打 example.com 这类缺协议的地址时补 https(省一次白跑);真正非法的地址
+ * 原样送后端,由后端回它的中文错误,本地再猜一遍只会和真实校验的说法对不上。
+ */
+function toOrigin(input: string): string {
+    const raw = input.trim()
+    if (!raw) return ""
+    try {
+      return new URL(raw).origin
+    } catch {
+      try {
+        return new URL(`https://${raw}`).origin
+      } catch {
+        return raw
+      }
+    }
+}
+
 /** 任务阶段的中文名(未知阶段原样显示,不猜测语义) */
 const AUDIT_STAGE_LABELS: Record<string, string> = {
     queued: "排队等待",
@@ -175,6 +219,21 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
     const [rewriteError, setRewriteError] = useState<string | null>(null)
     const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null)
     const [rewriteCopiedIndex, setRewriteCopiedIndex] = useState<number | null>(null)
+    /**
+     * 从 sitemap 发现 URL:与单页审计各一套 loading/error —— 两个流程互不阻塞,
+     * 共用一份状态的话"发现失败"会顺手把正在跑的审计错误条也改掉。
+     */
+    const [sitemapOpen, setSitemapOpen] = useState(false)
+    const [sitemapUrl, setSitemapUrl] = useState("")
+    const [sitemapLoading, setSitemapLoading] = useState(false)
+    const [sitemapError, setSitemapError] = useState<string | null>(null)
+    const [sitemapResult, setSitemapResult] = useState<SitemapDiscovery | null>(null)
+    const [batchCount, setBatchCount] = useState(5)
+    const [batchLoading, setBatchLoading] = useState(false)
+    const [batchNote, setBatchNote] = useState<string | null>(null)
+    const [batchError, setBatchError] = useState<string | null>(null)
+    /** 列表里点「审计」后滚回审计表单(进度条在那张卡里),否则用户看不见这次提交去了哪 */
+    const auditCardRef = useRef<HTMLDivElement>(null)
 
     const { currentProjectId } = useProject()
 
@@ -233,11 +292,17 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
       return () => clearInterval(timer)
     }, [job, taskStatus, finalize])
 
-    async function handleAudit() {
+    /**
+     * override 只给 sitemap 列表用:URL 由调用方直接给出(刚 setUrl 的 state 在这个闭包里
+     * 还是旧值,不能靠它),并强制忽略粘贴框 —— 否则 html 优先会审出"别人的内容",
+     * 却挂着这条 URL 的名字。
+     */
+    async function handleAudit(override?: { url: string; ignoreHtml?: boolean }) {
       if (submitting || running) return
-      const u = url.trim()
+      const u = (override?.url ?? url).trim()
       const k = keyword.trim()
-      if (!u && !html.trim()) {
+      const pastedHtml = override?.ignoreHtml ? "" : html.trim()
+      if (!u && !pastedHtml) {
         setError("请填写 URL 或粘贴页面 HTML")
         return
       }
@@ -253,7 +318,7 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
           body: JSON.stringify({
             url: u || undefined,
             keyword: k || undefined,
-            html: html.trim() || undefined,
+            html: pastedHtml || undefined,
             project_id: currentProjectId ?? undefined,
             async: true,
           }),
@@ -265,6 +330,86 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
       } finally {
         setSubmitting(false)
       }
+    }
+
+    /** 展开面板:审计 URL 已有值时顺手预填站点地址;用户自己填过就不动他的内容 */
+    function toggleSitemap() {
+      if (!sitemapOpen && !sitemapUrl.trim() && url.trim()) setSitemapUrl(toOrigin(url))
+      setSitemapOpen((open) => !open)
+    }
+
+    async function handleDiscoverSitemap() {
+      if (sitemapLoading) return
+      const target = toOrigin(sitemapUrl)
+      if (!target) {
+        setSitemapError("请填写站点地址,如 https://example.com")
+        return
+      }
+      // project_id 是 ACL 的入参,缺了后端只会回一个笼统的拒绝,不如在这里说清楚
+      if (currentProjectId == null) {
+        setSitemapError("请先在顶部选择一个项目")
+        return
+      }
+      setSitemapLoading(true)
+      setSitemapError(null)
+      setSitemapResult(null)
+      setBatchNote(null)
+      setBatchError(null)
+      try {
+        const data = await api<SitemapDiscovery>("/api/audits/sitemap", {
+          method: "POST",
+          body: JSON.stringify({ base_url: target, project_id: currentProjectId, limit: SITEMAP_URL_LIMIT }),
+        })
+        // 回填归一化后的 origin:让用户看到实际请求的是哪个站点,而不是他打的那串字
+        setSitemapUrl(target)
+        setSitemapResult(data)
+      } catch (e) {
+        setSitemapError(e instanceof Error ? e.message : String(e))
+      } finally {
+        setSitemapLoading(false)
+      }
+    }
+
+    /**
+     * 批量入队:逐条 await,不用并发 —— 并发只知道"这一批里有失败的",
+     * 逐条串行才能在失败时指名道姓说清是哪条 URL 没进去。
+     */
+    async function handleBatchEnqueue() {
+      const list = sitemapResult?.urls ?? []
+      if (batchLoading || list.length === 0) return
+      if (currentProjectId == null) {
+        setBatchError("请先在顶部选择一个项目")
+        return
+      }
+      const n = Math.min(batchCount, list.length)
+      setBatchLoading(true)
+      setBatchError(null)
+      setBatchNote(null)
+      let enqueued = 0
+      let failure: string | null = null
+      for (const target of list.slice(0, n)) {
+        try {
+          await api<AuditEnqueueResult>("/api/audits", {
+            method: "POST",
+            body: JSON.stringify({ url: target, project_id: currentProjectId, async: true }),
+          })
+          enqueued += 1
+        } catch (e) {
+          failure = `第 ${enqueued + 1} 条入队失败:${target} —— ${e instanceof Error ? e.message : String(e)}`
+          break
+        }
+      }
+      // 中断时也要报已经进去的条数,否则用户不知道要不要重来一遍(会重复入队)
+      setBatchNote(`已入队 ${enqueued} 条审计任务,进度见「任务中心」`)
+      if (failure) setBatchError(failure)
+      setBatchLoading(false)
+    }
+
+    /** sitemap 列表里点「审计」:填回输入框 → 走同一条单页审计路径 → 滚回表单看进度 */
+    function auditFromSitemap(target: string) {
+      setUrl(target)
+      auditCardRef.current?.scrollIntoView({ behavior: "smooth", block: "start" })
+      void handleAudit({ url: target, ignoreHtml: true })
     }
 
     async function handleRewrite() {
@@ -316,6 +461,9 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
         }))
       : []
 
+    // 读取失败的 sitemap 单独拎出来:静默丢掉会让人把"没读到"当成"站点就这么几个页面"
+    const sitemapFailed = sitemapResult?.fetched.filter((f) => f.error) ?? []
+
     // 实时进度:终态后直接按 100% 展示,避免最后一帧停在中间百分比
     const liveEvent = stream.event
     const liveProgress = taskStatus === "completed" ? 100 : Math.min(100, Math.max(0, liveEvent?.progress ?? 0))
@@ -331,7 +479,7 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
           </p>
         </div>
 
-        <Card>
+        <Card ref={auditCardRef}>
           <CardHeader>
             <CardTitle>审计目标</CardTitle>
             <CardDescription>
@@ -365,7 +513,7 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
               disabled={submitting || running}
             />
             <div className="flex items-center gap-3">
-              <Button onClick={handleAudit} disabled={submitting || running}>
+              <Button onClick={() => void handleAudit()} disabled={submitting || running}>
                 {submitting && <Loader2 className="mr-1 size-3.5 animate-spin" />}
                 {running ? "已提交,审计中…" : "开始审计"}
               </Button>
@@ -411,6 +559,144 @@ function toAuditResult(task: AuditTaskRow, report: AuditReportRow): AuditResult 
               </div>
             )}
           </CardContent>
+        </Card>
+
+        {/* 从 sitemap 发现 URL:先拿到整站页面清单,再挑单条或批量送审计。
+            默认收起,常规的"填 URL 直接审计"路径完全不受影响 */}
+        <Card>
+          <CardHeader>
+            <div className="flex items-center justify-between gap-2">
+              <CardTitle>从 sitemap 发现 URL</CardTitle>
+              <Button variant="outline" size="sm" onClick={toggleSitemap}>
+                {sitemapOpen ? (
+                  <ChevronUp className="mr-1 size-3.5" />
+                ) : (
+                  <ChevronDown className="mr-1 size-3.5" />
+                )}
+                {sitemapOpen ? "收起" : "展开"}
+              </Button>
+            </div>
+            <CardDescription>
+              读 robots.txt 里声明的 sitemap(没声明就退回 /sitemap.xml),一次列出站点页面;
+              可以点单条送审计,也可以批量入队异步审计(进度到任务中心看)
+            </CardDescription>
+          </CardHeader>
+          {sitemapOpen && (
+            <CardContent className="space-y-3">
+              <div className="flex flex-wrap items-center gap-3">
+                <Input
+                  placeholder="站点地址,如 https://example.com(只取站点根)"
+                  value={sitemapUrl}
+                  onChange={(e) => setSitemapUrl(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !sitemapLoading) void handleDiscoverSitemap()
+                  }}
+                  className="max-w-md"
+                  disabled={sitemapLoading}
+                />
+                <Button onClick={() => void handleDiscoverSitemap()} disabled={sitemapLoading}>
+                  {sitemapLoading && <Loader2 className="mr-1 size-3.5 animate-spin" />}
+                  {sitemapLoading ? "读取中…" : "发现 URL"}
+                </Button>
+                {sitemapError && <p className="text-red-600 text-sm">{sitemapError}</p>}
+              </div>
+
+              {sitemapResult && (
+                <div className="space-y-2">
+                  <p className="text-xs text-slate-600">
+                    在 <span className="font-mono">{sitemapResult.origin}</span> 发现{" "}
+                    <span className="font-medium">{sitemapResult.urls.length}</span> 个 URL ·{" "}
+                    {sitemapResult.fromRobots
+                      ? `来自 robots.txt 声明的 sitemap(声明 ${sitemapResult.declared.length} 个)`
+                      : "robots.txt 里没有 Sitemap 声明,退回 /sitemap.xml"}
+                    {" · "}读取 sitemap 文件 {sitemapResult.fetched.length} 个
+                  </p>
+                  {/* 截断必须显式说出来:悄悄给半截列表,用户会以为站点就只有这些页面 */}
+                  {sitemapResult.truncated && (
+                    <p className="text-[11px] text-amber-600">
+                      已达服务端上限,列表被截断 —— 下面是其中一部分,不是全部 URL
+                    </p>
+                  )}
+                  {sitemapFailed.length > 0 && (
+                    <p className="text-[11px] text-slate-400">
+                      有 {sitemapFailed.length} 个 sitemap 读取失败:{sitemapFailed[0].url} ——{" "}
+                      {sitemapFailed[0].error || "未知原因"}
+                    </p>
+                  )}
+
+                  {sitemapResult.urls.length === 0 ? (
+                    <p className="text-sm text-muted-foreground">
+                      {sitemapResult.fromRobots
+                        ? "robots.txt 里声明的 sitemap 没解析出任何页面 URL —— 文件可能是空的,或格式不被识别"
+                        : "robots.txt 里没有 Sitemap 声明,/sitemap.xml 也取不到 —— 该站点没有可发现的 sitemap"}
+                    </p>
+                  ) : (
+                    <>
+                      <div className="max-h-72 overflow-y-auto rounded-md border">
+                        {sitemapResult.urls.map((u) => (
+                          <div
+                            key={u}
+                            className="flex items-center gap-2 border-b px-2 py-1 last:border-b-0"
+                          >
+                            <span className="min-w-0 flex-1 truncate font-mono text-xs" title={u}>
+                              {u}
+                            </span>
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => auditFromSitemap(u)}
+                              disabled={submitting || running}
+                            >
+                              审计
+                            </Button>
+                          </div>
+                        ))}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="text-xs text-muted-foreground">批量条数</span>
+                        <Input
+                          type="number"
+                          min={1}
+                          max={SITEMAP_BATCH_MAX}
+                          value={batchCount}
+                          onChange={(e) =>
+                            setBatchCount(
+                              Math.max(1, Math.min(SITEMAP_BATCH_MAX, Number(e.target.value) || 5)),
+                            )
+                          }
+                          className="w-16"
+                          disabled={batchLoading}
+                        />
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          onClick={() => void handleBatchEnqueue()}
+                          disabled={batchLoading}
+                        >
+                          {batchLoading && <Loader2 className="mr-1 size-3.5 animate-spin" />}
+                          {batchLoading
+                            ? "入队中…"
+                            : `审计前 ${Math.min(batchCount, sitemapResult.urls.length)} 条(异步)`}
+                        </Button>
+                        {batchNote && <p className="text-xs text-emerald-600">{batchNote}</p>}
+                        {batchError && <p className="text-xs text-red-600">{batchError}</p>}
+                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        批量按列表顺序逐条入队(每条一个审计任务),中途失败会指出是哪条 URL;
+                        返回结果后到「任务中心」看进度
+                      </p>
+                      {/* 粘贴框优先于 URL,不说清楚的话点列表里的「审计」会审出粘贴的那份 HTML */}
+                      {html.trim() && (
+                        <p className="text-[11px] text-amber-600">
+                          审计目标里粘了 HTML:点下面列表的「审计」会忽略它,按这条 URL 实际抓取
+                        </p>
+                      )}
+                    </>
+                  )}
+                </div>
+              )}
+            </CardContent>
+          )}
         </Card>
 
         {result && (
