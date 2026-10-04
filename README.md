@@ -103,13 +103,19 @@ npm run ci:full           # 追加可选链路:抓取合规 / 真实 SERP / ngin
 | `npm run verify:queue` | 队列并发实测:同一任务不被重复消费(用 mock 源站的请求计数取证) |
 | `npm run verify:review-gate` | 人工审核门:状态机、留痕、任务收尾 |
 | `npm run verify:secrets` | 密钥安全:密文落库、不回传、跨语言解密、存量明文迁移 |
-| `npm run verify:crawl` | 抓取合规:robots 拒绝/放行/缓存、按源限速、UA(要真 ai-service) |
+| `npm run verify:crawl` | 抓取合规:robots 拒绝/放行/缓存、按源限速、UA、跨进程限速、出站白名单(SSRF)与重定向逐跳校验(要真 ai-service) |
 | `npm run verify:multi-instance` | 多实例与故障转移 |
 | `npm run verify:lb` | nginx 入口扩容:上游轮询、会话跨上游、SSE 不被缓冲 |
-| `npm run verify:wordpress` | 真实 WordPress 发布 → 回读 |
+| `npm run verify:wordpress` | 真实 WordPress:发布 → 回读、分类/标签创建与复用、媒体导入/去重/特色图 |
 | `npm run verify:serp` | 真实 SERP 链路(SearXNG → ai-service → BFF) |
 | `npm run kpi` | PRD 2.2 六项成功指标取数(加 `--fail-on-miss` 可当门禁) |
 | `npm run bench:expand` | 关键词扩展耗时基准 |
+
+抓取相关的两份"共享判定表"放在 `infra/`:robots 通配符语义(`robots-vectors.json`)与出站
+地址白名单(`ssrf-vectors.json`),由 NestJS 与 Python **两侧的单元测试读同一份文件** —— 抓取
+发生在两侧(RAG 入库在 Python,站内审计/外链/媒体导入在 NestJS),规则漂移等于没规则。
+网段表这类"漏一段没人想到"的风险,靠 `node scripts/ssrf-parity-probe.mjs [采样数]` 把 Node
+与 Python 的判定逐条对撞(边界地址 + 随机采样),不一致会直接报出来。
 
 没有 Ollama / GPU 时可用桩:`npm run stub:ai`(AI 服务桩)与 `npm run stub:ollama`(嵌入桩,
 只返回确定性伪向量,抓取合规校验靠它在无 GPU 的 CI runner 上跑通)。
@@ -186,6 +192,17 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
 9. **连接池与上游连接复用**:ai-service 每次模型调用都新建 `httpx.Client`(没有 keep-alive),
    对本地 Ollama 代价可忽略,对外部 Provider 是每次重建 TLS。
 10. **仓库里没有 LICENSE**;`frontend/README.md` 仍是 Vite 模板原文。
+11. **抓取合规仍有未实现项**:robots 的 `Sitemap` / `Request-rate` 字段不解析(不影响放行判定);
+    `robots.txt` 取不到(5xx/网络异常)时默认**放行**并告警,严格场景要显式设 `CRAWL_ROBOTS_ON_ERROR=deny`。
+    **跨进程限速只有 NestJS 侧有**(Redis 令牌槽),ai-service 的 venv 里没有 redis 客户端,
+    Python 侧(RAG 入库抓取)仍是进程内限速 —— 跨语言共用同一限额还没打通。
+12. **CMS 只对接了 WordPress 的"发布 + 分类/标签 + 媒体"**,SEO 插件字段(Yoast/RankMath 的
+    meta title/description、canonical)没有写入,自定义字段(post meta)也没开放;
+    webhook 与站内发布没有媒体库概念(导入图片会明确拒绝,不是静默忽略)。
+    媒体只支持"给一个图片 URL 由我们抓取导入",没有做浏览器端直接上传(前端上传 multipart 还需
+    引入 multer 与相应类型依赖)。
+13. **媒体去重只按 (站点, 来源 URL)**。同一个文件换一个 URL(带查询串、CDN 参数)会被当成两张图重新上传;
+    也没有"远端已存在同名附件就复用"的探测。
 
 ---
 
@@ -194,9 +211,17 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
 - **AI 披露标记**(PRD 11):`articles.ai_generated` 与四种披露方式(`none` / `meta` / `jsonld` / `visible`)由站点策略决定,
   在**渲染时**注入而不是改写库里的正文 —— 策略变化后老文章重新渲染即可生效,也不会污染人工编辑的内容。
   只对模型真正参与过的文章标注,站内公开页与外部站点分别留痕。
-- **抓取合规**(PRD 11):robots.txt 按 RFC 9309 常用子集解析、按 origin 缓存、按源串行限速
-  (取 `Crawl-delay` 与配置值的较大者)、UA 必带项目标识且强制 ASCII。NestJS 与 Python **两侧各有一份实现**,
-  规则必须一致,`verify:crawl` 会把一致性作为显式断言。
+- **抓取合规**(PRD 11):robots.txt 按 RFC 9309 常用子集解析(含 `*` 通配与 `$` 结束锚点)、按 origin 缓存、
+  按源串行限速(取 `Crawl-delay` 与配置值的较大者,多实例间用 Redis 令牌槽共享同一节奏)、
+  UA 必带项目标识且强制 ASCII。NestJS 与 Python **两侧各有一份实现**,规则必须一致 ——
+  判定表放 `infra/*-vectors.json` 由两侧测试共测,另有随机对撞脚本核对网段表。
+- **出站地址白名单**(SSRF):所有"把用户给的 URL 拿去请求"的入口(外链检查、站内审计、竞品分析、
+  RAG 入库、CMS 媒体导入)都拒绝解析到内网/本机的目标,域名解析出多条地址时任意一条落在内网即拒,
+  **重定向逐跳重新校验** —— 否则"先给一个公网域名、再 302 到 169.254.169.254"就是现成的绕过。
+  本地校验用 `host:port` 形式的白名单只放开 mock 站点,而不是把整条防线关掉。
+- **CMS 媒体导入**:三道闸门缺一不可 —— 出站白名单(SSRF)→ 按 **magic bytes** 判类型(只放行
+  PNG/JPEG/GIF/WebP;SVG 能带脚本,而上传后由对方站点当静态资源对外提供,等于存储型 XSS)→ 大小上限;
+  同一 (站点, 来源 URL) 只上传一次,重复发布不会把对方媒体库塞满重复图片。
 - **公开页加固**:`/blog/:id` 只服务 `published` 状态的文章,正文经白名单消毒后才渲染,
   同时下发不含任何脚本源的 CSP —— 消毒与 CSP 是两层,任一层单独都不够。
 - **越权防护**:全局 `AuthGuard` + `ProjectScopeGuard`。守卫以**资源的真实归属**为准,
