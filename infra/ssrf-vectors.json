@@ -1,0 +1,87 @@
+{
+  "_comment": [
+    "出站地址白名单(SSRF 防护)的共享判定表。",
+    "NestJS 侧(nestjs-api/src/common/url-guard.ts)与 Python 侧(ai-service/app/crawl_policy.py)",
+    "各有一份实现 —— 抓取发生在两侧(站内/竞品/媒体导入在 NestJS,RAG 入库在 Python),",
+    "规则一旦漂移就等于没规则,所以判定表放在这里、由两侧的测试**读同一份文件**。",
+    "blocked=true 表示「默认配置下必须拒绝」;blocked=false 是反向对照,",
+    "少了它们,一个「把所有地址都拒了」的实现也能全绿。",
+    "只有字面量地址与主机名规则,不含需要 DNS 的用例(那些靠各侧单测里的假解析器覆盖)。"
+  ],
+  "allowPrivateEnv": "CRAWL_ALLOW_PRIVATE_HOSTS",
+  "urls": [
+    { "url": "http://127.0.0.1/x", "blocked": true, "why": "环回" },
+    { "url": "http://127.1.2.3/x", "blocked": true, "why": "整个 127.0.0.0/8 都是环回" },
+    { "url": "http://127.1/x", "blocked": true, "why": "IPv4 简写(等价 127.0.0.1):CPython 的 ipaddress 不认这种写法,会掉进 DNS 分支 —— 必须按数字形式直接拒绝" },
+    { "url": "http://0x7f000001/x", "blocked": true, "why": "0x 十六进制形式的 127.0.0.1" },
+    { "url": "http://2130706433/x", "blocked": true, "why": "整型形式的 127.0.0.1" },
+    { "url": "http://localhost:8000/x", "blocked": true, "why": "本机主机名" },
+    { "url": "http://foo.localhost/x", "blocked": true, "why": "*.localhost" },
+    { "url": "http://printer.local/x", "blocked": true, "why": "mDNS 内网名" },
+    { "url": "http://vault.internal/x", "blocked": true, "why": "内网域名后缀" },
+    { "url": "http://0.0.0.0/x", "blocked": true, "why": "未指定地址" },
+    { "url": "http://10.0.0.5/x", "blocked": true, "why": "私有 10/8" },
+    { "url": "http://172.16.3.4/x", "blocked": true, "why": "私有 172.16/12 下界" },
+    { "url": "http://172.31.255.255/x", "blocked": true, "why": "私有 172.16/12 上界" },
+    { "url": "http://172.32.0.1/x", "blocked": false, "why": "刚出 172.16/12,是公网地址" },
+    { "url": "http://192.168.1.1/x", "blocked": true, "why": "私有 192.168/16" },
+    { "url": "http://169.254.169.254/latest/meta-data/", "blocked": true, "why": "云元数据(SSRF 的经典目标)" },
+    { "url": "http://100.64.0.1/x", "blocked": true, "why": "CGNAT 100.64/10:CPython 当公网,但云厂商用它暴露内部服务,两侧统一拒绝" },
+    { "url": "http://192.0.2.1/x", "blocked": true, "why": "TEST-NET-1" },
+    { "url": "http://198.18.0.1/x", "blocked": true, "why": "基准测试段" },
+    { "url": "http://203.0.113.9/x", "blocked": true, "why": "TEST-NET-3" },
+    { "url": "http://224.0.0.1/x", "blocked": true, "why": "组播" },
+    { "url": "http://240.0.0.1/x", "blocked": true, "why": "保留段(含 255.255.255.255)" },
+    { "url": "http://255.255.255.255/x", "blocked": true, "why": "广播地址" },
+    { "url": "http://198.51.100.7/x", "blocked": true, "why": "TEST-NET-2" },
+    { "url": "http://93.184.216.34/page.html", "blocked": false, "why": "公网字面量(example.com 的历史地址)" },
+    { "url": "http://8.8.8.8/x", "blocked": false, "why": "公网" },
+    { "url": "http://1.1.1.1/x", "blocked": false, "why": "公网" },
+    { "url": "http://[::1]/x", "blocked": true, "why": "IPv6 环回" },
+    { "url": "http://[fe80::1]/x", "blocked": true, "why": "IPv6 链路本地" },
+    { "url": "http://[fc00::1]/x", "blocked": true, "why": "IPv6 唯一本地下界" },
+    { "url": "http://[fd12:3456::1]/x", "blocked": true, "why": "IPv6 唯一本地" },
+    { "url": "http://[ff02::1]/x", "blocked": true, "why": "IPv6 组播" },
+    { "url": "http://[::]/x", "blocked": true, "why": "IPv6 未指定" },
+    { "url": "http://[::ffff:127.0.0.1]/x", "blocked": true, "why": "IPv4-mapped:必须按内嵌的 IPv4 判定,否则整段绕过" },
+    { "url": "http://[::ffff:8.8.8.8]/x", "blocked": false, "why": "IPv4-mapped 到公网地址,不是内网" },
+    { "url": "http://[2001:db8::1]/x", "blocked": true, "why": "文档用段" },
+    { "url": "http://[2001:4860:4860::8888]/x", "blocked": false, "why": "Google DNS v6,公网" },
+    { "url": "http://[64:ff9b::7f00:1]/x", "blocked": true, "why": "NAT64 映射到 127.0.0.1" },
+    { "url": "file:///etc/passwd", "blocked": true, "why": "非 http(s)" },
+    { "url": "ftp://example.com/x", "blocked": true, "why": "非 http(s)" },
+    { "url": "gopher://example.com:70/1", "blocked": true, "why": "非 http(s)" }
+  ],
+  "hostRules": [
+    {
+      "url": "http://cdn.example.com.evil.tld/x",
+      "resolvesTo": ["93.184.216.34"],
+      "blocked": false,
+      "why": "后缀看起来像内网名但不是:不能被后缀规则误杀"
+    },
+    {
+      "url": "http://evil.tld/x",
+      "resolvesTo": ["127.0.0.1"],
+      "blocked": true,
+      "why": "域名解析到环回:只查字面量是查不出来的"
+    },
+    {
+      "url": "http://mixed.tld/x",
+      "resolvesTo": ["93.184.216.34", "169.254.169.254"],
+      "blocked": true,
+      "why": "多条 A/AAAA 记录里只要有一条落在内网就必须拒绝(否则轮询到那条就绕过了)"
+    },
+    {
+      "url": "http://v6-loop.tld/x",
+      "resolvesTo": ["2001:4860:4860::8888", "fe80::1"],
+      "blocked": true,
+      "why": "IPv6 链路本地同样必须拦"
+    },
+    {
+      "url": "http://nxdomain.tld/x",
+      "resolveError": true,
+      "blocked": true,
+      "why": "解析失败按不安全处理(fail closed):不能因为'解析不了'就放行"
+    }
+  ]
+}

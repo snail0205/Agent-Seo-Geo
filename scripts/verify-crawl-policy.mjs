@@ -84,6 +84,13 @@ function startOrigin(kind) {
       res.end('no robots')
       return
     }
+    // 302 到云元数据地址:第一跳是"干净"的 mock 站点(被允许),第二跳才是内网。
+    // 这是 SSRF 最典型的绕过手法,专门用来验证"重定向逐跳校验"真的在起作用。
+    if (path === '/redirect-to-metadata') {
+      res.writeHead(302, { location: 'http://169.254.169.254/latest/meta-data/' })
+      res.end()
+      return
+    }
     res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
     res.end(
       `<!doctype html><html><head><title>抓取合规测试页 ${path}</title>` +
@@ -189,10 +196,11 @@ async function main() {
         CRAWL_ROBOTS_TTL_MS: '3600000',
         CRAWL_ROBOTS_ON_ERROR: 'allow',
         // 本脚本的 mock 站点就跑在 127.0.0.1 上,而抓取出站白名单默认拒绝内网
-        // (SSRF 防护)。这里显式放开,其他用例(mock 端口、mock 500)才走得通。
-        // 「默认确实会拒绝内网」由 ai-service/tests/test_crawl_policy.py 覆盖 ——
-        // 那道防线不能因为本地要跑 mock 就被放宽。
-        CRAWL_ALLOW_PRIVATE_HOSTS: 'true',
+        // (SSRF 防护)。这里**只放开 127.0.0.1**,而不是写 true —— 写 true 等于
+        // 把整条防线关掉,下面"重定向到 169.254.169.254 会被拦下"这类断言就永远
+        // 验不到了(默认拒绝由 ai-service/tests/test_ssrf_vectors.py 与
+        // nestjs-api/test/url-guard.test.mjs 守住)。
+        CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1',
         INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
         DATABASE_URL: process.env.DATABASE_URL,
         OLLAMA_BASE_URL: process.env.OLLAMA_BASE_URL || 'http://127.0.0.1:11434',
@@ -209,6 +217,9 @@ async function main() {
         AI_SERVICE_URL: `http://127.0.0.1:${AI_PORT}`,
         CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
         CRAWL_ROBOTS_ON_ERROR: 'allow',
+        // 同 ai-service:只放开 127.0.0.1(外链检查要抓 mock 站点),
+        // 169.254.169.254 这类内网目标仍然会被出站白名单拒绝 —— 第 9 节就验这个。
+        CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1',
         AUTH_DEV_BYPASS: 'false',
         INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
         DATABASE_URL: process.env.DATABASE_URL,
@@ -377,6 +388,7 @@ async function main() {
         AI_SERVICE_URL: `http://127.0.0.1:${AI_PORT}`,
         CRAWL_MIN_INTERVAL_MS: String(MIN_INTERVAL_MS),
         CRAWL_ROBOTS_ON_ERROR: 'allow',
+        CRAWL_ALLOW_PRIVATE_HOSTS: '127.0.0.1',
         AUTH_DEV_BYPASS: 'false',
         INTERNAL_API_TOKEN: process.env.INTERNAL_API_TOKEN || 'dev-internal-token',
         DATABASE_URL: process.env.DATABASE_URL,
@@ -432,6 +444,70 @@ async function main() {
       `两次抓取间隔 ${raceGap}ms(配置最小间隔 ${MIN_INTERVAL_MS}ms,进程内限速管不到对方)`,
     )
     info(`并发场景共抓取 ${siteNone.hits.length - raceBefore} 次`)
+
+    // ---------- 9. 出站白名单(SSRF):内网目标一次都不该被请求 ----------
+    // 上面各节把 CRAWL_ALLOW_PRIVATE_HOSTS 写成了白名单 127.0.0.1,所以这里
+    // 169.254.169.254 仍然应当被拒 —— 如果哪天有人图省事改成 true,本节会红。
+    const before9 = siteNone.hits.length
+    const metaRow = unwrap(
+      (
+        await call('/api/backlinks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: PROJECT_ID,
+            // 云元数据:SSRF 的经典目标,回了 200 就等于把云凭证交出去
+            source_url: 'http://169.254.169.254/latest/meta-data/',
+            target_url: 'https://example.com/landing',
+            anchor_text: '锚文本',
+          }),
+        })
+      ).json,
+    )
+    if (metaRow?.id) createdBacklinks.push(metaRow.id)
+    const metaCheck = await call('/api/backlinks/check', {
+      method: 'POST',
+      body: JSON.stringify({ ids: [metaRow?.id], project_id: PROJECT_ID }),
+    })
+    const metaResult = (Array.isArray(metaCheck.json) ? metaCheck.json : metaCheck.json?.data ?? [])[0]
+    check(
+      '出站白名单:指向云元数据(169.254.169.254)的外链被拒绝,且原因可读',
+      metaResult?.checkResult === 'unsafe_url' && /内网|本机|白名单/.test(metaResult?.error ?? ''),
+      `check_result=${metaResult?.checkResult} · ${(metaResult?.error ?? '').slice(0, 80)}`,
+    )
+
+    // 重定向逐跳:第一跳是 mock 站点(在白名单里,允许),第二跳跳到云元数据。
+    // `redirect: 'follow'` 的实现会在这里直接把第二跳请求出去,本用例就是抓这个。
+    const redirectRow = unwrap(
+      (
+        await call('/api/backlinks', {
+          method: 'POST',
+          body: JSON.stringify({
+            project_id: PROJECT_ID,
+            source_url: `${siteNone.base}/redirect-to-metadata`,
+            target_url: 'https://example.com/landing',
+            anchor_text: '锚文本',
+          }),
+        })
+      ).json,
+    )
+    if (redirectRow?.id) createdBacklinks.push(redirectRow.id)
+    const redirectCheck = await call('/api/backlinks/check', {
+      method: 'POST',
+      body: JSON.stringify({ ids: [redirectRow?.id], project_id: PROJECT_ID }),
+    })
+    const redirectResult = (Array.isArray(redirectCheck.json) ? redirectCheck.json : redirectCheck.json?.data ?? [])[0]
+    check(
+      '重定向逐跳校验:第二跳跳到内网时被拦下(而不是跟着跳过去)',
+      redirectResult?.checkResult === 'unsafe_url',
+      `check_result=${redirectResult?.checkResult} · ${(redirectResult?.error ?? '').slice(0, 80)}`,
+    )
+    const redirectHits = siteNone.hits.filter((h) => h.path === '/redirect-to-metadata').length
+    check(
+      '重定向的第一跳确实发出去了(证明上面的拒绝发生在第二跳,不是压根没抓)',
+      redirectHits === 1,
+      `mock 上 /redirect-to-metadata 收到 ${redirectHits} 次请求`,
+    )
+    info(`第 9 节共新增 ${siteNone.hits.length - before9} 次 mock 请求(应只有重定向的第一跳)`)
   } finally {
     if (!KEEP) {
       for (const id of createdBacklinks) await call(`/api/backlinks/${id}`, { method: 'DELETE' })

@@ -5,7 +5,8 @@
  * 不看 robots.txt、不限速、UA 也只是一个光秃秃的字符串。这既是合规缺口,也是
  * 把对方站点打疼的现实风险。
  *
- * 这里收敛成三件事,所有出网点统一走 crawlFetch:
+ * 这里收敛成四件事,所有出网点统一走 crawlFetch:
+ * 0) **出站地址白名单**(见 ./url-guard.ts):拒绝内网/本机目标,重定向逐跳校验;
  * 1) **robots.txt**:按 UA 解析 Allow/Disallow/Crawl-delay,按 origin 缓存(默认 1h);
  * 2) **按 origin 限速**:同源两次请求至少间隔 CRAWL_MIN_INTERVAL_MS,robots 声明的
  *    Crawl-delay 更大时以它为准;同源请求串行排队,避免并发打爆对方;
@@ -16,6 +17,7 @@
  */
 import { Logger } from '@nestjs/common'
 import { Redis } from 'ioredis'
+import { assertUrlAllowed } from './url-guard'
 
 const logger = new Logger('CrawlPolicy')
 
@@ -357,27 +359,69 @@ async function awaitCrawlSlot(origin: string, crawlDelayMs: number | null): Prom
   await awaitDistributedSlot(origin, interval)
 }
 
+/** 最多跟随几次重定向(与 Python 侧 crawl_policy.get 的 max_redirects 同口径) */
+function maxRedirects(): number {
+  return envInt('CRAWL_MAX_REDIRECTS', 5)
+}
+
+function isRedirect(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308
+}
+
 /**
- * 所有出网抓取的统一入口:robots 校验 → 按源排队限速 → 带 UA 请求。
- * 被 robots 拒绝时抛 CrawlDeniedError(code=crawl_denied),调用方据此给出可读提示。
+ * 所有出网抓取的统一入口:地址白名单 → robots 校验 → 按源排队限速 → 带 UA 请求。
+ *
+ * - 被 robots 拒绝抛 CrawlDeniedError(code=crawl_denied);
+ * - 目标是内网/本机抛 UnsafeUrlError(code=unsafe_url);
+ * - 两者都由调用方翻译成可读原因。
+ *
+ * **重定向必须自己逐跳处理**。原先写的是 `redirect: 'follow'`,等于留了一个
+ * 现成的 SSRF 绕过口子:先用一个公网域名过白名单,再 302 到 169.254.169.254,
+ * 内网地址根本不会被检查一次。Python 侧(crawl_policy.get)一直是逐跳校验的,
+ * 这里补齐后才算两侧同一道防线 —— 附带好处是每一跳也会重新过 robots 与限速。
  */
 export async function crawlFetch(url: string, init: RequestInit = {}, timeoutMs = 15000): Promise<Response> {
-  const decision = await checkCrawlAllowed(url)
-  if (!decision.allowed) throw new CrawlDeniedError(`抓取被站点规则拒绝:${decision.reason}`)
+  const method = (init.method ?? 'GET').toUpperCase()
+  const followAllowed = method === 'GET' || method === 'HEAD'
+  const limit = maxRedirects()
+  let current = url
 
-  const origin = originOf(url)
-  if (origin) await awaitCrawlSlot(origin, decision.crawlDelayMs)
+  for (let hop = 0; ; hop++) {
+    // 1) 出站白名单:字面量 IP 直接判定,DNS 解析后逐地址判定
+    const addresses = await assertUrlAllowed(current)
+    // 2) robots 校验
+    const decision = await checkCrawlAllowed(current)
+    if (!decision.allowed) throw new CrawlDeniedError(`抓取被站点规则拒绝:${decision.reason}`)
+    // 3) 按源排队限速(进程内 + 跨进程)
+    const origin = originOf(current)
+    if (origin) await awaitCrawlSlot(origin, decision.crawlDelayMs)
 
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), timeoutMs)
-  try {
-    return await fetch(url, {
-      redirect: 'follow',
-      ...init,
-      headers: { 'User-Agent': crawlUserAgent(), Accept: 'text/html,*/*', ...(init.headers ?? {}) },
-      signal: controller.signal,
-    })
-  } finally {
-    clearTimeout(timer)
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), timeoutMs)
+    let res: Response
+    try {
+      res = await fetch(current, {
+        ...init,
+        method,
+        // 手动逐跳:见上面的说明,`follow` 会绕过白名单
+        redirect: 'manual',
+        headers: { 'User-Agent': crawlUserAgent(), Accept: 'text/html,*/*', ...(init.headers ?? {}) },
+        signal: controller.signal,
+      })
+    } finally {
+      clearTimeout(timer)
+    }
+
+    if (!followAllowed || !isRedirect(res.status)) return res
+
+    const location = res.headers.get('location')
+    // 释放中间响应,避免占用连接(不读 body 就丢掉会被 socket 池拖住)
+    await res.body?.cancel().catch(() => undefined)
+    if (!location) throw new CrawlDeniedError(`重定向缺少 Location 头:${current}`)
+    const next = new URL(location, current).toString()
+
+    if (hop >= limit) throw new CrawlDeniedError(`重定向次数超过 ${limit} 次,已放弃:${url}`)
+    logger.debug(`抓取重定向(${res.status}):${current} → ${next}(解析到 ${addresses.join(',') || '—'})`)
+    current = next
   }
 }

@@ -193,6 +193,9 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
               fetchFailed: results.filter((x) => x.checkResult === 'fetch_failed').length,
               // 抓取合规拒绝单独计数:运维需要知道"有多少条根本没去抓,以及为什么"
               crawlDenied: results.filter((x) => x.checkResult === 'crawl_denied').length,
+              // 出站白名单拒绝(目标指向内网/本机)也单独计数 —— 这不是"抓不到",
+              // 而是"这条来源本身不该被访问",混进 fetch_failed 会看不出区别
+              unsafeUrl: results.filter((x) => x.checkResult === 'unsafe_url').length,
               timedOut: results.filter((x) => x.checkResult === 'timeout').length,
             } as any,
             durationMs: Date.now() - started,
@@ -216,7 +219,7 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
     private async isBacklinkLive(
       sourceUrl: string,
       targetUrl: string,
-    ): Promise<{ live: boolean; error?: string; code?: 'invalid_url' | 'crawl_denied' | 'timeout' | 'fetch_failed' }> {
+    ): Promise<{ live: boolean; error?: string; code?: 'invalid_url' | 'crawl_denied' | 'unsafe_url' | 'timeout' | 'fetch_failed' }> {
       let parsed: URL
       try {
         parsed = new URL(sourceUrl)
@@ -243,6 +246,9 @@ async batch(rows: CreateBacklinkInput[], projectId?: number) {
       } catch (e) {
         const message = e instanceof Error ? (e.name === 'AbortError' ? '请求超时' : e.message) : String(e)
         if (e instanceof Error && e.name === 'CrawlDeniedError') return { live: false, error: message, code: 'crawl_denied' }
+        // 出站白名单(SSRF)拒绝:来源地址指向内网/本机。与 robots 拒绝分开落库 ——
+        // "对方站点不允许"和"这个地址根本不该访问"是两回事,处理方式也不同。
+        if (e instanceof Error && e.name === 'UnsafeUrlError') return { live: false, error: message, code: 'unsafe_url' }
         const code = e instanceof Error && e.name === 'AbortError' ? 'timeout' : 'fetch_failed'
         return { live: false, error: message, code }
       }

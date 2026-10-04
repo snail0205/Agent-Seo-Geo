@@ -67,9 +67,13 @@ class Settings(BaseSettings):
     crawl_robots_on_error: str = "allow"
     crawl_user_agent: str = ""
     # 出站地址白名单：默认拒绝内网/本机目标（SSRF 防护）。
-    # 本地与 CI 的抓取合规校验故意用 127.0.0.1 上的 mock 站点，那些流程需要显式
-    # 设 CRAWL_ALLOW_PRIVATE_HOSTS=true；生产环境不应出现这个变量。
-    crawl_allow_private_hosts: bool = False
+    # 两种写法（与 NestJS 侧 url-guard.ts 同一口径）：
+    #   - true / 1 / yes：放开全部内网（本地手工调试用）；
+    #   - 逗号分隔的 host 或 host:port 白名单（如 127.0.0.1:1633）：只放开指定目标。
+    # 校验脚本用第二种：只放开 mock 站点，其余内网目标照样被拒 —— 写 true 会把整条
+    # 防线关掉，那样"重定向到内网会被拦下"的断言端到端就永远验不到了。
+    # 生产环境不应出现这个变量。
+    crawl_allow_private_hosts: str = ""
 
 @lru_cache
 def get_settings() -> Settings:

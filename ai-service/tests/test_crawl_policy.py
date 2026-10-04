@@ -56,7 +56,7 @@ class _FakeClient:
 class UrlAllowlistTests(unittest.TestCase):
     def setUp(self):
         self._saved = crawl_policy.settings.crawl_allow_private_hosts
-        crawl_policy.settings.crawl_allow_private_hosts = False
+        crawl_policy.settings.crawl_allow_private_hosts = ""
 
     def tearDown(self):
         crawl_policy.settings.crawl_allow_private_hosts = self._saved
@@ -101,7 +101,7 @@ class UrlAllowlistTests(unittest.TestCase):
             self.assert_blocked("http://evil.example.com/x", "DNS 指向内网")
 
     def test_flag_explicitly_opens_private_hosts(self):
-        crawl_policy.settings.crawl_allow_private_hosts = True
+        crawl_policy.settings.crawl_allow_private_hosts = "true"
         crawl_policy.assert_url_allowed("http://127.0.0.1:8123/page.html")
 
 
@@ -112,7 +112,7 @@ class GuardedGetTests(unittest.TestCase):
         self._saved_private = crawl_policy.settings.crawl_allow_private_hosts
         self._saved_robots = crawl_policy.settings.crawl_robots_enabled
         self._saved_interval = crawl_policy.settings.crawl_min_interval_ms
-        crawl_policy.settings.crawl_allow_private_hosts = False
+        crawl_policy.settings.crawl_allow_private_hosts = ""
         crawl_policy.settings.crawl_robots_enabled = False
         crawl_policy.settings.crawl_min_interval_ms = 0
         _FakeClient.requested = []

@@ -73,19 +73,41 @@ class UnsafeUrlError(Exception):
     """目标地址指向内网/本机(SSRF)或不是 http(s)。调用方据此给出可读原因。"""
 
 
-def _allow_private_hosts() -> bool:
-    """是否放开内网地址。
+def _allow_private_hosts(host: str | None = None, port: int | None = None) -> bool:
+    """是否放开内网地址。默认 **False(拒绝内网)**。
 
-    默认 **False(拒绝内网)**:/rag/index 收的是用户给的 URL,而运行时环境里
-    有 postgres:5432、ollama:11434、169.254.169.254(云元数据)这类只有内网才
+    为什么默认拒绝:/rag/index 收的是用户给的 URL,而运行时环境里有
+    postgres:5432、ollama:11434、169.254.169.254(云元数据)这类只有内网才
     到得了的目标,且它们通常没有 robots.txt —— 只靠 robots 放行等于把 SSRF 打通。
 
-    本地/CI 的合规校验**故意**用 127.0.0.1 上的 mock 站点(见
-    scripts/verify-crawl-policy.mjs 与 verify-queue-concurrency.mjs),
-    所以给一个显式开关而不是放宽默认值:需要时必须自己写
-    CRAWL_ALLOW_PRIVATE_HOSTS=true,生产不该出现这个变量。
+    `CRAWL_ALLOW_PRIVATE_HOSTS` 有两种写法(与 NestJS 侧 url-guard.ts 同一口径):
+    - `true` / `1` / `yes`:放开全部内网;
+    - 逗号分隔的 `host` 或 `host:port` 白名单:只放开指定的目标。
+
+    第二种是给校验用的:端到端校验必须抓 127.0.0.1 上的 mock 站点,而 `true`
+    会把**整条防线关掉** —— 那样"重定向到内网会被拦下"就只能靠单元测试,
+    端到端永远验不到。写白名单后只放开 mock 站点,其余内网目标照样被拒。
     """
-    return str(getattr(settings, "crawl_allow_private_hosts", False)).lower() in ("1", "true", "yes")
+    raw = str(getattr(settings, "crawl_allow_private_hosts", "") or "").strip().lower()
+    if not raw or raw == "false":
+        return False
+    if raw in ("1", "true", "yes", "*"):
+        return True
+    if not host:
+        return False
+    bare = host.strip().strip("[]").lower()
+    with_port = f"{bare}:{port}" if port else None
+    return any(
+        entry in (bare, with_port) for entry in (e.strip() for e in raw.split(",")) if entry
+    )
+
+
+# CGNAT(100.64.0.0/10)必须单独列:CPython 的 `ipaddress` 把它归到 `_public_network`
+# (`is_private` 为 False),于是一个「解析到 100.64.x.x」的域名会被放行 —— 但云厂商
+# (AWS/GCP 及各家托管服务)恰恰用这段地址暴露内部服务,放行等于留了 SSRF 口子。
+# NestJS 侧(nestjs-api/src/common/url-guard.ts)列出的拒绝段与本段一致,
+# 两侧由 infra/ssrf-vectors.json 共测。
+_EXTRA_BLOCKED_V4 = [ipaddress.ip_network("100.64.0.0/10")]
 
 
 def _is_blocked_ip(raw: str) -> bool:
@@ -93,6 +115,10 @@ def _is_blocked_ip(raw: str) -> bool:
         addr = ipaddress.ip_address(raw)
     except ValueError:
         return False
+    if addr.version == 4 and any(addr in net for net in _EXTRA_BLOCKED_V4):
+        # 见 _EXTRA_BLOCKED_V4 的说明:CPython 把 CGNAT 段当成"公网",
+        # 而它在云环境里恰恰是用来暴露内部服务的,所以两侧都明确拒绝。
+        return True
     return (
         addr.is_private
         or addr.is_loopback
@@ -101,6 +127,16 @@ def _is_blocked_ip(raw: str) -> bool:
         or addr.is_reserved
         or addr.is_unspecified
     )
+
+
+# 全是十进制或 0x 十六进制数字段的写法:IPv4 的历史简写(127.1)、0x 形式(0x7f.1)
+# 与整型形式(2130706433)。正常域名不可能长这样("123.com" 里 com 不是数字段),
+# 所以这类输入一律按 IP 处理,不做 DNS。
+_NUMERIC_HOST = re.compile(r"^(?:0[xX][0-9a-fA-F]+|[0-9]+)(?:\.(?:0[xX][0-9a-fA-F]+|[0-9]+))*$")
+
+
+def _looks_like_numeric_host(host: str) -> bool:
+    return bool(_NUMERIC_HOST.match(host))
 
 
 def assert_url_allowed(url: str) -> None:
@@ -117,18 +153,30 @@ def assert_url_allowed(url: str) -> None:
     if not host:
         raise UnsafeUrlError(f"地址缺少主机名:{url}")
 
+    # 内网是否放开按**目标主机**判定:白名单写法可以只放开校验用的 mock 站点
+    # (127.0.0.1:1633 这类),这样"重定向到内网被拦下"的用例端到端也能验。
+    private_allowed = _allow_private_hosts(host, parsed.port)
+
     lowered = host.lower().rstrip(".")
     if lowered in ("localhost",) or lowered.endswith((".localhost", ".local", ".internal")):
-        if not _allow_private_hosts():
+        if not private_allowed:
             raise UnsafeUrlError(f"拒绝访问本机/内网主机名:{host}")
 
     # 字面量 IP:直接判定,无需解析
     try:
         ipaddress.ip_address(host)
     except ValueError:
-        pass
+        # 解析不了不代表"它是个域名"。IPv4 有一堆历史简写形式(127.1、0x7f.1、
+        # 整型 2130706433 都是 127.0.0.1),`ipaddress` 只认严格的四段十进制,
+        # 于是这些写法会掉进下面的 DNS 分支:轻则白等一次解析(实测本机
+        # `getaddrinfo("127.1")` 直接把测试挂死),重则被系统解析成 127.0.0.1
+        # 而绕过白名单。所以:整串都是十进制/0x 数字段的写法一律当 IP 处理并拒绝。
+        if _looks_like_numeric_host(host) and not private_allowed:
+            raise UnsafeUrlError(
+                f"拒绝可疑的数字形式地址:{host}(IPv4 简写/整型形式一律拒绝,请用标准四段写法)"
+            )
     else:
-        if _is_blocked_ip(host) and not _allow_private_hosts():
+        if _is_blocked_ip(host) and not private_allowed:
             raise UnsafeUrlError(f"拒绝访问内网/本机地址:{host}")
         return
 
@@ -138,7 +186,7 @@ def assert_url_allowed(url: str) -> None:
         raise UnsafeUrlError(f"无法解析主机名 {host}:{exc}") from exc
     for info in infos:
         resolved = info[4][0]
-        if _is_blocked_ip(resolved) and not _allow_private_hosts():
+        if _is_blocked_ip(resolved) and not private_allowed:
             raise UnsafeUrlError(f"{host} 解析到内网地址 {resolved},已拒绝")
 
 
