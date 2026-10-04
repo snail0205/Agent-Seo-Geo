@@ -97,6 +97,7 @@ BEGIN
           content_chunk TEXT,
           embedding     JSONB,
           embedding_vec vector(768),
+          embed_model   VARCHAR(128),
           metadata_json JSONB,
           created_at    TIMESTAMPTZ DEFAULT now()
     );
@@ -107,11 +108,17 @@ BEGIN
           source_url    VARCHAR(2048),
           content_chunk TEXT,
           embedding     JSONB,
+          embed_model   VARCHAR(128),
           metadata_json JSONB,
           created_at    TIMESTAMPTZ DEFAULT now()
     );
   END IF;
 END $$;
+
+-- 记录分块是用哪个嵌入模型算出来的。不记的话,换一次 embed 模型,新旧向量就处在
+-- 不同空间,而检索照样把它们混在一起算余弦相似度 —— 排序变得毫无意义,却毫无迹象。
+-- 检索侧据此只取当前模型的分块(其他模型的条数会作为诊断信息回传)。
+ALTER TABLE documents ADD COLUMN IF NOT EXISTS embed_model VARCHAR(128);
 
 DO $$
 BEGIN

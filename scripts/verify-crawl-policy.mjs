@@ -389,6 +389,25 @@ async function main() {
       `UA=${allowedHit[0]?.ua ?? '—'}`,
     )
 
+    // 同一个 URL 再入库一次:分块数不该翻倍。旧实现只做 INSERT,于是"改完文章重新入库"
+    // 会让新旧两版内容同时留在库里 —— 检索结果被重复内容占满,旧版本还可能被判为更相关。
+    const reindexed = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteDeny.base}/allowed.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    const listed = unwrap((await call(`/api/articles/rag/list?project_id=${PROJECT_ID}`, { method: 'GET' })).json)
+    // list 接口按来源聚合,返回 { total_chunks, sources: [{ source_url, chunk_count }] }
+    const allowedRows = (listed?.sources ?? []).filter((d) => String(d.source_url ?? '').endsWith('/allowed.html'))
+    check(
+      '同一 URL 重新入库会替换旧分块(而不是把新旧两版都留在库里)',
+      reindexed?.chunks === allowed?.chunks && allowedRows.length === 1 && allowedRows[0].chunk_count === allowed?.chunks,
+      `两次入库分块数 ${allowed?.chunks} → ${reindexed?.chunks};该来源在库里 ${allowedRows.length} 条 / ${allowedRows[0]?.chunk_count ?? '—'} 个分块`,
+    )
+
     // ---------- 2. 被 robots 禁止的 URL:拒绝且从未真正请求 ----------
     const denied = unwrap(
       (

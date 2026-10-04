@@ -28,6 +28,14 @@ class Settings(BaseSettings):
     # 显式设为 false 才关闭;Redis 不可用时自动降级为进程内限速(抓取不能被可观测性组件拖垮)
     crawl_distributed_limit: bool = True
 
+    # RAG 检索质量(PRD 6.3 要求重排)。两者都是"不会报错、只会让生成内容跑偏"的坑:
+    # 相似度很低的片段照样进提示词 → 模型拿无关材料硬写(幻觉的主要来源);
+    # 同一页面的相邻分块彼此高度相似 → Top-K 被同一段内容占满,模型看到同一个意思 K 遍。
+    # rag_min_similarity:低于该相似度的候选一律丢弃(0 = 不过滤,保留旧行为);
+    # rag_mmr_lambda:MMR 的相关性与多样性权重,1.0 = 退化为纯相似度排序。
+    rag_min_similarity: float = 0.2
+    rag_mmr_lambda: float = 0.7
+
     # Ollama 默认配置（model_configs 无记录或数据库不可用时兜底）
     ollama_base_url: str = "http://localhost:11434"
     default_chat_model: str = "qwen2.5:3b"
