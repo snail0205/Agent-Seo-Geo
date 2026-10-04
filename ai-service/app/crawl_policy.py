@@ -193,12 +193,55 @@ def assert_url_allowed(url: str) -> None:
 class RobotsRules:
     """按我们的 UA 解析后的 robots.txt 规则集合。"""
 
-    __slots__ = ("allow", "disallow", "crawl_delay")
+    __slots__ = ("allow", "disallow", "crawl_delay", "request_rate", "sitemaps")
 
-    def __init__(self, allow: list[str], disallow: list[str], crawl_delay: float | None) -> None:
+    def __init__(
+        self,
+        allow: list[str],
+        disallow: list[str],
+        crawl_delay: float | None,
+        request_rate: float | None = None,
+        sitemaps: list[str] | None = None,
+    ) -> None:
         self.allow = allow
         self.disallow = disallow
         self.crawl_delay = crawl_delay
+        # Request-rate(秒/次)与 crawl_delay 同单位,便于取更严格的那个
+        self.request_rate = request_rate
+        # Sitemap 是**全局**指令(RFC 9309):描述站点而不是某个爬虫的规则,
+        # 所以不做组过滤,凡出现就收集(与 NestJS 侧、Google/Bing 口径一致)
+        self.sitemaps = sitemaps or []
+
+    @property
+    def effective_delay(self) -> float | None:
+        """Crawl-delay 与 Request-rate 里更严格(更大)的那个。"""
+        values = [v for v in (self.crawl_delay, self.request_rate) if v is not None]
+        return max(values) if values else None
+
+
+def parse_request_rate(text: str) -> float | None:
+    """`Request-rate: <次数>/<秒数>`(Yandex 的非标准扩展)→ 每次之间的秒数。
+
+    语义是"每 N 秒最多 M 次",换算成间隔 = 秒数/次数(于是 2/10 与 1/5 等价)。
+    非法值一律**忽略**而不是当 0:分母写 0 时前者会让限速失效、后者会直接除零。
+    """
+    best: float | None = None
+    for raw_line in text.splitlines():
+        line = raw_line.split("#")[0].strip()
+        if ":" not in line:
+            continue
+        field, _, value = line.partition(":")
+        if field.strip().lower() != "request-rate":
+            continue
+        match = re.match(r"^(\d+)\s*/\s*(\d+)$", value.strip())
+        if not match:
+            continue
+        requests = int(match.group(1))
+        seconds = int(match.group(2))
+        if requests <= 0 or seconds <= 0:
+            continue
+        best = max(best or 0.0, seconds / requests)
+    return best
 
 
 def rule_matches_path(path: str, rule: str) -> bool:
@@ -233,10 +276,15 @@ def robots_allows_path(path: str, rules: RobotsRules) -> bool:
 
 
 def parse_robots(text: str, ua: str) -> RobotsRules:
-    """取匹配我们 UA 的组(非 `*` 优先),合并其 Allow/Disallow/Crawl-delay。"""
+    """取匹配我们 UA 的组(非 `*` 优先),合并其 Allow/Disallow/Crawl-delay。
+
+    `Sitemap`(全局指令)与 `Request-rate`(非标准但常见)也一并解析出来:
+    前者给站内审计做 URL 发现,后者参与限速(取更严格的那个)。
+    """
     ua_lower = ua.lower()
     groups: list[dict] = []
     current: dict | None = None
+    sitemaps: list[str] = []
 
     for raw_line in text.splitlines():
         line = raw_line.split("#")[0].strip()
@@ -245,6 +293,12 @@ def parse_robots(text: str, ua: str) -> RobotsRules:
         field, _, value = line.partition(":")
         field = field.strip().lower()
         value = value.strip()
+
+        if field == "sitemap":
+            # 只收绝对地址:相对地址没有站点上下文可拼,猜一个只会抓错地方
+            if re.match(r"^https?://", value, re.IGNORECASE) and value not in sitemaps:
+                sitemaps.append(value)
+            continue
 
         if field == "user-agent":
             # 连续多个 User-agent 属同一组;当前组已有规则则另起一组
@@ -279,7 +333,13 @@ def parse_robots(text: str, ua: str) -> RobotsRules:
     allow = [r for g in chosen for r in g["allow"]]
     disallow = [r for g in chosen for r in g["disallow"]]
     delays = [g["delay"] for g in chosen if g["delay"] is not None]
-    return RobotsRules(allow, disallow, max(delays) if delays else None)
+    return RobotsRules(
+        allow,
+        disallow,
+        max(delays) if delays else None,
+        request_rate=parse_request_rate(text),
+        sitemaps=sitemaps,
+    )
 
 
 class _RobotsCache:
@@ -295,6 +355,20 @@ class _RobotsCache:
         return self._load(origin)
 
     def _load(self, origin: str) -> RobotsRules | None:
+        # robots.txt 也要过出站白名单:`_load` 用的是裸 httpx,少了这一步,
+        # check_allowed("http://169.254.169.254/…") 会**先去连一次内网**再谈别的
+        # (后面的 get() 虽然会拒,但那次连接已经发出去了 —— 盲 SSRF,
+        # 能探测内网端口是否开放)。直接被拒时视为"没有规则",由调用方明确报"地址不被允许"。
+        try:
+            assert_url_allowed(origin)
+        except UnsafeUrlError as exc:
+            import logging
+
+            logging.getLogger(__name__).warning("跳过 %s/robots.txt:%s", origin, exc)
+            with self._lock:
+                self._entries[origin] = (None, time.monotonic() + 60.0)
+            return None
+
         url = urljoin(origin, "/robots.txt")
         rules: RobotsRules | None = None
         try:
@@ -334,13 +408,22 @@ def _origin_lock(origin: str) -> threading.Lock:
 
 
 def check_allowed(url: str) -> tuple[bool, str, float | None]:
-    """返回 (是否允许, 依据说明, Crawl-delay 秒)。非 http(s) 一律放行(不适用)。"""
+    """返回 (是否允许, 依据说明, 限速间隔秒)。非 http(s) 一律放行(不适用)。
+
+    第三个值是 Crawl-delay 与 Request-rate 里**更严格**的那个:两者都是站点的
+    限速意愿,取宽松的那个等于无视其中一条。
+    """
     if not _robots_enabled():
         return True, "robots 校验已关闭", None
     parsed = urlparse(url)
     if parsed.scheme not in ("http", "https") or not parsed.netloc:
         return True, "非 http(s) 地址,跳过 robots 校验", None
     origin = f"{parsed.scheme}://{parsed.netloc}"
+    # 地址白名单先行:内网/本机目标当场拒绝,连 robots.txt 都不去取(否则就是一次盲 SSRF)
+    try:
+        assert_url_allowed(url)
+    except UnsafeUrlError as exc:
+        return False, str(exc), None
     rules = _robots.get(origin)
     if rules is None:
         return True, f"未取到 {origin}/robots.txt(视作无规则)", None
@@ -348,13 +431,31 @@ def check_allowed(url: str) -> tuple[bool, str, float | None]:
     if parsed.query:
         target = f"{target}?{parsed.query}"
     if robots_allows_path(target, rules):
-        return True, f"robots.txt 允许({origin})", rules.crawl_delay
+        return True, f"robots.txt 允许({origin})", rules.effective_delay
     return (
         False,
         f"robots.txt 不允许抓取该路径({origin}{target});"
         "如有需要请改用其它途径或明确授权的接口获取内容",
-        rules.crawl_delay,
+        rules.effective_delay,
     )
+
+
+def declared_sitemaps(url: str) -> list[str]:
+    """站点在 robots.txt 里声明的 Sitemap 地址(绝对地址)。
+
+    站内审计用它做 URL 发现:站点几百个页面靠人工一条条贴 URL 不现实,
+    而 robots 里的 Sitemap 正是站点自己给出的页面清单。
+    """
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.netloc:
+        return []
+    try:
+        assert_url_allowed(url)
+    except UnsafeUrlError:
+        # 内网/本机目标连 robots.txt 都不取(盲 SSRF),自然也没有 sitemap 可发现
+        return []
+    rules = _robots.get(f"{parsed.scheme}://{parsed.netloc}")
+    return list(rules.sitemaps) if rules else []
 
 
 # ---------- 跨进程限速(Redis 令牌槽) ----------

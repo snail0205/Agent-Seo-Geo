@@ -125,5 +125,59 @@
       "robots": "User-agent: *\nDisallow: /x\n",
       "seconds": null
     }
+  ],
+  "requestRateCases": [
+    {
+      "name": "Request-rate 1/5 = 每 5 秒 1 次 → 最小间隔 5000ms",
+      "robots": "User-agent: *\nRequest-rate: 1/5\n",
+      "milliseconds": 5000
+    },
+    {
+      "name": "Request-rate 2/10 = 每 10 秒 2 次 → 同样 5000ms(按比例算,不按次数)",
+      "robots": "User-agent: *\nRequest-rate: 2/10\n",
+      "milliseconds": 5000
+    },
+    {
+      "name": "Request-rate 非法值(缺少分母)被忽略",
+      "robots": "User-agent: *\nRequest-rate: 1\nDisallow: /x\n",
+      "milliseconds": null
+    },
+    {
+      "name": "Request-rate 分母为 0(会除零)被忽略,不能把抓取卡死",
+      "robots": "User-agent: *\nRequest-rate: 1/0\n",
+      "milliseconds": null
+    },
+    {
+      "name": "未声明 Request-rate 时为 null",
+      "robots": "User-agent: *\nDisallow: /x\n",
+      "milliseconds": null
+    }
+  ],
+  "sitemapCases": [
+    {
+      "name": "组内的 Sitemap 被收集",
+      "robots": "User-agent: *\nSitemap: https://example.com/sitemap.xml\n",
+      "sitemaps": ["https://example.com/sitemap.xml"]
+    },
+    {
+      "name": "组外的全局 Sitemap 同样被收集(RFC 9309 里它不是组规则)",
+      "robots": "Sitemap: https://example.com/a.xml\n\nUser-agent: *\nDisallow: /x\n\nSitemap: https://example.com/b.xml\n",
+      "sitemaps": ["https://example.com/a.xml", "https://example.com/b.xml"]
+    },
+    {
+      "name": "未匹配 UA 的组里的 Sitemap 也算(它描述的是站点,不是某个爬虫)",
+      "robots": "User-agent: OtherBot\nSitemap: https://example.com/for-other.xml\n",
+      "sitemaps": ["https://example.com/for-other.xml"]
+    },
+    {
+      "name": "重复的 Sitemap 去重",
+      "robots": "Sitemap: https://example.com/sitemap.xml\nSitemap: https://example.com/sitemap.xml\n",
+      "sitemaps": ["https://example.com/sitemap.xml"]
+    },
+    {
+      "name": "相对地址的 Sitemap 被忽略(拿不到站点上下文,猜一个只会抓错地方)",
+      "robots": "Sitemap: /sitemap.xml\n",
+      "sitemaps": []
+    }
   ]
 }

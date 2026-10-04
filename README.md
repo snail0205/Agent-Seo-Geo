@@ -192,7 +192,9 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
 9. **连接池与上游连接复用**:ai-service 每次模型调用都新建 `httpx.Client`(没有 keep-alive),
    对本地 Ollama 代价可忽略,对外部 Provider 是每次重建 TLS。
 10. **仓库里没有 LICENSE**;`frontend/README.md` 仍是 Vite 模板原文。
-11. **抓取合规仍有未实现项**:robots 的 `Sitemap` / `Request-rate` 字段不解析(不影响放行判定);
+11. **抓取合规仍有未实现项**:robots 的 `Request-rate` 已解析并参与限速(与 `Crawl-delay` 取更严格者),
+    `Sitemap` 已用于站内审计的 URL 发现;**未做的**是 sitemap 的 `lastmod`/`priority` 等字段
+    (审计不做优先级排序),以及 robots 的 `Host`/`Clean-param` 之类非标准指令。
     `robots.txt` 取不到(5xx/网络异常)时默认**放行**并告警,严格场景要显式设 `CRAWL_ROBOTS_ON_ERROR=deny`。
     跨进程限速两侧都已实现,且共用同一批 Redis 槽位键(NestJS 与 Python 各一份实现,
     `verify:crawl` 第 10 节验的就是"Node 与 Python 同时抓同一 origin 守同一条最小间隔")。
@@ -211,16 +213,21 @@ psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f infra/init.sql
 - **AI 披露标记**(PRD 11):`articles.ai_generated` 与四种披露方式(`none` / `meta` / `jsonld` / `visible`)由站点策略决定,
   在**渲染时**注入而不是改写库里的正文 —— 策略变化后老文章重新渲染即可生效,也不会污染人工编辑的内容。
   只对模型真正参与过的文章标注,站内公开页与外部站点分别留痕。
-- **抓取合规**(PRD 11):robots.txt 按 RFC 9309 常用子集解析(含 `*` 通配与 `$` 结束锚点)、按 origin 缓存、
-  按源串行限速(取 `Crawl-delay` 与配置值的较大者)、UA 必带项目标识且强制 ASCII。
+- **抓取合规**(PRD 11):robots.txt 按 RFC 9309 常用子集解析(含 `*` 通配与 `$` 结束锚点、`Sitemap`、
+  `Request-rate`)、按 origin 缓存、按源串行限速(取 `Crawl-delay`、`Request-rate` 与配置值里最严格的那个)、
+  UA 必带项目标识且强制 ASCII。
   限速分两层:进程内串行 + Redis 令牌槽(`SET seogeo:crawl:slot:<origin> 1 NX PX <interval>`)——
   后者让**多实例、甚至 NestJS 与 Python 两侧**共享同一节奏(实测同一 origin 跨语言间隔 777ms vs 配置 800ms;
   没有共享槽位时两个进程只隔 48ms)。NestJS 与 Python **两侧各有一份实现**,规则必须一致 ——
   判定表放 `infra/*-vectors.json` 由两侧测试共测,另有随机对撞脚本核对网段表。
 - **出站地址白名单**(SSRF):所有"把用户给的 URL 拿去请求"的入口(外链检查、站内审计、竞品分析、
-  RAG 入库、CMS 媒体导入)都拒绝解析到内网/本机的目标,域名解析出多条地址时任意一条落在内网即拒,
+  RAG 入库、CMS 媒体导入、Sitemap 发现)都拒绝解析到内网/本机的目标,域名解析出多条地址时任意一条落在内网即拒,
   **重定向逐跳重新校验** —— 否则"先给一个公网域名、再 302 到 169.254.169.254"就是现成的绕过。
+  连 `robots.txt` 本身也先过白名单:否则判定一个内网地址时会先发一次请求过去(盲 SSRF)。
   本地校验用 `host:port` 形式的白名单只放开 mock 站点,而不是把整条防线关掉。
+- **站内审计的 URL 发现**:站点自己给出的页面清单在 robots 的 `Sitemap` 声明与 sitemap 文件里,
+  审计入口据此把"一次审一个 URL"变成"能审整个站点"(支持 sitemap 索引展开,并硬性限制 sitemap 个数与 URL 条数)。
+  **发现 ≠ 放行**:sitemap 里列着 robots 不让抓的路径是常见情况,真去抓时仍走同一套合规判定。
 - **CMS 媒体导入**:三道闸门缺一不可 —— 出站白名单(SSRF)→ 按 **magic bytes** 判类型(只放行
   PNG/JPEG/GIF/WebP;SVG 能带脚本,而上传后由对方站点当静态资源对外提供,等于存储型 XSS)→ 大小上限;
   同一 (站点, 来源 URL) 只上传一次,重复发布不会把对方媒体库塞满重复图片。

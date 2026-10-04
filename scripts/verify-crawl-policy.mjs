@@ -124,6 +124,9 @@ async function waitForLogUrl(handle, timeoutMs = 20000) {
 /** 一个带计数的 mock 站点:记录每次请求的路径/时间/UA */
 function startOrigin(kind) {
   const hits = []
+  let boundPort = 0
+  /** sitemap 里必须写绝对地址,而端口是 listen(0) 之后才知道 —— 所以用取值函数 */
+  const base = () => `http://127.0.0.1:${boundPort}`
   const server = createServer((req, res) => {
     const path = (req.url || '/').split('?')[0]
     hits.push({ path, at: Date.now(), ua: req.headers['user-agent'] ?? '', method: req.method })
@@ -139,8 +142,55 @@ function startOrigin(kind) {
         res.end('robots 坏了')
         return
       }
+      if (kind === 'sitemap') {
+        // 第 11 节用:声明 Sitemap 与 Request-rate,并且**明确禁止** /private/ ——
+        // 真实的 sitemap 里经常列着 robots 不让抓的路径,用来验证"发现 ≠ 放行"
+        res.writeHead(200, { 'content-type': 'text/plain' })
+        res.end(
+          `User-agent: *\nDisallow: /private/\nRequest-rate: 1/1\nSitemap: ${base()}/sitemap-index.xml\n`,
+        )
+        return
+      }
       res.writeHead(404, { 'content-type': 'text/plain' })
       res.end('no robots')
+      return
+    }
+    // sitemap 索引 → 两个子 sitemap。故意把 /private/secret.html 也列进去:
+    // "发现到了 URL" 与 "允许抓这个 URL" 是两件事,robots 禁止的路径照样会出现在
+    // sitemap 里(真实站点常见),审计前仍要过合规判定。
+    if (path === '/sitemap-index.xml') {
+      res.writeHead(200, { 'content-type': 'application/xml' })
+      res.end(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+          `<sitemap><loc>${base()}/sitemap-pages.xml</loc></sitemap>\n` +
+          `<sitemap><loc>${base()}/sitemap-more.xml</loc></sitemap>\n` +
+          `</sitemapindex>\n`,
+      )
+      return
+    }
+    if (path === '/sitemap-pages.xml') {
+      res.writeHead(200, { 'content-type': 'application/xml' })
+      res.end(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n` +
+          `<url><loc>${base()}/a.html</loc></url>\n` +
+          `<url><loc><![CDATA[${base()}/b.html]]></loc></url>\n` +
+          `<url><loc>${base()}/private/secret.html</loc></url>\n` +
+          `</urlset>\n`,
+      )
+      return
+    }
+    if (path === '/sitemap-more.xml') {
+      res.writeHead(200, { 'content-type': 'application/xml' })
+      res.end(
+        `<?xml version="1.0" encoding="UTF-8"?>\n<urlset>\n` +
+          `<url><loc>${base()}/c.html</loc></url>\n` +
+          // 同一页面的 #锚点不是另一个页面:去重应该把它收成一个
+          `<url><loc>${base()}/c.html#section</loc></url>\n` +
+          // 非 http(s) 的 loc 必须被丢掉(否则会把 sitemap 当转发器用)
+          `<url><loc>not-a-url</loc></url>\n` +
+          `<url><loc>file:///etc/passwd</loc></url>\n` +
+          `</urlset>\n`,
+      )
       return
     }
     // 302 到云元数据地址:第一跳是"干净"的 mock 站点(被允许),第二跳才是内网。
@@ -158,7 +208,15 @@ function startOrigin(kind) {
         `<p>第二段正文,继续补充内容让分块器能切出至少一个块。</p></body></html>`,
     )
   })
-  return { server, hits, kind }
+  return {
+    server,
+    hits,
+    kind,
+    /** listen 之后由调用方回填:日志与 sitemap 里的绝对地址要用它 */
+    setPort: (p) => {
+      boundPort = p
+    },
+  }
 }
 
 const origins = []
@@ -233,15 +291,19 @@ async function main() {
   const createdBacklinks = []
   try {
     // ---------- mock 站点 ----------
-    for (const kind of ['deny', 'none', 'error']) {
+    for (const kind of ['deny', 'none', 'error', 'sitemap']) {
       const o = startOrigin(kind)
       await new Promise((r) => o.server.listen(0, '127.0.0.1', r))
       o.port = o.server.address().port
+      o.setPort(o.port)
       o.base = `http://127.0.0.1:${o.port}`
       origins.push(o)
     }
-    const [siteDeny, siteNone, siteError] = origins
-    info(`mock 站点:有规则 ${siteDeny.base} · 无 robots ${siteNone.base} · robots 500 ${siteError.base}`)
+    const [siteDeny, siteNone, siteError, siteSitemap] = origins
+    info(
+      `mock 站点:有规则 ${siteDeny.base} · 无 robots(404) ${siteNone.base} · robots 500 ${siteError.base} · ` +
+        `声明 sitemap ${siteSitemap.base}`,
+    )
 
     // ---------- 起真实 ai-service(Python 侧策略)与 BFF(NestJS 侧策略) ----------
     // 解释器探测走跨平台模块:此前写死 Windows 的 venv 路径,Ubuntu runner 上
@@ -613,6 +675,61 @@ async function main() {
       '两次抓取确实各来自一侧(NestJS 的外链检查 + ai-service 的 RAG 入库)',
       xlangHits.length === 2,
       `xlang 路径共 ${xlangHits.map((h) => h.path).join(' ')} · 本节新增 ${siteNone.hits.length - xlangBefore} 次请求`,
+    )
+
+    // ---------- 11. Sitemap 发现(站内审计的 URL 来源) ----------
+    // 站点自己已经给出了页面清单(robots 的 Sitemap 声明 + sitemap 文件),
+    // 站内审计用它把"一次只能审一个 URL"变成"能审整个站点"。
+    const discover = await call('/api/audits/sitemap', {
+      method: 'POST',
+      body: JSON.stringify({ base_url: siteSitemap.base, project_id: PROJECT_ID, limit: 100 }),
+    })
+    const found = unwrap(discover.json)
+    check(
+      'Sitemap 发现:robots 里声明的 sitemap 被读到,并展开了 sitemap 索引',
+      discover.status < 300 && found?.fromRobots === true && (found?.fetched?.length ?? 0) === 3,
+      discover.status < 300
+        ? `declared=${found?.declared?.length} fetched=${found?.fetched?.length}(索引 + 2 个子 sitemap)`
+        : `HTTP ${discover.status}:${discover.text.slice(0, 160)}`,
+    )
+    const foundUrls = found?.urls ?? []
+    check(
+      'Sitemap 发现:四个页面 URL 被正确抽出(含 CDATA 写法与嵌套索引)',
+      ['/a.html', '/b.html', '/c.html', '/private/secret.html'].every((p) => foundUrls.some((u) => u.endsWith(p))),
+      `urls=${foundUrls.map((u) => u.replace(siteSitemap.base, '')).join(' ')}`,
+    )
+    check(
+      'Sitemap 发现:去重锚点、丢掉非 http(s) 的 loc',
+      foundUrls.filter((u) => u.includes('c.html')).length === 1 &&
+        !foundUrls.some((u) => /file:|not-a-url/.test(u)),
+      `c.html 出现 ${foundUrls.filter((u) => u.includes('c.html')).length} 次;总数 ${foundUrls.length}`,
+    )
+    // 发现 ≠ 允许:robots 里被 Disallow 的路径照样会出现在 sitemap 里(真实站点常见),
+    // 但真去抓它时必须被拦下 —— 否则"从 sitemap 发现"就成了绕过 robots 的后门。
+    const sitemapDenied = unwrap(
+      (
+        await call('/api/articles/rag/index', {
+          method: 'POST',
+          body: JSON.stringify({ urls: [`${siteSitemap.base}/private/secret.html`], project_id: PROJECT_ID }),
+        })
+      ).json,
+    )
+    check(
+      '从 sitemap 发现到的"被 robots 禁止的路径"仍然抓不了(发现不等于放行)',
+      (sitemapDenied?.failed?.length ?? 0) === 1 &&
+        siteSitemap.hits.filter((h) => h.path.startsWith('/private/')).length === 0,
+      `failed=${JSON.stringify(sitemapDenied?.failed ?? []).slice(0, 120)} · 该路径实际请求数=${siteSitemap.hits.filter((h) => h.path.startsWith('/private/')).length}`,
+    )
+    const badDiscover = await call('/api/audits/sitemap', {
+      method: 'POST',
+      body: JSON.stringify({ base_url: 'http://169.254.169.254', project_id: PROJECT_ID }),
+    })
+    check(
+      'Sitemap 发现同样受出站白名单约束(内网地址拿不到任何 sitemap,且不是超时而是当场拒绝)',
+      badDiscover.status < 300 &&
+        (unwrap(badDiscover.json)?.fetched ?? []).length > 0 &&
+        (unwrap(badDiscover.json)?.fetched ?? []).every((f) => /内网|不被允许/.test(f.error ?? '')),
+      `HTTP ${badDiscover.status}:${JSON.stringify(unwrap(badDiscover.json)?.fetched ?? []).slice(0, 140)}`,
     )
   } finally {
     if (!KEEP) {

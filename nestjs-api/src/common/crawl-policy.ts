@@ -33,15 +33,20 @@ export interface CrawlDecision {
   allowed: boolean
   /** 人类可读的判定依据(进错误信息与任务记录) */
   reason: string
-  /** robots:命中 robots.txt 规则 / unavailable:robots 取不到 / disabled:功能关闭 */
-  source: 'robots' | 'unavailable' | 'disabled'
+  /** robots:命中 robots.txt 规则 / unavailable:robots 取不到 / disabled:功能关闭 / unsafe:地址本身不被允许 */
+  source: 'robots' | 'unavailable' | 'disabled' | 'unsafe'
+  /** robots 声明的 Crawl-delay 与 Request-rate 里**更严格**的那个(毫秒) */
   crawlDelayMs: number | null
+  /** robots 里声明的 Sitemap 地址(绝对地址;站内审计的 URL 发现用它) */
+  sitemaps: string[]
 }
 
 interface RobotsRules {
   allow: string[]
   disallow: string[]
   crawlDelayMs: number | null
+  requestRateMs: number | null
+  sitemaps: string[]
   fetchedAt: number
 }
 
@@ -112,12 +117,22 @@ function sleep(ms: number): Promise<void> {
  * 解析 robots.txt。规则按 RFC 9309 的常用子集实现:
  * - 只取与我们 UA 匹配的组(UA token 命中,或 `*`);
  * - 有多个组匹配时取"更具体"的那个(非 `*` 优先);
- * - 路径匹配取最长前缀,Allow 与 Disallow 等长时 Allow 胜。
+ * - 路径匹配取最长前缀,Allow 与 Disallow 等长时 Allow 胜;
+ * - `Sitemap`(全局指令)与 `Request-rate`(非标准但常见)一并解析出来。
  */
-export function parseRobots(text: string, userAgent: string): { allow: string[]; disallow: string[]; crawlDelayMs: number | null } {
+export function parseRobots(
+  text: string,
+  userAgent: string,
+): { allow: string[]; disallow: string[]; crawlDelayMs: number | null; requestRateMs: number | null; sitemaps: string[] } {
   const ua = userAgent.toLowerCase()
   const groups: Array<{ agents: string[]; allow: string[]; disallow: string[]; crawlDelayMs: number | null }> = []
   let current: (typeof groups)[number] | null = null
+  /**
+   * Sitemap 是**全局**指令(RFC 9309 明确它不属于任何一组):它描述的是站点,
+   * 不是"给某个爬虫看的规则"。所以不做组过滤,凡出现就收集 —— Google/Bing 也是
+   * 这个口径,只有 Yandex 按组理解。
+   */
+  const sitemaps: string[] = []
 
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.split('#')[0].trim()
@@ -126,6 +141,12 @@ export function parseRobots(text: string, userAgent: string): { allow: string[];
     if (idx < 0) continue
     const field = line.slice(0, idx).trim().toLowerCase()
     const value = line.slice(idx + 1).trim()
+
+    if (field === 'sitemap') {
+      // 只收绝对地址:相对地址没有站点上下文可拼,猜一个只会抓错地方
+      if (/^https?:\/\//i.test(value) && !sitemaps.includes(value)) sitemaps.push(value)
+      continue
+    }
 
     if (field === 'user-agent') {
       // 连续多个 User-agent 行属于同一组;遇到新的 UA 行且当前组已有规则则另起一组
@@ -162,7 +183,30 @@ export function parseRobots(text: string, userAgent: string): { allow: string[];
     disallow.push(...g.disallow)
     if (g.crawlDelayMs != null) crawlDelayMs = Math.max(crawlDelayMs ?? 0, g.crawlDelayMs)
   }
-  return { allow, disallow, crawlDelayMs }
+  return { allow, disallow, crawlDelayMs, requestRateMs: parseRequestRate(text), sitemaps }
+}
+
+/**
+ * `Request-rate: <次数>/<秒数>`(Yandex 的非标准扩展)→ 最小间隔毫秒。
+ *
+ * 语义是"每 N 秒最多 M 次",换算成间隔 = 秒数/次数 × 1000(于是 2/10 与 1/5 等价)。
+ * 非法值一律**忽略**而不是当 0:分母写 0 时前者会让限速失效、后者会直接除零 ——
+ * 两种都不能发生。与 Crawl-delay 同时存在时取更严格的那个(见 awaitCrawlSlot)。
+ */
+function parseRequestRate(text: string): number | null {
+  let requestRateMs: number | null = null
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.split('#')[0].trim()
+    const idx = line.indexOf(':')
+    if (idx < 0 || line.slice(0, idx).trim().toLowerCase() !== 'request-rate') continue
+    const match = /^(\d+)\s*\/\s*(\d+)$/.exec(line.slice(idx + 1).trim())
+    if (!match) continue
+    const requests = Number(match[1])
+    const seconds = Number(match[2])
+    if (requests <= 0 || seconds <= 0) continue
+    requestRateMs = Math.max(requestRateMs ?? 0, Math.round((seconds / requests) * 1000))
+  }
+  return requestRateMs
 }
 
 /**
@@ -207,6 +251,30 @@ async function loadRobots(origin: string): Promise<RobotsRules | null> {
   const cached = robotsCache.get(origin)
   if (cached && cached.expiresAt > Date.now()) return cached.rules
 
+  /** robots 取不到且策略是 deny 时的"全站禁止"规则(其余字段无意义,保持结构一致) */
+  const denyAll = (): RobotsRules => ({
+    allow: [],
+    disallow: ['/'],
+    crawlDelayMs: null,
+    requestRateMs: null,
+    sitemaps: [],
+    fetchedAt: Date.now(),
+  })
+
+  // robots.txt 也要过出站白名单。这一步不能省:`loadRobots` 用的是裸 fetch,
+  // 少了它,`checkCrawlAllowed('http://169.254.169.254/…')` 会**先去连一次内网**
+  // 再谈别的 —— 后面的 crawlFetch 虽然会拒,但那次连接已经发出去了
+  // (盲 SSRF:能探测内网端口是否开放,也能用耗时侧信道区分目标)。
+  // 这里直接返回"没有规则"而不是"全站禁止":拒绝的真正理由是地址本身不被允许,
+  // 由 checkCrawlAllowed 明确说出来,不该伪装成"对方的 robots 不让抓"。
+  try {
+    await assertUrlAllowed(origin)
+  } catch (e) {
+    logger.warn(`跳过 ${origin}/robots.txt:${e instanceof Error ? e.message : String(e)}`)
+    robotsCache.set(origin, { rules: null, expiresAt: Date.now() + 60_000 })
+    return null
+  }
+
   const url = `${origin}/robots.txt`
   let rules: RobotsRules | null = null
   try {
@@ -220,12 +288,12 @@ async function loadRobots(origin: string): Promise<RobotsRules | null> {
       rules = { ...parsed, fetchedAt: Date.now() }
     } else if (res.status >= 500) {
       logger.warn(`robots.txt 返回 ${res.status}(${origin}):按 CRAWL_ROBOTS_ON_ERROR=${robotsOnError()} 处理`)
-      rules = robotsOnError() === 'deny' ? { allow: [], disallow: ['/'], crawlDelayMs: null, fetchedAt: Date.now() } : null
+      rules = robotsOnError() === 'deny' ? denyAll() : null
     }
     // 4xx(含 404)= 没有 robots 规则 → 放行(RFC 9309 的 unavailable 语义)
   } catch (e) {
     logger.warn(`robots.txt 取不到(${origin}):${e instanceof Error ? e.message : String(e)}:按 CRAWL_ROBOTS_ON_ERROR=${robotsOnError()} 处理`)
-    rules = robotsOnError() === 'deny' ? { allow: [], disallow: ['/'], crawlDelayMs: null, fetchedAt: Date.now() } : null
+    rules = robotsOnError() === 'deny' ? denyAll() : null
   }
 
   // 取不到时也缓存(短 TTL),避免每个请求都去撞一次坏掉的 robots.txt
@@ -243,13 +311,30 @@ export function clearCrawlCache(): void {
 
 /** 只判定不请求:给需要"先解释为什么不做"的调用方用 */
 export async function checkCrawlAllowed(url: string): Promise<CrawlDecision> {
-  if (!robotsEnabled()) return { allowed: true, reason: 'robots 校验已关闭(CRAWL_ROBOTS_ENABLED=false)', source: 'disabled', crawlDelayMs: null }
+  if (!robotsEnabled()) {
+    return { allowed: true, reason: 'robots 校验已关闭(CRAWL_ROBOTS_ENABLED=false)', source: 'disabled', crawlDelayMs: null, sitemaps: [] }
+  }
   const origin = originOf(url)
-  if (!origin) return { allowed: true, reason: '非 http(s) 地址,跳过 robots 校验', source: 'disabled', crawlDelayMs: null }
+  if (!origin) {
+    return { allowed: true, reason: '非 http(s) 地址,跳过 robots 校验', source: 'disabled', crawlDelayMs: null, sitemaps: [] }
+  }
+
+  // 地址白名单先行:内网/本机目标当场拒绝,连 robots.txt 都不去取(否则就是一次盲 SSRF)
+  try {
+    await assertUrlAllowed(url)
+  } catch (e) {
+    return {
+      allowed: false,
+      reason: e instanceof Error ? e.message : String(e),
+      source: 'unsafe',
+      crawlDelayMs: null,
+      sitemaps: [],
+    }
+  }
 
   const rules = await loadRobots(origin)
   if (!rules) {
-    return { allowed: true, reason: `未取到 ${origin}/robots.txt(视作无规则)`, source: 'unavailable', crawlDelayMs: null }
+    return { allowed: true, reason: `未取到 ${origin}/robots.txt(视作无规则)`, source: 'unavailable', crawlDelayMs: null, sitemaps: [] }
   }
   const u = new URL(url)
   const allowed = robotsAllowsPath(`${u.pathname}${u.search}`, rules)
@@ -259,8 +344,32 @@ export async function checkCrawlAllowed(url: string): Promise<CrawlDecision> {
       ? `robots.txt 允许(${origin})`
       : `robots.txt 不允许抓取该路径(${origin}${u.pathname});如有需要请先用其它方式获取内容,或改用明确授权的接口`,
     source: 'robots',
-    crawlDelayMs: rules.crawlDelayMs,
+    // Crawl-delay 与 Request-rate 同时存在时取**更严格**的:两个都是站点的限速意愿,
+    // 取宽松的那个等于无视其中一条
+    crawlDelayMs: stricterInterval(rules.crawlDelayMs, rules.requestRateMs),
+    sitemaps: rules.sitemaps,
   }
+}
+
+/** 两个可选间隔里取更严格(更大)的一个 */
+function stricterInterval(a: number | null, b: number | null): number | null {
+  if (a == null) return b
+  if (b == null) return a
+  return Math.max(a, b)
+}
+
+/**
+ * 站点在 robots.txt 里声明的 Sitemap 地址(绝对地址)。
+ *
+ * 站内审计用它做 URL 发现:一个站点几百个页面,靠人工一条条贴 URL 是不现实的,
+ * 而 robots 里的 Sitemap 正是站点自己给出的"页面清单"。返回空数组表示没有声明
+ * (调用方可以再退到 /sitemap.xml 约定位置)。
+ */
+export async function declaredSitemaps(url: string): Promise<string[]> {
+  const origin = originOf(url)
+  if (!origin) return []
+  const rules = await loadRobots(origin)
+  return rules?.sitemaps ?? []
 }
 
 /** 同源串行 + 最小间隔(进程内),避免并发打爆对方站点 */

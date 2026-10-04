@@ -53,6 +53,58 @@ test('robots Crawl-delay:与共享向量一致(秒)', () => {
   assert.deepEqual(failures, [], failures.join(' ; '))
 })
 
+test('robots Request-rate:与共享向量一致(次数/秒 → 最小间隔)', () => {
+  const failures = []
+  assert.ok(vectors.requestRateCases.length >= 3, 'Request-rate 用例太少,非法值(分母 0)必须覆盖')
+  for (const c of vectors.requestRateCases) {
+    const rules = crawlPolicy.parseRobots(c.robots, vectors.userAgent)
+    if (rules.requestRateMs !== c.milliseconds) {
+      failures.push(`${c.name}:期望 ${c.milliseconds} 实际 ${rules.requestRateMs}`)
+    }
+  }
+  assert.deepEqual(failures, [], failures.join(' ; '))
+})
+
+test('robots Sitemap:与共享向量一致(全局指令,不做组过滤)', () => {
+  const failures = []
+  assert.ok(vectors.sitemapCases.length >= 3)
+  for (const c of vectors.sitemapCases) {
+    const rules = crawlPolicy.parseRobots(c.robots, vectors.userAgent)
+    const got = JSON.stringify(rules.sitemaps)
+    const want = JSON.stringify(c.sitemaps)
+    if (got !== want) failures.push(`${c.name}:期望 ${want} 实际 ${got}`)
+  }
+  assert.deepEqual(failures, [], failures.join(' ; '))
+})
+
+test('Crawl-delay 与 Request-rate 同时存在时取更严格的那个', async () => {
+  const { createServer } = await import('node:http')
+  const server = createServer((req, res) => {
+    if (req.url === '/robots.txt') {
+      res.writeHead(200, { 'content-type': 'text/plain' })
+      // Crawl-delay 1s 比 Request-rate 1/5(5s)宽松 → 判定结果必须取 5000ms
+      res.end('User-agent: *\nCrawl-delay: 1\nRequest-rate: 1/5\nSitemap: http://example.invalid/sitemap.xml\n')
+      return
+    }
+    res.writeHead(200, { 'content-type': 'text/html' })
+    res.end('<html><body>ok</body></html>')
+  })
+  await new Promise((r) => server.listen(0, '127.0.0.1', r))
+  const base = `http://127.0.0.1:${server.address().port}`
+  const saved = process.env.CRAWL_ALLOW_PRIVATE_HOSTS
+  process.env.CRAWL_ALLOW_PRIVATE_HOSTS = '127.0.0.1'
+  try {
+    crawlPolicy.clearCrawlCache()
+    const decision = await crawlPolicy.checkCrawlAllowed(`${base}/page.html`)
+    assert.equal(decision.crawlDelayMs, 5000, '两条限速声明里必须取更严格的,否则等于无视其中一条')
+    assert.deepEqual(decision.sitemaps, ['http://example.invalid/sitemap.xml'], 'Sitemap 应随判定结果一起带出来')
+  } finally {
+    server.close()
+    if (saved === undefined) delete process.env.CRAWL_ALLOW_PRIVATE_HOSTS
+    else process.env.CRAWL_ALLOW_PRIVATE_HOSTS = saved
+  }
+})
+
 test('单条规则匹配:通配符与锚点的边界', () => {
   assert.equal(crawlPolicy.ruleMatchesPath('/a/b.pdf', '/*.pdf$'), true)
   assert.equal(crawlPolicy.ruleMatchesPath('/a/b.pdf.html', '/*.pdf$'), false)
